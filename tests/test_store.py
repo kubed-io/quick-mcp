@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from kubed.mcp import Inject
-from kubed.mcp.store import Store, _ex, _masked
+from kubed.mcp.store import STORES, Store, _ex, _masked
 
 pytestmark = pytest.mark.unit
 
@@ -730,7 +730,7 @@ async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
         with pytest.raises(TypeError) as caught:
             await mcp._container.resolve(Store)
         text = str(caught.value)
-        assert "stores.mcp.kubed.io" in text and "kubed-memcache" in text
+        assert STORES.name in text and "kubed-memcache" in text
         assert "'needs'" in text
     finally:
         for name in [n for n in sys.modules if n.startswith(prefix)]:

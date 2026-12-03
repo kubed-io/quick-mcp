@@ -30,6 +30,7 @@ from skill_server import BOTH, request
 from kubed.mcp import QuickMCP
 from kubed.mcp.agents import EXTENSION_ID, META_KEY
 from kubed.mcp.plugins import (
+    LOADERS,
     AgentFile,
     LocalLoader,
     Plugin,
@@ -1099,5 +1100,5 @@ def test_a_loader_that_cannot_be_built_names_the_group_and_distribution(
     with pytest.raises(PluginError) as caught:
         QuickMCP("t").add_plugin("tagged://x")
     text = str(caught.value)
-    assert "loaders.mcp.kubed.io" in text and "kubed-tagged" in text
+    assert LOADERS.name in text and "kubed-tagged" in text
     assert "'needs'" in text
