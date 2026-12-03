@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** `store.url` and `STORE_URL` are replaced by `store.engine` (`STORE_ENGINE`, `memory` or `redis`) and the `redis` section; the `rediss` engine is gone, TLS is `redis.ssl`.
 - **BREAKING:** `Store(...)` and `Bus(...)` take an `Engine`, not a URL, and `Engine` is now built by the container with `client()` and `subscriber()` in place of `schemes`, `closes` and `open(url)`, with `remote` (a redis-py engine, guarded and pinged at start) and `where` new: a distribution's `stores.mcp.kubed.io` entry changes with it.
+- **BREAKING:** the `tasks` section (`TasksSettings`), its `--tasks-*` flags and every `TASKS_*` variable are gone: `TasksComponent(concurrency=, check_interval=, execution_ttl=, encryption_key=)` sets them in code, the tasks always run on the store's engine (`memory`, or `redis.*` with `redis`; any other is refused), and Docket is named `<prefix>-tasks`.
 
 ## [0.9.0] - 2026-12-03
 

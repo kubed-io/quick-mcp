@@ -1,9 +1,9 @@
 """Background tasks beside the store: ``TasksComponent`` runs FastMCP's extension.
 
 The protocol, the ``tasks/*`` methods and the worker are FastMCP's; this module only
-gives the extension its arguments from the ``tasks`` section. It imports no
-``fastmcp_tasks`` or ``docket`` at module level: the extension class is made when a
-``TasksComponent`` is, and needs ``kubed-mcp[tasks]``.
+gives the extension its arguments from the component and the store's engine. It
+imports no ``fastmcp_tasks`` or ``docket`` at module level: the extension class is
+made when a ``TasksComponent`` is, and needs ``kubed-mcp[tasks]``.
 """
 
 from __future__ import annotations
@@ -21,12 +21,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import Middleware
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, SecretStr
 
 from mcp.shared.exceptions import MCPError
 
 from ._builtins import StoreSettings
-from ._config import Config, Field, config
 from .components import Component
 from .container import SINGLETON, WORKER, Recipe, name_of
 from .protocol import INTERNAL_ERROR
@@ -38,7 +37,7 @@ if TYPE_CHECKING:
 
     from .app import QuickMCP
 
-__all__ = ["Docket", "TasksComponent", "TasksSettings", "heartbeat"]
+__all__ = ["Docket", "TasksComponent", "heartbeat"]
 
 _log = logging.getLogger("kubed.mcp.tasks")
 
@@ -56,77 +55,6 @@ _log = logging.getLogger("kubed.mcp.tasks")
 _FASTMCP_CHECKED = "fastmcp 4.2.6, fastmcp-tasks 4.2.6, pydocket 0.33.2"
 
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
-
-
-def _docket_scheme(url: str) -> str:
-    """The tasks URL's scheme, one Docket takes: ``memory``, ``redis`` or ``rediss``."""
-    scheme = url.partition("://")[0].lower() if "://" in url else ""
-    if scheme not in ("memory", "redis", "rediss"):
-        raise ValueError(
-            f"unknown scheme {scheme!r}; use memory://, redis:// or rediss://"
-        )
-    return scheme
-
-
-@config("tasks")
-class TasksSettings(Config):
-    """How background tasks run: the Docket they keep their state in, and its worker.
-
-    The URL defaults to ``redis.url`` under the ``redis`` store engine, else
-    ``memory://``, and the name to ``<store_prefix>-tasks``, so Docket's keys stay apart
-    from the store's on a shared Redis. Each value is given to FastMCP's
-    ``TasksExtension`` explicitly, so ``FASTMCP_DOCKET_*`` is never read.
-    """
-
-    url: SecretStr | None = Field(
-        None,
-        doc=(
-            "The tasks' engine, memory:// or redis://; redis.url with the redis store "
-            "engine, else memory://, when unset."
-        ),
-        env="TASKS_URL",
-        arg="--tasks-url",
-    )
-    name: str | None = Field(
-        None,
-        doc="The Docket's name; the store's prefix and -tasks when unset.",
-        env="TASKS_NAME",
-        arg="--tasks-name",
-    )
-    concurrency: int = Field(
-        10,
-        ge=1,
-        doc="How many tasks the worker runs at once.",
-        env="TASKS_CONCURRENCY",
-        arg="--tasks-concurrency",
-    )
-    check_interval: float = Field(
-        0.05,
-        gt=0,
-        doc="Seconds: the worker's minimum check interval and scheduling resolution.",
-        env="TASKS_CHECK_INTERVAL",
-        arg="--tasks-check-interval",
-    )
-    execution_ttl: float = Field(
-        900,
-        gt=0,
-        doc="Seconds a finished task's record is kept.",
-        env="TASKS_EXECUTION_TTL",
-        arg="--tasks-execution-ttl",
-    )
-    encryption_key: SecretStr | None = Field(
-        None,
-        doc="Encrypts the request snapshot a task keeps; unencrypted when unset.",
-        env="TASKS_ENCRYPTION_KEY",
-        arg="--tasks-encryption-key",
-    )
-
-    @field_validator("url", mode="after")
-    @classmethod
-    def _known_scheme(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is not None:
-            _docket_scheme(value.get_secret_value())
-        return value
 
 
 @functools.cache
@@ -379,20 +307,69 @@ def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:
     return checked
 
 
-class TasksComponent(Component):
-    """Runs FastMCP's ``TasksExtension`` on the ``tasks`` section's URL, or its
-    default."""
+def _count(name: str, value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{name}= takes an int, got {type(value).__name__}")
+    if value < 1:
+        raise ValueError(f"{name}= must be 1 or more, got {value!r}")
+    return value
 
-    section = TasksSettings
+
+def _seconds(name: str, value: object) -> float:
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError(
+            f"{name}= takes a number of seconds, got {type(value).__name__}"
+        )
+    # NaN fails > 0; inf and a huge finite value overflow timedelta or float.
+    try:
+        ok = value > 0 and math.isfinite(value)
+        if ok:
+            timedelta(seconds=value)
+    except OverflowError:
+        ok = False
+    if not ok:
+        raise ValueError(
+            f"{name}= must be a finite number of seconds above 0, got {value!r}"
+        )
+    return float(value)
+
+
+def _key(value: object) -> SecretStr | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        value = SecretStr(value)
+    elif not isinstance(value, SecretStr):
+        raise ValueError(
+            f"encryption_key= takes a str or a SecretStr, got {type(value).__name__}"
+        )
+    if not value.get_secret_value():
+        raise ValueError(
+            "encryption_key= is empty: pass None to leave the snapshots unencrypted"
+        )
+    return value
+
+
+class TasksComponent(Component):
+    """Runs FastMCP's ``TasksExtension`` on the store's engine (``memory`` or
+    ``redis``), with Docket named ``<store_prefix>-tasks``."""
 
     def __init__(
         self,
         *,
+        concurrency: int = 10,
+        check_interval: float = 0.05,
+        execution_ttl: float = 900,
+        encryption_key: SecretStr | str | None = None,
         before_drain: Sequence[Callable[[], Awaitable[None]]] = (),
         carry: Callable[[Request], Mapping[str, str | None]] | None = None,
         work: Sequence[Callable[..., Any]] = (),
     ) -> None:
         _extension_class()
+        self._concurrency = _count("concurrency", concurrency)
+        self._check_interval = _seconds("check_interval", check_interval)
+        self._execution_ttl = _seconds("execution_ttl", execution_ttl)
+        self._encryption_key = _key(encryption_key)
         self._before_drain = _callables("before_drain", before_drain)
         if carry is not None and not callable(carry):
             raise TypeError(f"carry= takes a callable, got {type(carry).__name__}")
@@ -400,22 +377,18 @@ class TasksComponent(Component):
         self._work = _callables("work", work)
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
-        settings = cast("TasksSettings", section)
         store = cast("StoreSettings", mcp._provided[StoreSettings])
-        if settings.url is not None:
-            url = settings.url.get_secret_value()
+        if store.engine == "memory":
+            url = "memory://"
         elif store.engine == "redis":
             redis = cast("RedisSettings", mcp._provided[RedisSettings])
             url = redis.url.get_secret_value()
         else:
-            url = "memory://"
-        name = settings.name or f"{mcp.store_prefix}-tasks"
-        key = settings.encryption_key
-        if name == mcp.store_prefix:
             raise ValueError(
-                "TASKS_NAME and STORE_PREFIX name the same prefix: Docket's keys "
-                "would sit under the store's"
+                "TasksComponent runs Docket on the memory or redis store engine, "
+                f"not {store.engine!r}"
             )
+        name = f"{mcp.store_prefix}-tasks"
         from docket import Docket as docket_class
 
         # A singleton recipe, so resolve() runs it and its reason reaches the caller
@@ -427,13 +400,13 @@ class TasksComponent(Component):
             _extension_class()(
                 url=url,
                 name=name,
-                concurrency=settings.concurrency,
-                minimum_check_interval=timedelta(seconds=settings.check_interval),
-                execution_ttl=timedelta(seconds=settings.execution_ttl),
+                concurrency=self._concurrency,
+                minimum_check_interval=timedelta(seconds=self._check_interval),
+                execution_ttl=timedelta(seconds=self._execution_ttl),
                 container=mcp._container,
                 before_drain=self._before_drain,
                 work=self._work,
-                encryption_key=key,
+                encryption_key=self._encryption_key,
             )
         )
 
