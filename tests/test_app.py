@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -784,6 +785,59 @@ async def test_resolve_outside_a_call_refuses_a_session() -> None:
         r"what lives until shutdown",
     ):
         await mcp.resolve(Counter)
+
+
+_DEFERRED = "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+
+
+async def test_another_servers_call_counts_as_outside_a_call() -> None:
+    mine = QuickMCP("mine", environ={})
+    mine.transient(Counter)
+    other = QuickMCP("other", environ={})
+
+    @other.tool
+    async def probe() -> str:
+        """Resolves on the other server, inside the other server's call."""
+        try:
+            await mine.resolve(Counter)
+        except LookupError as error:
+            return str(error)
+        return "resolved"
+
+    async with Client(other.server) as client:
+        said = (await client.call_tool("probe", {})).data
+    assert "Counter is a transient: mcp.resolve() outside a call" in said
+
+
+async def test_a_factory_return_annotation_is_never_evaluated_without_the_future_import() -> (
+    None
+):
+    namespace: dict = {"Grid": Grid}
+    source = _DEFERRED + (
+        "class Later: ...\n"
+        "def build(grid: Grid) -> Later:\n"
+        "    return \"built\"\n"
+        "del Later\n"
+    )
+    # dont_inherit: this module's `from __future__ import annotations` must not apply.
+    # 3.14 defers annotations on its own (PEP 649); before it, the import does.
+    exec(compile(source, "<factory>", "exec", dont_inherit=True), namespace)
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(object, namespace["build"])
+    assert await mcp.resolve(object) == "built"
+
+
+async def test_a_factory_with_an_unknown_parameter_annotation_is_a_name_error() -> None:
+    namespace: dict = {}
+    exec(
+        compile(_DEFERRED + "def build(grid: Nowhere): ...\n", "<factory>", "exec", dont_inherit=True),
+        namespace,
+    )
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(object, namespace["build"])
+    with pytest.raises(NameError):
+        await mcp.resolve(object)
 
 
 async def test_resolve_returns_an_override_and_a_section() -> None:

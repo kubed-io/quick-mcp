@@ -231,8 +231,8 @@ class QuickMCP:
     raises ``ValueError``.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry`` and ``delivery`` sections every
-    server has: a subclass under one of their keys replaces it. ``components`` are
+    beside the built-in ``serving``, ``telemetry``, ``delivery`` and ``store`` sections
+    every server has: a subclass under one of their keys replaces it. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -709,6 +709,11 @@ class QuickMCP:
         worker's entry point. Tools and factories take ``Inject[T]`` instead. Outside a
         call only what lives until shutdown resolves: a singleton, an instance, an
         override or a config section. Inside a call it shares the call's transients.
+
+        Resolve while the server serves, on its loop: a ``Store`` resolved before
+        ``run()`` or on another loop is bound to that loop. A task spawned inside a
+        tool inherits the call, so ``resolve`` there sees that call's transients: spawn
+        work through Docket, or resolve singletons only.
         """
         call = _CALL.get()
         if call is None or call.container is not self._container:

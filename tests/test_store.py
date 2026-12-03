@@ -172,10 +172,24 @@ def test_without_the_extra_building_a_store_names_it(monkeypatch, url):
             "rediss://cache.example.com/0?username=me&db=1",
             "rediss://cache.example.com/0?username=***&db=1",
         ),
+        (
+            "rediss://cache.example.com/0?ssl_password=pw&db=1",
+            "rediss://cache.example.com/0?ssl_password=***&db=1",
+        ),
     ],
 )
 def test_a_url_is_masked_for_a_message(url, masked):
     assert _masked(url) == masked
+
+
+async def test_an_unreadable_url_is_a_value_error_without_its_password():
+    store = Store("redis://u:s3cr/et@127.0.0.1:1/0", prefix="p")
+    with pytest.raises(ValueError, match="can't be read") as raised:
+        await store.__aenter__()
+    error: BaseException | None = raised.value
+    while error is not None:
+        assert "s3cr" not in str(error)
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
 
 
 async def test_a_refused_redis_is_unavailable_without_its_password():

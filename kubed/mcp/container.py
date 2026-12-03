@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 import inspect
 import math
+import sys
 import typing
 import weakref
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -113,17 +114,30 @@ def _globals_of(factory: Any) -> dict[str, Any]:
 
 def _parameters(factory: Any) -> list[inspect.Parameter]:
     """A factory's parameters, string annotations evaluated; never its return."""
+    options: dict[str, Any] = {}
+    if sys.version_info >= (3, 14):
+        # PEP 649 defers annotations; evaluating them whole would read the return,
+        # which may name a type that is gone. FORWARDREF leaves an unresolved name as
+        # a ForwardRef.
+        import annotationlib
+
+        options["annotation_format"] = annotationlib.Format.FORWARDREF
     try:
-        parameters = list(inspect.signature(factory).parameters.values())
+        parameters = list(inspect.signature(factory, **options).parameters.values())
     except ValueError:  # a builtin with no signature takes nothing from us
         return []
     namespace = _globals_of(factory)
     return [
-        p.replace(annotation=eval(p.annotation, namespace))
-        if isinstance(p.annotation, str)
-        else p
-        for p in parameters
+        p.replace(annotation=_evaluated(p.annotation, namespace)) for p in parameters
     ]
+
+
+def _evaluated(annotation: Any, namespace: dict[str, Any]) -> Any:
+    """``annotation`` with a string, or a 3.14 ``ForwardRef``, evaluated in
+    ``namespace``; an unknown name is a ``NameError``."""
+    if isinstance(annotation, typing.ForwardRef):
+        annotation = annotation.__forward_arg__
+    return eval(annotation, namespace) if isinstance(annotation, str) else annotation
 
 
 class Container:

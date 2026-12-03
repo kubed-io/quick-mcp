@@ -89,7 +89,7 @@ class StoreConflict(RuntimeError):
 
 def _masked(url: str) -> str:
     """``url`` with its credentials hidden, for a message: the whole userinfo, and a
-    ``password`` or ``username`` query value, become ``***``."""
+    query value named ``username`` or ending in ``password``, become ``***``."""
     scheme, sep, rest = url.partition("://")
     if not sep or scheme == "memory":
         return url
@@ -103,7 +103,7 @@ def _masked(url: str) -> str:
         end = next((i for i, c in enumerate(rest) if c in "/?#"), len(rest))
         authority, tail = rest[:end], rest[end:]
     path, mark, query = tail.partition("?")
-    query = re.sub(r"(?i)((?:^|&)(?:password|username)=)[^&#]*", r"\1***", query)
+    query = re.sub(r"(?i)((?:^|&)(?:[^&=]*password|username)=)[^&#]*", r"\1***", query)
     return f"{scheme}://{authority}{path}{mark}{query}"
 
 
@@ -114,7 +114,10 @@ async def _engine(url: str) -> Any:
     if _scheme(url) != "memory":
         import redis.asyncio
 
-        return redis.asyncio.Redis.from_url(url)
+        try:
+            return redis.asyncio.Redis.from_url(url)
+        except ValueError:  # redis-py's text can quote part of the password
+            raise ValueError(f"the store URL {_masked(url)} can't be read") from None
     import burner_redis
 
     for key, (loop, client) in list(_engines.items()):
