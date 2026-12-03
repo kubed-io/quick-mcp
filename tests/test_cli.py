@@ -605,6 +605,40 @@ def test_sigterm_on_stdio_is_a_clean_stop():
     assert "Traceback" not in err
 
 
+def test_a_second_sigterm_during_a_slow_stop_kills_at_once():
+    import queue
+    import threading
+
+    process = subprocess.Popen(
+        [sys.executable, str(CLI_SERVER)],
+        env={**os.environ, "SLOW_STOP": "1"},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    lines: queue.Queue[str] = queue.Queue()
+    threading.Thread(
+        target=lambda: [lines.put(line.strip()) for line in process.stdout],
+        daemon=True,
+    ).start()
+    try:
+        time.sleep(3)  # imports and start; there is no port to wait on
+        assert process.poll() is None, process.stderr.read()
+        process.send_signal(signal.SIGTERM)
+        while lines.get(timeout=15) != "stop-begin":
+            pass
+        process.send_signal(signal.SIGTERM)
+        start = time.monotonic()
+        process.wait(timeout=5)
+        assert time.monotonic() - start < 5
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+    assert process.returncode == -signal.SIGTERM, process.stderr.read()
+
+
 def test_sigint_on_stdio_exits_130_and_stops_the_components():
     code, err = _stdio_signalled(signal.SIGINT)
     assert code == 130, err

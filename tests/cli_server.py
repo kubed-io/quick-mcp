@@ -6,6 +6,7 @@ prints ``gate: stopped`` to stderr when it stops.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 
@@ -18,6 +19,10 @@ class Gate(Component):
             raise Refused("gate closed", code=int(os.environ.get("GATE_CODE", "3")))
 
     async def stop(self) -> None:
+        if os.environ.get("SLOW_STOP"):
+            print("stop-begin", flush=True)
+            await asyncio.sleep(3)
+            print("stop-end", flush=True)
         print("gate: stopped", file=sys.stderr, flush=True)
 
 

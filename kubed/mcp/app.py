@@ -248,6 +248,8 @@ def _sigterm_unwinds() -> Iterator[None]:
         return
 
     def handler(signum: int, frame: Any) -> None:
+        # Restore the default first: a second SIGTERM kills at once, not inside a stop.
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         raise _Terminated
 
     signal.signal(signal.SIGTERM, handler)
