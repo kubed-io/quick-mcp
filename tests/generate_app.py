@@ -12,3 +12,7 @@ NOT_A_SERVER = 42
 
 def make() -> QuickMCP:
     return QuickMCP("made", argv=[], distribution=None)
+
+
+def broken() -> QuickMCP:
+    raise AttributeError("factory trouble")

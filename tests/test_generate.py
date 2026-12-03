@@ -177,3 +177,19 @@ def test_the_root_declares_schema_first():
     props = config_schema()["properties"]
     assert next(iter(props)) == "$schema"
     assert props["$schema"]["type"] == "string"
+
+
+def test_a_missing_dependency_in_the_app_reports_its_own_error(tmp_path, capsys):
+    assert main(["generate_needs_missing:x", "--check", "--out", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "notamodule_zzz" in err and "not a QuickMCP" not in err
+
+
+def test_an_attribute_error_in_a_factory_reports_its_own_error(tmp_path, capsys):
+    assert main(["generate_app:broken", "--check", "--out", str(tmp_path)]) == 2
+    assert capsys.readouterr().err.strip() == "kubed.mcp.generate: factory trouble"
+
+
+def test_files_are_written_with_lf(tmp_path):
+    main([APP, "--write", "--out", str(tmp_path)])
+    assert b"\r" not in (tmp_path / "openapi.yaml").read_bytes()

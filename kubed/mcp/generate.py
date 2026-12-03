@@ -22,6 +22,11 @@ class _Unusable(Exception):
     """The one line saying why ``APP`` can't be used."""
 
 
+def _first(exc: Exception) -> str:
+    """The first line of the error's message, or its type's name."""
+    return (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+
+
 def _load_app(app: str, config: str | None) -> QuickMCP:
     """The server ``module:attribute`` names, called when it isn't one already.
 
@@ -46,13 +51,20 @@ def _load_app(app: str, config: str | None) -> QuickMCP:
             found = importlib.import_module(module)
             for name in path.split("."):
                 found = getattr(found, name)
+        except AttributeError as exc:  # the walk: no such attribute
+            raise unusable from exc
+        except ModuleNotFoundError as exc:
+            parts = module.split(".")
+            if exc.name in {".".join(parts[: i + 1]) for i in range(len(parts))}:
+                raise unusable from exc  # the target module itself is missing
+            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+        except Exception as exc:  # the module's own load error
+            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+        try:
             if not isinstance(found, QuickMCP) and callable(found):
                 found = found()
-        except (ImportError, AttributeError) as exc:
-            raise unusable from exc
-        except Exception as exc:  # the server's own load error
-            first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-            raise _Unusable(f"{PROG}: {first}") from exc
+        except Exception as exc:  # the factory's own error
+            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
     finally:
         sys.argv = argv
         if config is not None:
@@ -84,7 +96,7 @@ def _settle(
     if write:
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in files.items():
-            (folder / name).write_text(text, encoding="utf-8")
+            (folder / name).write_text(text, encoding="utf-8", newline="\n")
         return 0
     stale: list[str] = []
     for name, text in files.items():
@@ -170,8 +182,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "config.schema.json": _json(schema),
         }
     except ValueError as exc:
-        first = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-        print(f"{PROG}: {first}", file=sys.stderr)
+        print(f"{PROG}: {_first(exc)}", file=sys.stderr)
         return 2
     return _settle(
         Path(args.out),
