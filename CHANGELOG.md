@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **OpenAPI:** declare routes with mcp.route and the server serves its OpenAPI document and config schema.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

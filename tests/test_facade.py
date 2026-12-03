@@ -19,6 +19,7 @@ FACADES = (
     "kubed.mcp.auth",
     "kubed.mcp.request",
     "kubed.mcp.skills",
+    "kubed.mcp.openapi",
 )
 
 # Where each re-export comes from, so a re-export is checked to be the same object.
@@ -83,6 +84,7 @@ SOURCES = {
         "get_context": "fastmcp.server.dependencies",
         "get_http_request": "fastmcp.server.dependencies",
     },
+    "kubed.mcp.openapi": {},
     "kubed.mcp.skills": {
         "Skill": "fastmcp.skills",
         "SkillFileResource": "fastmcp.skills.provider",
@@ -100,6 +102,7 @@ OWN = {
         "Inject",
         "LoadedConfig",
         "NoDecode",
+        "OpenAPISettings",
         "QuickMCP",
         "ServingSettings",
         "Source",
@@ -112,6 +115,7 @@ OWN = {
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
     "kubed.mcp.auth": set(),
     "kubed.mcp.request": {"Values", "request_values"},
+    "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.skills": {
         "EntryOnlySkillProvider",
         "FolderNotFound",
@@ -212,6 +216,11 @@ def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
         ],
         "missing_from_dir": [],
     }
+
+
+def test_importing_kubed_mcp_openapi_imports_no_fastmcp() -> None:
+    lines = _run("import sys, kubed.mcp.openapi\nassert 'fastmcp' not in sys.modules")
+    assert json.loads(lines[-1])["missing_from_dir"] == []
 
 
 def test_the_first_fastmcp_name_used_imports_it() -> None:
