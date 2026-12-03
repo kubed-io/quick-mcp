@@ -20,9 +20,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from ._builtins import _scheme
+from ._builtins import StoreSettings, _scheme
 
-__all__ = ["Store", "StoreConflict", "StoreUnavailable"]
+__all__ = ["Store", "StoreConflict", "StoreSettings", "StoreUnavailable"]
 
 _log = logging.getLogger("kubed.mcp.store")
 

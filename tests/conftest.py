@@ -24,7 +24,7 @@ def forget_warnings():
 def no_config_from_the_runner(monkeypatch):
     """A server built without ``environ=`` reads ``CONFIG_FILE`` and the built-in
     sections' env vars from the process (``TRANSPORT``, ``HOST``, ``PORT``,
-    ``LOG_LEVEL`` and the ``TELEMETRY_*`` and ``DELIVERY_*`` ones, which
+    ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*`` and ``STORE_*`` ones, which
     ``_compose([]).items`` yields), and a CI runner may have set any of them: each test
     starts with none of them set."""
     monkeypatch.delenv("CONFIG_FILE", raising=False)
