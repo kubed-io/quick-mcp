@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from uuid import uuid4
 
 import pytest
 
-from kubed.mcp.store import Store, _masked
+from kubed.mcp.store import Store, _ex, _masked
 
 pytestmark = pytest.mark.unit
 
@@ -45,11 +46,28 @@ async def test_put_refuses_what_json_does_not_read_back_equal(store, value):
     assert await store.get("k") is None
 
 
-@pytest.mark.parametrize("ttl", [0, -1, float("inf"), float("nan"), True, "5"])
+@pytest.mark.parametrize(
+    "ttl", [0, -1, float("inf"), float("nan"), True, "5", 1e308, 2**80]
+)
 async def test_a_ttl_that_is_not_seconds_above_zero_is_refused(store, ttl):
-    with pytest.raises(ValueError, match="ttl must be a number of seconds > 0, or None"):
+    message = "ttl must be a number of seconds > 0, or None"
+    with pytest.raises(ValueError, match=message):
         await store.put("k", 1, ttl=ttl)
     assert await store.get("k") is None
+    await store.put("k", 1)
+    with pytest.raises(ValueError, match=message):
+        await store.update("k", lambda v: v, ttl=ttl)
+    with pytest.raises(ValueError, match=message):
+        await store.touch("k", ttl)
+    assert await store.get("k") == 1
+    assert await store._client.ttl(store._full("k")) == -1
+
+
+def test_ex_rounds_up_and_none_is_no_expiry():
+    assert _ex(2.5) == 3
+    assert _ex(0.2) == 1
+    assert _ex(7) == 7
+    assert _ex(None) is None
 
 
 async def test_a_ttl_is_written_in_whole_seconds_of_at_least_one(store):
@@ -85,14 +103,15 @@ async def test_a_key_that_is_not_a_string_is_a_type_error(store):
 
 
 async def test_every_key_is_written_under_the_prefix(store_url):
+    first, second = f"pfx{uuid4().hex[:12]}", f"pfx{uuid4().hex[:12]}"
     async with (
-        Store(store_url, prefix="pfx-one") as one,
-        Store(store_url, prefix="pfx-two") as two,
+        Store(store_url, prefix=first) as one,
+        Store(store_url, prefix=second) as two,
     ):
         try:
             await one.put("k", 1)
             assert await two.get("k") is None
-            assert await one._client.get("pfx-one:k") == b"1"
+            assert await one._client.get(f"{first}:k") == b"1"
         finally:
             await one.delete("k")
 
@@ -334,3 +353,84 @@ async def test_update_sets_the_expiry_from_ttl(store):
     assert 0 < await store._client.ttl(store._full("k")) <= 100
     await store.update("k", lambda v: v + 1)
     assert await store._client.ttl(store._full("k")) == -1
+
+
+async def _listed(store, prefix=""):
+    return [key async for key in store.keys(prefix)]
+
+
+async def _ttl(store, key):
+    return await store._client.ttl(store._full(key))
+
+
+async def test_put_sets_the_expiry_and_a_write_without_ttl_keeps_it_forever(store):
+    await store.put("k", 1, ttl=100)
+    assert 0 < await _ttl(store, "k") <= 100
+    await store.put("k", 1)
+    assert await _ttl(store, "k") == -1
+
+
+async def test_a_value_expires(store):
+    await store.put("k", 1, ttl=1)
+    await asyncio.sleep(1.5)
+    assert await store.get("k") is None
+
+
+async def test_touch_resets_the_expiry_and_keeps_the_value(store):
+    await store.put("k", {"a": [1, 2]}, ttl=100)
+    assert await store.touch("k", 5) is True
+    assert 0 <= await _ttl(store, "k") <= 5
+    assert await store.get("k") == {"a": [1, 2]}
+
+
+async def test_touch_none_makes_it_never_expire(store):
+    await store.put("k", {"a": [1, 2]}, ttl=100)
+    assert await store.touch("k", None) is True
+    assert await _ttl(store, "k") == -1
+    assert await store.get("k") == {"a": [1, 2]}
+
+
+async def test_touch_on_a_missing_key_does_nothing(store):
+    assert await store.touch("k", 5) is False
+    assert await store.touch("k", None) is False
+    assert await store.get("k") is None
+
+
+async def test_keys_lists_the_keys_under_a_prefix(store):
+    for key in ("a:1", "a:2", "b:1"):
+        await store.put(key, 1)
+    assert sorted(await _listed(store, "a:")) == ["a:1", "a:2"]
+    assert sorted(await _listed(store)) == ["a:1", "a:2", "b:1"]
+
+
+async def test_keys_take_their_prefix_literally(store_url):
+    tag = uuid4().hex[:10]
+    async with (
+        Store(store_url, prefix=f"kb?{tag}") as odd,
+        Store(store_url, prefix=f"kbx{tag}") as plain,
+    ):
+        try:
+            for key in ("a*b", "axb", "a[1]", "a\\b"):
+                await odd.put(key, 1)
+            await plain.put("a*z", 1)
+            assert (await _listed(odd, "a*")) == ["a*b"]
+            assert (await _listed(odd, "a[")) == ["a[1]"]
+            assert (await _listed(odd, "a\\")) == ["a\\b"]
+            assert sorted(await _listed(odd)) == ["a*b", "a[1]", "a\\b", "axb"]
+            assert (await _listed(plain)) == ["a*z"]
+        finally:
+            for key in ("a*b", "axb", "a[1]", "a\\b"):
+                await odd.delete(key)
+            await plain.delete("a*z")
+
+
+async def test_keys_yields_each_once(store):
+    for i in range(300):
+        await store.put(f"k{i}", i)
+    listed = await _listed(store)
+    assert len(listed) == len(set(listed)) == 300
+
+
+async def test_keys_refuses_a_prefix_that_is_not_a_string(store):
+    with pytest.raises(TypeError):
+        await _listed(store, 1)

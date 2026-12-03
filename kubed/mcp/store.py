@@ -56,6 +56,20 @@ end
 return 1
 """
 
+# KEYS[1]  <prefix>:<key>
+# returns  0 when the key is missing; else 1, its bytes written again with no expiry
+_PERSIST = """
+local cur = redis.call('GET', KEYS[1])
+if not cur then return 0 end
+redis.call('SET', KEYS[1], cur)
+return 1
+"""
+
+# The most whole seconds an EX takes. Redis reads EX as signed 64-bit milliseconds and
+# adds the clock, so its limit is a little under 2**63 // 1000 (about 9.2e15); 2**53
+# (about 9.0e15, some 285 million years) stays clear of it.
+_MAX_EX = 2**53
+
 
 class _Sentinel:
     def __init__(self, name: str) -> None:
@@ -121,7 +135,15 @@ def _ex(ttl: float | None) -> int | None:
         or ttl <= 0
     ):
         raise ValueError(f"ttl must be a number of seconds > 0, or None; got {ttl!r}")
-    return max(1, math.ceil(ttl))
+    seconds = max(1, math.ceil(ttl))
+    if seconds > _MAX_EX:
+        raise ValueError(f"ttl must be a number of seconds > 0, or None; got {ttl!r}")
+    return seconds
+
+
+def _glob(text: str) -> str:
+    """``text`` as a ``SCAN`` pattern that matches it literally."""
+    return re.sub(r"([\\*?\[\]])", r"\\\1", text)
 
 
 def _key(key: Any) -> str:
@@ -312,3 +334,28 @@ class Store:
         raise StoreConflict(
             f"the store's update of {key!r} lost to another writer {_TRIES} times"
         )
+
+    async def touch(self, key: str, ttl: float | None) -> bool:
+        """Expire ``key`` ``ttl`` seconds from now, or never when ``ttl`` is None; True
+        when there was a key."""
+        full = self._full(_key(key))
+        ex = _ex(ttl)
+        async with self._guard():
+            if ex is None:
+                return await self._client.eval(_PERSIST, 1, full) == 1
+            return bool(await self._client.expire(full, ex))
+
+    async def keys(self, prefix: str = "") -> AsyncIterator[str]:
+        """The keys that start with ``prefix``, without the store's prefix, each once.
+        ``""`` lists every key. The order is the server's."""
+        if not isinstance(prefix, str):
+            raise TypeError(f"keys prefix must be a str; got {prefix!r}")
+        match = f"{_glob(self._prefix)}:{_glob(prefix)}*"
+        cut = len(self._prefix) + 1
+        seen: set[str] = set()
+        async with self._guard():
+            async for raw in self._client.scan_iter(match=match):
+                name = (raw.decode() if isinstance(raw, bytes) else raw)[cut:]
+                if name not in seen:
+                    seen.add(name)
+                    yield name
