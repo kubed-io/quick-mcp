@@ -11,14 +11,21 @@ from __future__ import annotations
 import asyncio
 import sys
 
-from kubed.mcp import QuickMCP
+from kubed.mcp import Component, QuickMCP
 
 if "ping" in sys.argv[1:]:
     import mcp.server._streamable_http_modern
 
     mcp.server._streamable_http_modern._SSE_PING_INTERVAL = 0.2
 
-server = QuickMCP("shutdown")
+
+
+class Marker(Component):
+    async def stop(self) -> None:
+        print("marker: stopped", file=sys.stderr, flush=True)
+
+
+server = QuickMCP("shutdown", components=[Marker()])
 
 
 @server.tool

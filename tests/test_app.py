@@ -576,7 +576,7 @@ def test_run_hands_fastmcps_logging_to_the_server(ran) -> None:
 
 
 def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
-    monkeypatch, root_logging
+    monkeypatch, root_logging, logs_kept
 ) -> None:
     """FastMCP's own run, not a stand-in: given a log level it would put its handlers
     back on its logger for the rest of the process. The config has one; run() never
@@ -596,10 +596,10 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
                 "transport": "http",
                 "host": "127.0.0.1",
                 "port": 0,
-                "log_level": "DEBUG",
-            }
+            },
+            "logging": {"level": "DEBUG"},
         },
-    ).run(uvicorn_config={"log_config": None})
+    ).run()
     assert seen == [([], True)]
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True
