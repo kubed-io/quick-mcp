@@ -92,15 +92,21 @@ SOURCES = {
 # Names this package defines rather than re-exports.
 OWN = {
     "kubed.mcp": {
+        "Cli",
+        "Command",
         "Component",
         "Config",
+        "ConfigError",
         "Delivery",
         "DeliverySettings",
         "Field",
         "Inject",
         "LoadedConfig",
+        "LoggingSettings",
+        "Logs",
         "NoDecode",
         "QuickMCP",
+        "Refused",
         "ServingSettings",
         "Source",
         "TelemetrySettings",
@@ -193,7 +199,7 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import telemetry",
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
-        "from kubed.mcp import Component, DeliverySettings, ServingSettings",
+        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
@@ -208,6 +214,7 @@ def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
             "kubed.mcp._builtins",
             "kubed.mcp._config",
             "kubed.mcp.components",
+            "kubed.mcp.logs",
             "kubed.mcp.telemetry",
         ],
         "missing_from_dir": [],
@@ -254,8 +261,10 @@ def test_a_submodule_still_imports_from_the_package() -> None:
     "module, extra, allowed",
     [
         ("kubed.mcp.telemetry", set(), {"_config"}),
+        ("kubed.mcp.logs", set(), {"_config"}),
         ("kubed.mcp._config", {"yaml"}, {"components"}),
-        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components"}),
+        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
+        ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
     ],

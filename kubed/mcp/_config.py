@@ -13,6 +13,7 @@ import json
 import keyword
 import os
 import re
+import string
 import types
 import typing
 import warnings
@@ -45,6 +46,11 @@ from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
 from .components import Component, _components
 
 M = TypeVar("M", bound=BaseModel)
+
+
+class ConfigError(ValueError):
+    """A config that did not load: the message names each path and its source."""
+
 
 # The stamp ``config`` leaves on a class. A dunder name, so pydantic leaves it alone,
 # and read from the class's own ``vars()``, so a subclass never inherits a key.
@@ -234,7 +240,8 @@ class _Item(NamedTuple):
     ``leaf`` is a field the walk doesn't descend into. ``env`` and ``arg`` are the names
     that set it, as written, ``sensitive`` says a secret type is in its annotation or,
     on a leaf, a model with a secret field at any depth, and ``takes`` says how a raw
-    value from an env var or a flag decodes.
+    value from an env var or a flag decodes. ``info`` is the field itself, for its
+    default and its description.
     """
 
     loc: tuple[str, ...]
@@ -245,6 +252,7 @@ class _Item(NamedTuple):
     arg: str | None
     sensitive: bool
     takes: Literal["string", "array", "object"]
+    info: FieldInfo
 
 
 class _Composition(NamedTuple):
@@ -629,6 +637,7 @@ def _walk_items(
                 sensitive=name in _sensitive_fields(cls)
                 or (leaf and _holds_secret(info.annotation)),
                 takes=_takes(info),
+                info=info,
             )
         )
         if inner is not None and not leaf:
@@ -1420,6 +1429,64 @@ def _json(value: object) -> str:
 _MASK = "**********"
 
 
+# A URL inside a string: its scheme and what follows to whitespace or the next scheme.
+# Everything from "://" to the segment's last "@" is userinfo, so a "/", "?" or "#" in a
+# password can't end it early, and an "@" in a path masks the host too: over-masked is
+# safe, leaked is not. The scan walks the "://" marks with str.find, so it is linear in
+# the string; a regex over a long run of scheme characters is quadratic.
+_SCHEME_CHARS = frozenset(string.ascii_letters + string.digits + "+.-")
+_SPACE = re.compile(r"\s")
+# A query value named username, token, or ending in password: the store's rule.
+_SECRET_QUERY = re.compile(r"(?i)([?&](?:[^&=#]*password|token|username)=)[^&#]*")
+
+
+def _schemes(text: str) -> list[tuple[int, int]]:
+    """Where each ``scheme://`` starts and where its ``://`` sits, in one pass."""
+    found, sep = [], text.find("://")
+    while sep != -1:
+        start = sep
+        while start and text[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        while start < sep and text[start] not in string.ascii_letters:
+            start += 1
+        if start < sep:
+            found.append((start, sep))
+        sep = text.find("://", sep + 3)
+    return found
+
+
+def _userinfo_masked(text: str) -> str:
+    """``text`` with each URL's userinfo, and its secret query values (``username``,
+    ``token`` and any name ending in ``password``), written as ``***``, and nothing
+    else changed.
+
+    Each string is searched on its own: a URL may sit anywhere in it, as in
+    ``--proxy-server=http://u:p@proxy:3128``.
+    """
+    schemes = _schemes(text)
+    out, at = [], 0
+    for i, (start, sep) in enumerate(schemes):
+        limit = schemes[i + 1][0] if i + 1 < len(schemes) else len(text)
+        space = _SPACE.search(text, sep + 3, limit)
+        end = space.start() if space else limit
+        rest = text[sep + 3 : end]
+        if "@" in rest:
+            rest = "***@" + rest.rpartition("@")[2]
+        out += [
+            text[at:start],
+            text[start : sep + 3],
+            _SECRET_QUERY.sub(r"\1***", rest),
+        ]
+        at = end
+    return "".join([*out, text[at:]])
+
+
+def _url_like(value: object) -> bool:
+    """A value of pydantic's URL types, whichever module defines them."""
+    module = type(value).__module__
+    return module.startswith(("pydantic.networks", "pydantic_core"))
+
+
 def _mask(value: object) -> object:
     if isinstance(value, (SecretStr, SecretBytes, Secret)):
         return _MASK
@@ -1433,9 +1500,19 @@ def _mask(value: object) -> object:
             f.name: _mask(getattr(value, f.name)) for f in dataclasses.fields(value)
         }
     if isinstance(value, Mapping):
-        return {k: _mask(v) for k, v in value.items()}
+        return {
+            (_userinfo_masked(k) if isinstance(k, str) else k): _mask(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return _userinfo_masked(bytes(value).decode())
+        except UnicodeDecodeError:
+            return value
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_mask(v) for v in value]
+    if isinstance(value, str) or _url_like(value):
+        return _userinfo_masked(str(value))
     return value
 
 
@@ -1641,8 +1718,9 @@ def _load(
     rest, as are the values of a default model instance a source merges over, so a
     validator that isn't idempotent runs twice on them.
 
-    ``hooks`` maps a built-in's key, ``serving``, ``telemetry`` or ``delivery``, to a
-    callable that supplies that section from the server's own config. A hooked key is
+    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery`` or
+    ``logging``, to a callable that supplies that section from the server's own
+    config. A hooked key is
     left out of every source: its env vars aren't read, its flags aren't parsed, so
     passing one is an unknown flag, and the entries under it in the file or in
     ``values`` are dropped. It loads at its defaults, so a hooked section's every field
@@ -1699,7 +1777,7 @@ def _load(
             if not _blank(path):
                 file, trouble = _read_file(path)
                 if trouble is not None:
-                    raise ValueError("the config did not load:\n" + trouble)
+                    raise ConfigError("the config did not load:\n" + trouble)
                 layers.append(_without(file, hooked))
         env, env_errors = _read_env(read, environ)
         arg, arg_errors = _named_layer(
@@ -1730,7 +1808,7 @@ def _load(
             )
             loaded, lines = _validate(composition, {**data, **validated}, layers)
     if lines:
-        raise ValueError("the config did not load:\n" + "\n".join(lines))
+        raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None
 
     provided: dict[type, object] = {Config: loaded}
