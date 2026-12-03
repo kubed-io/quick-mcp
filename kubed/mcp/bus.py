@@ -5,8 +5,8 @@ that moment, on burner-redis (``memory``) or Redis pub/sub (``redis``). Nothing 
 kept: a message sent while nobody listens is gone, and a listener that starts later
 never hears it. ``memory`` reaches only this process; ``redis`` reaches every process
 on the same Redis and prefix, and takes one connection per listener (the pool holds
-100 by default). It imports no engine at module level: the ``Store`` it holds does,
-when the ``Bus`` is built, and needs ``kubed-mcp[store]``.
+100 by default). It imports no engine at module level: the engine's ``check()`` runs
+when a ``Bus`` is built, and needs ``kubed-mcp[store]``.
 """
 
 from __future__ import annotations
@@ -23,7 +23,14 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from .entrypoints import Implementations
-from .store import Engine, Store, StoreUnavailable, _channel, _dump, _guarded
+from .store import (
+    Engine,
+    StoreUnavailable,
+    _channel,
+    _check_engine,
+    _dump,
+    _guarded,
+)
 
 __all__ = ["Bus"]
 
@@ -59,30 +66,26 @@ def _seconds(timeout: Any) -> float:
 class Bus:
     """Publish, listen and wait on topics, under ``prefix``, on ``engine``.
 
-    Enter it with ``async with``: on a remote engine that pings the server. Every client
-    it uses, the ping's included, is the engine's ``subscriber()``, apart from any
-    ``Store``'s (on ``memory`` the one burner-redis every store of the loop shares), so
-    a subscription never takes a connection from a store's pool. A message is a JSON
-    value that is not None. A message sent while nobody listens is gone; ``memory``
-    reaches this process only; ``redis`` takes a connection per listener. Each open
-    ``listen`` or ``wait_for`` holds one connection for its wait, and the pool is 100
-    per process (redis-py's default).
-    Leaving the Bus ends every listener still open.
+    A message is a JSON value that is not None. A message sent while nobody listens is
+    gone; ``memory`` reaches this process only. Commands such as ``publish`` use the
+    engine's ``client()``, the store's. Each open ``listen`` or ``wait_for`` holds one
+    connection of the engine's ``subscriber()`` for its wait: on ``redis`` a pool of its
+    own (100 per process, redis-py's default), so open waits can't starve the store. On
+    ``memory`` both are the loop's one burner-redis. Entering the bus opens nothing.
+    Leaving it ends every listener still open.
     """
 
     def __init__(self, engine: Engine, *, prefix: str) -> None:
         if not isinstance(engine, Engine):
             raise TypeError(f"Bus takes an Engine, got {type(engine).__name__}")
-        self._store = Store(engine, prefix=prefix)
+        _check_engine(engine)
+        self._engine = engine
+        self._prefix = prefix
         self._reported: set[str] = set()
         self._listeners: set[_Listener] = set()
         self._closed = False
 
     async def __aenter__(self) -> Bus:
-        engine = self._store._engine
-        if engine.remote:
-            async with _guarded(engine, "store"):
-                await (await self._subscriber()).ping()
         self._closed = False
         return self
 
@@ -93,12 +96,8 @@ class Bus:
         while self._listeners:
             await self._listeners.pop()._close()
 
-    async def _subscriber(self) -> Any:
-        """The engine's subscriber client for the running loop."""
-        return await self._store._engine.subscriber()
-
     def _channel(self, topic: str) -> str:
-        return _channel(self._store._prefix, topic)
+        return _channel(self._prefix, topic)
 
     async def publish(self, topic: str, message: Any) -> int:
         """Send ``message`` to the listeners on ``topic`` now; how many there were. With
@@ -106,8 +105,8 @@ class Bus:
         ``TypeError``."""
         channel = self._channel(_topic(topic))
         data = _dump(topic, message, "message")
-        async with _guarded(self._store._engine, "store"):
-            return int(await (await self._subscriber()).publish(channel, data))
+        async with _guarded(self._engine, "bus"):
+            return int(await (await self._engine.client()).publish(channel, data))
 
     @asynccontextmanager
     async def listen(self, topic: str) -> AsyncIterator[_Listener]:
@@ -120,11 +119,11 @@ class Bus:
             ended._closed = True
             yield ended
             return
-        pubsub = (await self._subscriber()).pubsub()
+        pubsub = (await self._engine.subscriber()).pubsub()
         listener = _Listener(pubsub, topic, self)
         self._listeners.add(listener)
         try:
-            async with _guarded(self._store._engine, "store"):
+            async with _guarded(self._engine, "bus"):
                 await pubsub.subscribe(channel)
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + _SUBSCRIBE_TIMEOUT
@@ -141,7 +140,7 @@ class Bus:
         except TimeoutError:
             await listener._close()
             raise StoreUnavailable(
-                f"the store at {self._store._engine.where} can't be reached: "
+                f"the bus at {self._engine.where} can't be reached: "
                 "TimeoutError"
             ) from None
         except BaseException:
@@ -224,7 +223,7 @@ class _Listener:
             if deadline is not None:
                 wait = min(max(deadline - loop.time(), 0.0), _POLL)
             try:
-                async with _guarded(self._bus._store._engine, "store"):
+                async with _guarded(self._bus._engine, "bus"):
                     reply = await self._pubsub.get_message(
                         ignore_subscribe_messages=True, timeout=wait
                     )

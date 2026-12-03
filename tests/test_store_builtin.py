@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import subprocess
 import sys
@@ -446,15 +447,70 @@ async def test_a_tool_waits_for_a_change_another_tool_makes(store_environ, bound
     assert first["channel"] == f"{name}:bus:t"
 
 
-async def test_the_buses_channels_follow_the_sections_prefix(store_environ):
-    mcp = QuickMCP("t", environ=store_environ | {"STORE_PREFIX": "shared"})
+async def test_the_bus_and_the_store_share_one_engine():  # BUS-8
+    def build(environ):
+        mcp = QuickMCP("t", environ=environ)
+
+        @mcp.tool
+        async def engines(store: Inject[Store], bus: Inject[Bus]) -> list:
+            return [bus._engine is store._engine, type(bus._engine).__name__]
+
+        return mcp
+
+    async with Client(build({}).server) as client:
+        assert json.loads((await client.call_tool("engines", {})).content[0].text) == [True, "MemoryEngine"]
+    with STORES.add("spy", _Spy):
+        async with Client(build({"STORE_ENGINE": "spy"}).server) as client:
+            assert json.loads((await client.call_tool("engines", {})).content[0].text) == [True, "_Spy"]
+
+
+async def test_the_buses_channels_follow_the_base_prefix(store_environ, bounded):  # BUS-8, STO-21
+    prefix = f"base{uuid4().hex[:8]}"
+    mcp = QuickMCP("t", environ=store_environ | {"STORE_PREFIX": prefix})
 
     @mcp.tool
-    async def channel(bus: Inject[Bus]) -> str:
-        return bus._channel("x")
+    async def heard(bus: Inject[Bus]) -> dict:
+        pubsub = (await bus._engine.client()).pubsub()
+        try:
+            await pubsub.subscribe(f"{prefix}:bus:t")
+            deadline = asyncio.get_running_loop().time() + 5
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                assert remaining > 0, "no subscribe confirmation"
+                reply = await pubsub.get_message(
+                    ignore_subscribe_messages=False, timeout=min(remaining, 1.0)
+                )
+                if reply is not None and reply.get("type") == "subscribe":
+                    break
+            n = await bus.publish("t", {"n": 1})
+            message = None
+            while message is None or message.get("type") != "message":
+                remaining = deadline - asyncio.get_running_loop().time()
+                assert remaining > 0, "no message"
+                message = await pubsub.get_message(
+                    ignore_subscribe_messages=True, timeout=min(remaining, 1.0)
+                )
+                if message is None:
+                    message = {}
+            channel = message["channel"]
+            if isinstance(channel, bytes):
+                channel = channel.decode()
+            return {
+                "heard": n,
+                "channel": channel,
+                "data": json.loads(message["data"]),
+                "named": bus._channel("x"),
+            }
+        finally:
+            await pubsub.aclose()
 
     async with Client(mcp.server) as client:
-        assert (await client.call_tool("channel", {})).data == "shared:bus:x"
+        assert (await bounded(client.call_tool("heard", {}))).data == {
+            "heard": 1,
+            "channel": f"{prefix}:bus:t",
+            "data": {"n": 1},
+            "named": f"{prefix}:bus:x",
+        }
 
 
 async def test_a_server_that_never_asks_for_a_bus_builds_none(monkeypatch):

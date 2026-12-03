@@ -222,6 +222,21 @@ def _dist_of(engine: type) -> str:
     return "an added engine"
 
 
+def _check_engine(engine: Engine) -> None:
+    """Run the engine's ``check()``; a missing dependency is an ``ImportError`` that
+    names the extra. The noun is "store" for a ``Bus`` too: the extra is the store's."""
+    kind = type(engine)
+    try:
+        kind.check()
+    except ImportError as error:
+        if kind.__module__ == __name__:
+            raise ImportError("the store needs kubed-mcp[store]") from None
+        raise ImportError(
+            f"the store engine {kind.__qualname__} ({_dist_of(kind)}) "
+            f"can't import {error.name or 'a dependency'}"
+        ) from None
+
+
 STORES = Group(
     "stores.mcp.kubed.io",
     base=Engine,
@@ -306,16 +321,7 @@ class Store:
     def __init__(self, engine: Engine, *, prefix: str) -> None:
         if not isinstance(engine, Engine):
             raise TypeError(f"Store takes an Engine, got {type(engine).__name__}")
-        kind = type(engine)
-        try:
-            kind.check()
-        except ImportError as error:
-            if kind.__module__ == __name__:
-                raise ImportError("the store needs kubed-mcp[store]") from None
-            raise ImportError(
-                f"the store engine {kind.__qualname__} ({_dist_of(kind)}) "
-                f"can't import {error.name or 'a dependency'}"
-            ) from None
+        _check_engine(engine)
         self._engine = engine
         self._prefix = prefix
         self._reported: set[str] = set()
