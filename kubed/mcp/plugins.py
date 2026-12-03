@@ -86,7 +86,7 @@ from .delivery import BinaryPointer, SkillCount, _resolved
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
-from .rules import Rule, parse_rule
+from .rules import Rule, parse_rule, rule_meta
 
 __all__ = [
     "AgentFile",
@@ -838,12 +838,14 @@ def _serves_itself(name: str) -> str:
 
 
 class _Files(Provider):
-    """The server's one provider of prompt and agent files (PLUG-66 to PLUG-68): each
-    file of the request's build at its address, its folders' children and indexes.
+    """The server's one provider of the plugins' files (PLUG-66 to PLUG-68, RUL-8):
+    each prompt, agent and rule of the request's build at its address, its folders'
+    children and indexes.
 
-    A file is listed only as the request lists its kind (PLUG-67, DLV-8); an index and
-    a folder never are, and all of them read by URI alone. It answers ``prompt://``
-    and ``agent://`` only.
+    A file is listed only as the request lists its kind (PLUG-67, DLV-8), which no
+    request does for rules yet; an index and a folder never are, and all of them read
+    by URI alone. It answers the schemes of ``_FILE_KINDS`` only: ``prompt://``,
+    ``agent://`` and ``rule://``.
     """
 
     def __init__(self, plugins: Plugins) -> None:
@@ -984,19 +986,23 @@ class _Material:
 
 
 def _material(
-    served: _Served, file: _File, item: Prompt | Agent, text: str
+    served: _Served, file: _File, item: Prompt | Agent | Rule, text: str
 ) -> _Material:
-    """``file`` as a build serves it, ``item`` its prompt or agent as built and
+    """``file`` as a build serves it, ``item`` its prompt, agent or rule as built and
     ``text`` what it reads as: the one place its resource, and so its row, is made.
 
-    The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70): a prompt's
-    ``io.kubed/prompt``, or everything ``agents/get`` gives as an agent's ``_meta``,
-    its served name added to ``io.kubed/agent``. The row is that alone:
+    The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70, RUL-10): a
+    prompt's ``io.kubed/prompt``, a rule's ``io.kubed/rule``, or everything
+    ``agents/get`` gives as an agent's ``_meta``, its served name added to
+    ``io.kubed/agent``. The row is that alone:
     ``to_mcp_resource(_meta=...)`` leaves out the ``fastmcp`` key FastMCP's
     ``get_meta`` always adds, and the tests that compare a row's whole ``_meta`` guard
     that override.
     """
-    if isinstance(item, Agent):
+    if isinstance(item, Rule):
+        description = item.description
+        meta = rule_meta(item)
+    elif isinstance(item, Agent):
         description = _text(item.card.get("description"))
         meta = copy.deepcopy(item.detail["_meta"])
         meta[META_KEY] = {"name": item.name, **meta[META_KEY]}
@@ -1645,6 +1651,28 @@ class _Rewrite:
             return None
         return served_as(agent, item.name, file.meta), new
 
+    def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
+        """A rule, rewritten, and its text when that changed (else None): the one read
+        when its text is unchanged, else re-parsed under its name, and failed when it no
+        longer reads as a rule or its trigger is another (RUL-13)."""
+        item = file.item
+        what = f"rule {item.name}"
+        site = self._site(served, "rule", file.path, file.uri)
+        new = self._run(served, site, file.text, what)
+        if new is None:
+            return None
+        if new == file.text:
+            return item, None
+        rule = parse_rule(new, item.name)
+        if isinstance(rule, str):
+            self._failed(served, None, file.path, what, rule)
+            return None
+        if rule.trigger != item.trigger:
+            reason = f"its trigger is now {rule.trigger!r}, not {item.trigger!r}"
+            self._failed(served, None, file.path, what, reason)
+            return None
+        return rule, new
+
     def file_indexes(
         self,
         folders: Mapping[str, tuple[dict, ...]],
@@ -2204,7 +2232,7 @@ class Plugins:
             read = [
                 _material(s, f, f.item, _as_served(f, None))
                 for s in admitted
-                for f in (*s.prompts, *s.agents)
+                for f in (*s.prompts, *s.agents, *s.rules)
             ]
             plain = MappingProxyType(
                 {k: skill for s in admitted for k, skill in s.catalogue.items()}
@@ -2259,6 +2287,13 @@ class Plugins:
                 agent, text = rewritten
                 agents.append(agent)
                 materials.append(_material(served, file, agent, _as_served(file, text)))
+            for file in served.rules:
+                rewritten = rewrite.rule(served, file)
+                await anyio.lowlevel.checkpoint()
+                if rewritten is None:
+                    continue
+                rule, text = rewritten
+                materials.append(_material(served, file, rule, _as_served(file, text)))
         files = {m.file.uri: m for m in materials}
         folders = _folder_rows(materials)
         indexes: dict[str, TextResource | None] = {}

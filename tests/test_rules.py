@@ -6,10 +6,13 @@ import logging
 import os
 
 import pytest
-from plugin_server import command_md, served, write
+from fastmcp import Client
+from gateway_server import over_http
+from plugin_server import command_md, served, skill, write
+from skill_server import read_directory, read_json
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.plugins import PluginError, read_plugin
+from kubed.mcp.plugins import PluginError, View, read_plugin, to_mcp_form
 from kubed.mcp.rules import META_KEY, Rule, parse_rule, rule_meta
 
 pytestmark = pytest.mark.unit
@@ -312,3 +315,186 @@ def test_a_rules_folder_that_cannot_be_listed_is_a_note(tmp_path):
     note = next(n for n in plugin.components.notes if "cannot be listed" in n)
     assert note.startswith("rules entry 'rules") and "Permission denied" in note
     assert plugin.rules == () and plugin.prompts == ("c",)
+
+
+# Serving (RUL-8, RUL-10, RUL-11, RUL-13)
+
+YAML = "---\nglobs: '**/*.yaml'\ndescription: YAML style.\n---\nTwo spaces.\n"
+
+
+async def text_of(client, uri: str) -> str:
+    (content,) = await client.read_resource(uri)
+    return content.text
+
+
+async def test_a_rule_reads_as_its_file(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/yaml-style.md": YAML}), None))
+    async with Client(mcp.server) as client:
+        (content,) = await client.read_resource("rule://t/yaml-style.md")
+    assert (content.mime_type, content.text) == ("text/markdown", YAML)
+
+
+CRLF_RULE = b"---\r\nglobs: '*.py'\r\n---\r\nTwo.\r\n"
+
+
+@pytest.mark.parametrize("changing", [False, True])
+async def test_a_crlf_rule_reads_as_its_bytes(tmp_path, changing):
+    root = tmp_path / "p"
+    (root / "rules").mkdir(parents=True)
+    (root / "rules" / "c.md").write_bytes(CRLF_RULE)
+    mcp = served((root, None))
+    mcp.add_rewriter(lambda site, text: text.replace("Two", "Six") if changing else text)
+    async with Client(mcp.server) as client:
+        text = await text_of(client, "rule://t/c.md")
+    expected = CRLF_RULE.decode("utf-8")
+    assert text == (expected.replace("\r\n", "\n").replace("Two", "Six") if changing else expected)
+
+
+async def test_a_rule_named_index_leaves_the_folders_index(tmp_path):
+    root = write(tmp_path / "p", {"rules/_index.md": YAML, "rules/a.md": YAML})
+    mcp = served((root, None))
+    async with Client(mcp.server) as client:
+        text = await text_of(client, "rule://t/_index.md")
+    assert "rule://t/a.md" in text and "Two spaces" not in text
+
+
+async def test_rules_are_not_listed(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/a.md": YAML}), None))
+    async with Client(mcp.server) as client:
+        listed_now = [str(r.uri) for r in await client.list_resources()]
+    assert not [u for u in listed_now if u.startswith("rule://")]
+    for header in ("skills,prompts,agents,rules", "rules", ""):
+        async with over_http(mcp, headers={"X-MCP-Listed": header}) as client:
+            rows = [str(r.uri) for r in await client.list_resources()]
+        assert not [u for u in rows if u.startswith("rule://")]
+
+
+async def test_a_rules_row_carries_its_meta(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/yaml-style.md": YAML}), None))
+    async with Client(mcp.server) as client:
+        rows = await read_json(client, "rule://t/_index.json")
+    assert rows == [
+        {
+            "uri": "rule://t/yaml-style.md",
+            "name": "yaml-style",
+            "description": "YAML style.",
+            "mimeType": "text/markdown",
+            "_meta": {
+                "io.kubed/rule": {
+                    "name": "yaml-style",
+                    "trigger": "glob",
+                    "globs": ["**/*.yaml"],
+                    "description": "YAML style.",
+                }
+            },
+        }
+    ]
+
+
+async def test_the_namespace_is_the_rules_folder(tmp_path):
+    top = write(tmp_path / "top", {"rules/a.md": "A.\n"})
+    loki = write(tmp_path / "loki", {"rules/b.md": "B.\n"})
+    mcp = served((top, "grafana"), (loki, "grafana/loki"))
+    async with Client(mcp.server) as client:
+        rows = (await read_directory(client, uri="rule://grafana"))["resources"]
+    folder = {
+        "uri": "rule://grafana/loki",
+        "name": "grafana/loki",
+        "mimeType": "inode/directory",
+        "description": "A folder of rules in grafana/loki",
+    }
+    assert folder in [{k: r.get(k) for k in folder} for r in rows]
+    only = served((loki, "grafana/loki"))
+    async with Client(only.server) as client:
+        with pytest.raises(Exception, match="not found"):
+            await read_directory(client, uri="rule://grafana")
+        assert (await read_directory(client, uri="rule://grafana/loki"))["resources"]
+
+
+async def test_a_folder_of_rules_answers_without_a_skill(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/go/a.md": "A.\n"}), None))
+    async with Client(mcp.server) as client:
+        rows = (await read_directory(client, uri="rule://t/go"))["resources"]
+    assert [r["uri"] for r in rows] == ["rule://t/go/a.md"]
+
+
+async def test_a_plugin_the_view_leaves_out_has_no_rules(tmp_path):
+    root = write(tmp_path / "p", {"rules/a.md": "A.\n"})
+    mcp = served((root, None))
+    plugin = mcp.plugins[0]
+    mcp.plugin_view(lambda: View("none", lambda plugin: False))
+    async with Client(mcp.server) as client:
+        with pytest.raises(Exception, match="not found"):
+            await client.read_resource("rule://t/a.md")
+        with pytest.raises(Exception, match="not found"):
+            await read_directory(client, uri="rule://t")
+    assert plugin.rules == ("rule://t/a.md",)
+
+
+async def test_a_rewriter_sees_each_rule(tmp_path):
+    seen = []
+    mcp = served((write(tmp_path / "p", {"rules/a.md": "A.\n"}), None))
+    mcp.add_rewriter(lambda site, text: seen.append(site) or text)
+    async with Client(mcp.server) as client:
+        await client.read_resource("rule://t/a.md")
+    assert ("rule", "rules/a.md", "rule://t/a.md") in {
+        (s.kind, s.path, s.uri) for s in seen
+    }
+
+
+async def test_to_mcp_form_writes_a_rules_local_forms(tmp_path):
+    root = write(
+        tmp_path / "p",
+        {
+            "skills/guide/SKILL.md": skill("guide"),
+            "rules/a.md": "See ${CLAUDE_PLUGIN_ROOT}/skills/guide/SKILL.md and p:guide.\n",
+        },
+    )
+    mcp = served((root, None))
+    mcp.add_rewriter(to_mcp_form)
+    async with Client(mcp.server) as client:
+        text = await text_of(client, "rule://t/a.md")
+    assert text == "See skill://t/guide/SKILL.md and skill://t/guide/SKILL.md.\n"
+
+
+def two_rules(tmp_path):
+    return served(
+        (
+            write(
+                tmp_path / "p",
+                {"rules/a.md": "---\ntrigger: glob\nglobs: '*'\n---\nA.\n", "rules/b.md": "B.\n"},
+            ),
+            None,
+        )
+    )
+
+
+async def test_a_rewrite_that_changes_the_trigger_fails_the_rule(tmp_path, caplog):
+    mcp = two_rules(tmp_path)
+    mcp.add_rewriter(lambda site, text: text.replace("trigger: glob", "trigger: manual"))
+    with caplog.at_level(logging.ERROR):
+        async with Client(mcp.server) as client:
+            with pytest.raises(Exception, match="not found"):
+                await client.read_resource("rule://t/a.md")
+            rows = await read_json(client, "rule://t/_index.json")
+    assert [r["uri"] for r in rows] == ["rule://t/b.md"]
+    assert "its trigger is now 'manual', not 'glob'" in caplog.text
+
+
+async def test_a_rewrite_that_breaks_the_rule_fails_it(tmp_path, caplog):
+    mcp = two_rules(tmp_path)
+    mcp.add_rewriter(lambda site, text: text.replace("globs: '*'\n", "globs: []\n"))
+    with caplog.at_level(logging.ERROR):
+        async with Client(mcp.server) as client:
+            with pytest.raises(Exception, match="not found"):
+                await client.read_resource("rule://t/a.md")
+    assert "trigger glob needs globs" in caplog.text
+
+
+async def test_a_rewritten_description_is_in_the_row(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/a.md": YAML}), None))
+    mcp.add_rewriter(lambda site, text: text.replace("YAML style.", "Yaml."))
+    async with Client(mcp.server) as client:
+        (row,) = await read_json(client, "rule://t/_index.json")
+    assert row["description"] == "Yaml."
+    assert row["_meta"]["io.kubed/rule"]["description"] == "Yaml."
