@@ -20,6 +20,7 @@ FACADES = (
     "kubed.mcp.bus",
     "kubed.mcp.request",
     "kubed.mcp.skills",
+    "kubed.mcp.openapi",
     "kubed.mcp.store",
     "kubed.mcp.tasks",
 )
@@ -86,6 +87,7 @@ SOURCES = {
         "get_context": "fastmcp.server.dependencies",
         "get_http_request": "fastmcp.server.dependencies",
     },
+    "kubed.mcp.openapi": {},
     "kubed.mcp.bus": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
@@ -98,15 +100,24 @@ SOURCES = {
 # Names this package defines rather than re-exports.
 OWN = {
     "kubed.mcp": {
+        "Cli",
+        "Command",
         "Component",
         "Config",
+        "ConfigError",
         "Delivery",
         "DeliverySettings",
         "Field",
+        "HealthSettings",
         "Inject",
         "LoadedConfig",
+        "LoggingSettings",
+        "Logs",
         "NoDecode",
+        "OpenAPISettings",
         "QuickMCP",
+        "Readiness",
+        "Refused",
         "ServingSettings",
         "Source",
         "StoreSettings",
@@ -119,6 +130,7 @@ OWN = {
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
     "kubed.mcp.auth": set(),
     "kubed.mcp.request": {"Values", "request_values"},
+    "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.skills": {
         "EntryOnlySkillProvider",
         "FolderNotFound",
@@ -203,7 +215,7 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import telemetry",
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
-        "from kubed.mcp import Component, DeliverySettings, ServingSettings, StoreSettings",
+        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings, StoreSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
@@ -218,10 +230,16 @@ def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
             "kubed.mcp._builtins",
             "kubed.mcp._config",
             "kubed.mcp.components",
+            "kubed.mcp.logs",
             "kubed.mcp.telemetry",
         ],
         "missing_from_dir": [],
     }
+
+
+def test_importing_kubed_mcp_openapi_imports_no_fastmcp() -> None:
+    lines = _run("import sys, kubed.mcp.openapi\nassert 'fastmcp' not in sys.modules")
+    assert json.loads(lines[-1])["missing_from_dir"] == []
 
 
 def test_the_first_fastmcp_name_used_imports_it() -> None:
@@ -264,8 +282,10 @@ def test_a_submodule_still_imports_from_the_package() -> None:
     "module, extra, allowed",
     [
         ("kubed.mcp.telemetry", set(), {"_config"}),
+        ("kubed.mcp.logs", set(), {"_config"}),
         ("kubed.mcp._config", {"yaml"}, {"components"}),
-        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components"}),
+        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
+        ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
         ("kubed.mcp.store", set(), {"_builtins"}),

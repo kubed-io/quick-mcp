@@ -62,23 +62,25 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "serving",
         "telemetry",
         "delivery",
+        "logging",
+        "openapi",
+        "health",
         "store",
     }
     s = mcp.config.serving
-    assert (s.transport, s.host, s.port, s.log_level) == (
-        "stdio",
-        "127.0.0.1",
-        8000,
-        "INFO",
-    )
+    assert (s.transport, s.host, s.port) == ("stdio", "127.0.0.1", 8000)
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
     assert mcp.config.store.url.get_secret_value() == "memory://"
     assert mcp.config.store.prefix is None
     assert set(config_schema()["properties"]) == {
+        "$schema",
         "serving",
         "telemetry",
         "delivery",
+        "logging",
+        "openapi",
+        "health",
         "store",
     }
 
@@ -89,7 +91,6 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         ("serving.transport", "TRANSPORT", "--transport"),
         ("serving.host", "HOST", "--host"),
         ("serving.port", "PORT", "--port"),
-        ("serving.log_level", "LOG_LEVEL", "--log-level"),
         ("serving.graceful_timeout", "GRACEFUL_TIMEOUT", "--graceful-timeout"),
         ("telemetry.profiles", "TELEMETRY_PROFILES", "--telemetry-profiles"),
         ("telemetry.profile_cpu", "TELEMETRY_PROFILE_CPU", "--telemetry-profile-cpu"),
@@ -104,6 +105,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         ("delivery.listed", "DELIVERY_LISTED", "--delivery-listed"),
         ("delivery.via", "DELIVERY_VIA", "--delivery-via"),
         ("delivery.max", "DELIVERY_MAX", "--delivery-max"),
+        ("logging.level", "LOG_LEVEL", "--log-level"),
         ("store.url", "STORE_URL", "--store-url"),
         ("store.prefix", "STORE_PREFIX", "--store-prefix"),
     ],
@@ -309,7 +311,7 @@ def test_run_reads_host_and_port_from_environ(ran) -> None:
             "port": 9001,
             "show_banner": False,
             "path": "/mcp",
-            "uvicorn_config": {"timeout_graceful_shutdown": 15},
+            "uvicorn_config": {"timeout_graceful_shutdown": 15, "log_config": None},
         }
     ]
 
@@ -325,7 +327,10 @@ def test_run_reads_host_and_port_from_environ(ran) -> None:
 )
 def test_run_gives_uvicorn_the_graceful_timeout(ran, environ, argv, timeout) -> None:
     QuickMCP("t", environ={"TRANSPORT": "http", **environ}, argv=argv).run()
-    assert ran[0]["uvicorn_config"] == {"timeout_graceful_shutdown": timeout}
+    assert ran[0]["uvicorn_config"] == {
+        "timeout_graceful_shutdown": timeout,
+        "log_config": None,
+    }
 
 
 def test_the_graceful_timeout_is_never_negative() -> None:
@@ -334,14 +339,14 @@ def test_the_graceful_timeout_is_never_negative() -> None:
 
 
 def test_run_keeps_the_callers_other_uvicorn_config(ran) -> None:
-    given = {"log_config": None, "ws": "none"}
+    given = {"ws": "none"}
     QuickMCP("t", environ={"TRANSPORT": "http"}).run(uvicorn_config=given)
     assert ran[0]["uvicorn_config"] == {
         "log_config": None,
         "ws": "none",
         "timeout_graceful_shutdown": 15,
     }
-    assert given == {"log_config": None, "ws": "none"}
+    assert given == {"ws": "none"}
 
 
 def test_the_listen_ender_comes_ahead_of_the_callers_middleware(ran) -> None:
@@ -431,7 +436,7 @@ def test_run_takes_no_serving(ran) -> None:
         ("transport", "set serving.transport in the config (TRANSPORT, --transport"),
         ("host", "set serving.host in the config (HOST, --host"),
         ("port", "set serving.port in the config (PORT, --port"),
-        ("log_level", "set serving.log_level in the config (LOG_LEVEL, --log-level"),
+        ("log_level", "set logging.level in the config (LOG_LEVEL, --log-level"),
         ("show_banner", "no banner is ever printed"),
     ],
 )
@@ -455,7 +460,7 @@ def test_run_refuses_uvicorns_graceful_timeout_before_it_does_anything(
     mcp = QuickMCP("t", environ={**environ, "LOG_LEVEL": "DEBUG"})
     level = root_logging.level
     with pytest.raises(TypeError) as caught:
-        mcp.run(uvicorn_config={"log_config": None, "timeout_graceful_shutdown": 1})
+        mcp.run(uvicorn_config={"timeout_graceful_shutdown": 1})
     assert str(caught.value) == (
         "run() takes no uvicorn_config['timeout_graceful_shutdown']: set "
         "serving.graceful_timeout in the config (GRACEFUL_TIMEOUT, --graceful-timeout, "
@@ -472,35 +477,6 @@ def test_the_hint_for_a_serving_setting_names_the_config_and_the_hook(ran) -> No
         "run() takes no 'port': set serving.port in the config (PORT, --port, a "
         "serving: file key) or through hooks={'serving': ...}"
     )
-
-
-@pytest.mark.parametrize("given", ["info", "Debug", "WARNING"])
-def test_the_log_level_is_read_case_insensitively(given) -> None:
-    @config("serving")
-    class Loud(ServingSettings):
-        log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = Field(
-            "DEBUG", env="LOG_LEVEL", arg="--log-level"
-        )
-
-    for sections in ((), (Loud,)):
-        mcp = QuickMCP("t", sections=sections, environ={"LOG_LEVEL": given})
-        assert mcp.config.serving.log_level == given.upper()
-    with pytest.raises(ValueError, match=r"serving\.log_level"):
-        QuickMCP("t", environ={"LOG_LEVEL": "loud"})
-    schema = config_schema()["$defs"]["ServingSettings"]["properties"]["log_level"]
-    assert schema["enum"] == ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
-
-
-def test_run_sets_the_root_level_and_adds_a_handler_only_when_there_is_none(
-    ran, root_logging, monkeypatch
-) -> None:
-    called: list[dict] = []
-    monkeypatch.setattr(logging, "basicConfig", lambda **kw: called.append(kw))
-    QuickMCP("t", environ={"LOG_LEVEL": "DEBUG"}).run()
-    assert root_logging.level == logging.DEBUG and called == []  # pytest's are on root
-    root_logging.handlers = []
-    QuickMCP("t", environ={"LOG_LEVEL": "WARNING"}).run()
-    assert root_logging.level == logging.WARNING and len(called) == 1
 
 
 def test_construction_sets_no_level(root_logging) -> None:
@@ -850,8 +826,7 @@ def test_a_hook_builds_serving_from_the_servers_own_fields() -> None:
         "env", "PORT"
     )
     assert {
-        mcp.config_sources[f"serving.{n}"]
-        for n in ("transport", "host", "port", "log_level")
+        mcp.config_sources[f"serving.{n}"] for n in ("transport", "host", "port")
     } == {Source("hook")}
 
 
@@ -979,7 +954,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'store'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1089,7 +1064,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery', 'store'; got 'recording'",
+            r"'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],

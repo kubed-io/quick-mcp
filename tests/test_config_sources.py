@@ -16,8 +16,10 @@ import pytest
 from pydantic import (
     AliasChoices,
     AliasPath,
+    AnyUrl,
     BaseModel,
     ConfigDict,
+    HttpUrl,
     Json,
     RootModel,
     Secret,
@@ -31,6 +33,7 @@ from pydantic import (
 
 from kubed.mcp._config import (
     Config,
+    ConfigError,
     Field,
     NoDecode,
     Source,
@@ -1319,3 +1322,127 @@ def test_the_boot_line_masks_every_secret_any_holds(thing, shown) -> None:
     line = _load([[Loose]], {"loose": {"thing": thing}}).boot_line
     assert line == f"config: loose.thing={shown} (code)"
     assert "s3cret" not in line and "4321" not in line
+
+
+# -- a URL's userinfo on the boot line
+
+
+@config("urls")
+class Urls(Config):
+    one: str = Field("", env="URLS_ONE")
+    deep: dict[str, list[str]] = Field(default_factory=dict, env="URLS_DEEP")
+    many: list[str] = Field(default_factory=list, env="URLS_MANY")
+    link: AnyUrl | None = Field(None, env="URLS_LINK")
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (
+            "redis://user:pw@cache.example.com:6379/2",
+            "redis://***@cache.example.com:6379/2",
+        ),
+        ("https://token@example.com/a?b=c#d", "https://***@example.com/a?b=c#d"),
+        ("REDIS://u:p@h1:1,h2:2/0", "REDIS://***@h1:1,h2:2/0"),
+        ("redis://:pw@/0", "redis://***@/0"),
+        ("https://example.com/a@b", "https://***@b"),
+        ("user:pw@host", "user:pw@host"),
+        ("http://[::1", "http://[::1"),
+        ("plain", "plain"),
+        (
+            "--proxy-server=http://u:p@proxy:3128",
+            "--proxy-server=http://***@proxy:3128",
+        ),
+        (
+            "a http://u@x.example.com b ftp://v:w@y.example.com/z",
+            "a http://***@x.example.com b ftp://***@y.example.com/z",
+        ),
+        (
+            "redis://cache.example.com/0?password=pw&db=2",
+            "redis://cache.example.com/0?password=***&db=2",
+        ),
+        ("https://example.com/?a=1&token=t", "https://example.com/?a=1&token=***"),
+        ("https://u@example.com/?Token=t#f", "https://***@example.com/?Token=***#f"),
+        ("https://example.com/p@q?x=y", "https://***@q?x=y"),
+        ("http://u@a,http://v@b", "http://***@a,http://***@b"),
+        ("redis://u:p/ss@h", "redis://***@h"),
+        ("redis://u:p?w#x@cache.example.com", "redis://***@cache.example.com"),
+        ("redis://u:p@h1:1,h2:2/0?token=t", "redis://***@h1:1,h2:2/0?token=***"),
+        (
+            "rediss://h/0?ssl_password=x&db=1",
+            "rediss://h/0?ssl_password=***&db=1",
+        ),
+        ("https://h/?Username=bob&a=b", "https://h/?Username=***&a=b"),
+        ("https://h/?user=bob&tokens=1", "https://h/?user=bob&tokens=1"),
+    ],
+)
+def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:
+    line = _load([[Urls]], None, environ={"URLS_ONE": value}).boot_line
+    assert line == f"config: urls.one={json.dumps(shown)} (env URLS_ONE)"
+
+
+@config("anys")
+class Anys(Config):
+    m: dict[Any, Any] = Field(default_factory=dict, env="ANYS_M")
+    b: Any = Field(None, env="ANYS_B")
+
+
+def test_a_urls_userinfo_in_a_mapping_key_is_masked() -> None:
+    environ = {"ANYS_M": '{"https://u:p@h.example.com": "x"}'}
+    line = _load([[Anys]], None, environ=environ).boot_line
+    assert "https://***@h.example.com" in line
+    assert "u:p" not in line
+
+
+@pytest.mark.parametrize("kind", [bytes, bytearray])
+def test_a_urls_userinfo_in_bytes_is_masked(kind) -> None:
+    loaded = _load([[Anys]], {"anys": {"b": kind(b"redis://u:p@h")}})
+    assert "u:p" not in loaded.boot_line
+    assert "redis://***@h" in loaded.boot_line
+
+
+def test_bytes_that_are_not_text_are_left_alone() -> None:
+    from kubed.mcp._config import _masked
+
+    assert _masked(b"\xff\xfe") == b"\xff\xfe"
+
+
+@pytest.mark.parametrize("text", ["a" * 200_000, "http://" + "a" * 200_000])
+def test_masking_a_long_string_is_linear(text) -> None:
+    import time
+
+    from kubed.mcp._config import _userinfo_masked
+
+    started = time.perf_counter()
+    assert _userinfo_masked(text) == text
+    assert time.perf_counter() - started < 1.0
+
+
+def test_a_url_at_any_depth_is_masked() -> None:
+    environ = {
+        "URLS_DEEP": '{"a": ["https://t@example.com"]}',
+        "URLS_MANY": '["https://u:p@example.com/x"]',
+    }
+    line = _load([[Urls]], None, environ=environ).boot_line
+    assert "https://***@example.com" in line
+    assert "t@" not in line and "u:p" not in line
+
+
+@pytest.mark.parametrize("kind", [AnyUrl, HttpUrl])
+def test_a_pydantic_url_is_masked(kind) -> None:
+    @config("kinds")
+    class Kinds(Config):
+        link: kind | None = Field(None, env="KINDS_LINK")  # ty: ignore[invalid-type-form]
+
+    environ = {"KINDS_LINK": "https://u:p@example.com/?token=t"}
+    line = _load([[Kinds]], None, environ=environ).boot_line
+    assert (
+        line
+        == 'config: kinds.link="https://***@example.com/?token=***" (env KINDS_LINK)'
+    )
+
+
+def test_a_load_error_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match=r"^the config did not load:") as caught:
+        load(argv=["--nope"])
+    assert isinstance(caught.value, ValueError)

@@ -661,13 +661,13 @@ async def test_a_transform_added_applies_to_every_tool() -> None:
 async def test_a_custom_route_answers_over_http() -> None:
     mcp = server()
 
-    @mcp.custom_route("/health", methods=["GET"], name="health")
+    @mcp.custom_route("/ping", methods=["GET"], name="ping")
     async def health(request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
     assert health.__name__ == "health"  # the decorator hands back the handler
     async with asgi_server(mcp.server) as running, running.http_client() as http:
-        answer = await http.get(str(running.app.url_path_for("health")))
+        answer = await http.get(str(running.app.url_path_for("ping")))
     assert answer.status_code == 200
     assert answer.json() == {"status": "ok"}
 
@@ -709,7 +709,7 @@ def test_run_hands_fastmcps_logging_to_the_server(ran) -> None:
 
 
 def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
-    monkeypatch, root_logging
+    monkeypatch, root_logging, logs_kept
 ) -> None:
     """FastMCP's own run, not a stand-in: given a log level it would put its handlers
     back on its logger for the rest of the process. The config has one; run() never
@@ -729,10 +729,10 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
                 "transport": "http",
                 "host": "127.0.0.1",
                 "port": 0,
-                "log_level": "DEBUG",
-            }
+            },
+            "logging": {"level": "DEBUG"},
         },
-    ).run(uvicorn_config={"log_config": None})
+    ).run()
     assert seen == [([], True)]
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True

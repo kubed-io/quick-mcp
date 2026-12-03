@@ -191,7 +191,7 @@ def test_loaded_takes_no_other_config_argument(given, names) -> None:
     loaded = load_config(environ={})
     message = (
         rf"^loaded= is already loaded: pass {re.escape(names)} "
-        r"to load_config\(\), not with loaded=$"
+        r"to load_config\(\) \(or to Cli\(\.\.\.\)\), not with loaded=$"
     )
     with pytest.raises(TypeError, match=message):
         QuickMCP("t", loaded=loaded, **given)
@@ -259,8 +259,8 @@ def test_a_load_builds_one_server() -> None:
     keeper = Keeper()
     loaded = load_config(components=[keeper], environ={})
     refused = (
-        r"^loaded= is already loaded: pass environ= to load_config\(\), "
-        r"not with loaded=$"
+        r"^loaded= is already loaded: pass environ= to load_config\(\) "
+        r"\(or to Cli\(\.\.\.\)\), not with loaded=$"
     )
     # refused: doesn't claim the load
     with pytest.raises(TypeError, match=refused):
