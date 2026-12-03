@@ -92,6 +92,8 @@ SOURCES = {
 # Names this package defines rather than re-exports.
 OWN = {
     "kubed.mcp": {
+        "Cli",
+        "Command",
         "Component",
         "Config",
         "ConfigError",
@@ -104,6 +106,7 @@ OWN = {
         "Logs",
         "NoDecode",
         "QuickMCP",
+        "Refused",
         "ServingSettings",
         "Source",
         "TelemetrySettings",
@@ -261,6 +264,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.logs", set(), {"_config"}),
         ("kubed.mcp._config", {"yaml"}, {"components"}),
         ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
+        ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
     ],

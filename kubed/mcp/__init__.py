@@ -61,12 +61,15 @@ if TYPE_CHECKING:
     from mcp_types import TextContent
 
     from .app import QuickMCP
+    from .cli import Cli, Command, Refused
     from .delivery import Delivery
     from .inject import Inject, lookup
 
 __version__ = version("kubed-mcp")
 
 __all__ = [
+    "Cli",
+    "Command",
     "Component",
     "Config",
     "ConfigError",
@@ -88,6 +91,7 @@ __all__ = [
     "PromptArgument",
     "PromptError",
     "QuickMCP",
+    "Refused",
     "Resource",
     "ResourceContent",
     "ResourceError",
@@ -108,6 +112,8 @@ __all__ = [
 ]
 
 _LAZY: dict[str, str] = {
+    "Cli": ".cli",
+    "Command": ".cli",
     "Delivery": ".delivery",
     "Context": "fastmcp.server.context",
     "Depends": "fastmcp.dependencies",
@@ -120,6 +126,7 @@ _LAZY: dict[str, str] = {
     "PromptArgument": "fastmcp.prompts",
     "PromptError": "fastmcp.exceptions",
     "QuickMCP": ".app",
+    "Refused": ".cli",
     "Resource": "fastmcp.resources",
     "ResourceContent": "fastmcp.resources",
     "ResourceError": "fastmcp.exceptions",
