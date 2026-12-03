@@ -6,9 +6,10 @@ touches, re-exported as the same objects, so ``isinstance`` and pydantic keep wo
 Protocol plumbing is in ``kubed.mcp.protocol``, auth in ``kubed.mcp.auth`` and the
 request's headers and query in ``kubed.mcp.request``.
 
-Every name but ``Component``, ``Config``, ``DeliverySettings``, ``Field``,
-``LoadedConfig``, ``NoDecode``, ``ServingSettings``, ``Source``, ``TelemetrySettings``,
-``config``, ``config_schema`` and ``load_config`` resolves on first use, so importing
+Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
+``Field``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``, ``NoDecode``,
+``ServingSettings``, ``Source``, ``TelemetrySettings``, ``config``, ``config_schema``
+and ``load_config`` resolves on first use, so importing
 ``kubed.mcp`` loads no FastMCP until one of them is used, and a config module can
 declare its sections and components and write their schema without loading FastMCP.
 """
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING
 from ._builtins import DeliverySettings, ServingSettings
 from ._config import (
     Config,
+    ConfigError,
     Field,
     LoadedConfig,
     NoDecode,
@@ -31,6 +33,7 @@ from ._config import (
     load_config,
 )
 from .components import Component
+from .logs import LoggingSettings, Logs
 from .telemetry import TelemetrySettings
 
 if TYPE_CHECKING:
@@ -66,6 +69,7 @@ __version__ = version("kubed-mcp")
 __all__ = [
     "Component",
     "Config",
+    "ConfigError",
     "Context",
     "Delivery",
     "DeliverySettings",
@@ -75,6 +79,8 @@ __all__ = [
     "Image",
     "Inject",
     "LoadedConfig",
+    "LoggingSettings",
+    "Logs",
     "Middleware",
     "NoDecode",
     "NotFoundError",
