@@ -154,6 +154,11 @@ def _glob(text: str) -> str:
     return re.sub(r"([\\*?\[\]])", r"\\\1", text)
 
 
+def _channel(prefix: str, topic: str) -> str:
+    """The pub/sub channel of ``topic`` under ``prefix``."""
+    return f"{prefix}:bus:{topic}"
+
+
 def _key(key: Any) -> str:
     if not isinstance(key, str):
         raise TypeError(f"store key must be a str; got {key!r}")
@@ -164,7 +169,7 @@ def _key(key: Any) -> str:
     return key
 
 
-def _dump(key: str, value: Any) -> bytes:
+def _dump(key: str, value: Any, noun: str = "value") -> bytes:
     """``value`` as compact UTF-8 JSON, if it reads back equal and isn't None."""
     try:
         text = json.dumps(
@@ -175,7 +180,7 @@ def _dump(key: str, value: Any) -> bytes:
         ok = False
     if not ok:
         raise TypeError(
-            f"the value for {key!r} is not a JSON value that reads back equal"
+            f"the {noun} for {key!r} is not a JSON value that reads back equal"
         )
     return text.encode()
 
