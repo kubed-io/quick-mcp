@@ -260,7 +260,14 @@ class Container:
 
     async def call(self, fn: Any) -> Any:
         """``fn`` called as a factory is: its registered-type parameters resolved."""
-        built = fn(**await self._arguments(fn, ()))
+
+        def refuse_session(wanted: Any) -> None:
+            if self.lifetime_of(wanted) == SESSION:  # no request, so no session value
+                raise LookupError(
+                    f"{name_of(wanted)} is a {SESSION}: it resolves only inside a call"
+                )
+
+        built = fn(**await self._arguments(fn, (), refuse_session))
         if inspect.isawaitable(built):
             built = await built
         return built

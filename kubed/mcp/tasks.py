@@ -128,6 +128,9 @@ def _extension_class() -> type:
             self._work = work
 
         def clone(self):
+            # Mirrors fastmcp_tasks.extension.TasksExtension.clone (deepcopy, provider
+            # shared, server unbound), adding what must stay by reference: a change
+            # there is to be noticed here.
             # The base deep-copies everything but its credential provider; the
             # container and a bound method's instance must stay the same objects.
             kept = {id(self._container): self._container}

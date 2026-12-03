@@ -313,7 +313,7 @@ async def test_before_drain_ends_a_waiting_task():
     @mcp.tool(task=True)
     async def wait() -> int:
         running.set()
-        await gate.wait()
+        await asyncio.wait_for(gate.wait(), 5)
         order.append("ended")
         return 1
 
@@ -460,3 +460,25 @@ def test_clone_keeps_the_container_and_before_drain_by_reference():
         a is b for a, b in zip(copy_._before_drain, ext._before_drain, strict=True)
     )
     assert copy_._before_drain[0].__self__ is owner
+
+
+async def test_a_session_dependency_is_refused_before_the_drain(caplog):
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.tasks")
+    ran = []
+
+    async def wants_session(hub: Inject[Hub]):
+        ran.append("never")
+
+    async def ok():
+        ran.append("ok")
+
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent(before_drain=[wants_session, ok])],
+        environ={},
+    )
+    mcp.session(Hub, lambda: Hub(), by=str, ttl=60)
+    async with Client(mcp.server):
+        pass
+    assert ran == ["ok"]
+    assert "wants_session raised LookupError" in caplog.text
