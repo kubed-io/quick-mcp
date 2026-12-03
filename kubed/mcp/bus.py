@@ -4,7 +4,8 @@ A ``Bus`` publishes JSON messages on topics and hands them to whoever is listeni
 that moment, on burner-redis (``memory://``) or Redis pub/sub (``redis://``). Nothing is
 kept: a message sent while nobody listens is gone, and a listener that starts later
 never hears it. ``memory://`` reaches only this process; ``redis://`` reaches every
-process on the same Redis and prefix, and takes one connection per listener. It imports
+process on the same Redis and prefix, and takes one connection per listener (the pool
+holds 100 by default; ``?max_connections=N`` on the URL raises it). It imports
 no engine at module level: the ``Store`` it holds does, when the ``Bus`` is built, and
 needs ``kubed-mcp[store]``.
 """
@@ -63,17 +64,24 @@ class Bus:
     subscription never takes a connection from a store's pool. A message is a JSON value
     that is not None. A message sent while nobody listens is gone; ``memory://`` reaches
     this process only; ``redis://`` takes a connection per listener.
+    Each open ``listen`` or ``wait_for`` holds one connection for its wait, the default
+    pool is 100 per process (redis-py's default), and ``?max_connections=N`` on the URL
+    raises it.
+    Leaving the Bus ends every listener still open.
     """
 
     def __init__(self, url: str, *, prefix: str) -> None:
         self._store = Store(url, prefix=prefix)
         self._reported: set[str] = set()
+        self._listeners: set[_Listener] = set()
 
     async def __aenter__(self) -> Bus:
         await self._store.__aenter__()
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        for listener in list(self._listeners):
+            await listener._close()
         await self._store.__aexit__(*exc)
 
     @property
@@ -100,6 +108,7 @@ class Bus:
         channel = self._channel(_topic(topic))
         pubsub = self._client.pubsub()
         listener = _Listener(pubsub, topic, self)
+        self._listeners.add(listener)
         try:
             async with self._store._guard():
                 await pubsub.subscribe(channel)
@@ -165,7 +174,9 @@ class Bus:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     return None
-                if await listener._next(remaining) is None and loop.time() >= deadline:
+                if await listener._next(remaining) is None and (
+                    listener._closed or loop.time() >= deadline
+                ):
                     return None
 
 
@@ -196,10 +207,15 @@ class _Listener:
             wait = _POLL
             if deadline is not None:
                 wait = min(max(deadline - loop.time(), 0.0), _POLL)
-            async with self._bus._store._guard():
-                reply = await self._pubsub.get_message(
-                    ignore_subscribe_messages=True, timeout=wait
-                )
+            try:
+                async with self._bus._store._guard():
+                    reply = await self._pubsub.get_message(
+                        ignore_subscribe_messages=True, timeout=wait
+                    )
+            except Exception:
+                if self._closed:  # closed under this read, with the Bus
+                    return None
+                raise
             if reply is not None and reply.get("type") == "message":
                 try:
                     return json.loads(reply["data"])
@@ -216,10 +232,9 @@ class _Listener:
 
     async def _close(self) -> None:
         self._closed = True
+        self._bus._listeners.discard(self)
         await asyncio.shield(self._shutdown())
 
     async def _shutdown(self) -> None:
-        with contextlib.suppress(Exception):
-            await self._pubsub.unsubscribe()
         with contextlib.suppress(Exception):
             await self._pubsub.aclose()

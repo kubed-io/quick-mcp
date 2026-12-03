@@ -275,6 +275,20 @@ async def test_a_lost_connection_is_store_unavailable(bus, store_url, monkeypatc
     assert lost.closed
 
 
+async def test_a_full_pool_says_no_free_connection_and_names_the_fix():
+    from redis.exceptions import MaxConnectionsError
+
+    from kubed.mcp.store import Store
+
+    store = Store("redis://example.com:6379/0", prefix="p")
+    with pytest.raises(StoreUnavailable) as raised:
+        async with store._guard():
+            raise MaxConnectionsError("Too many connections")
+    text = str(raised.value)
+    assert "no free connection" in text and "?max_connections=N" in text
+    assert "can't be reached" not in text
+
+
 @pytest.mark.parametrize("url", ["memory://", "redis://example.com:6379/0"])
 def test_without_the_extra_building_a_bus_names_it(monkeypatch, url):
     monkeypatch.setitem(sys.modules, "burner_redis", None)

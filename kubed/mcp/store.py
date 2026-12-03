@@ -238,8 +238,17 @@ class Store:
             yield
         except Exception as error:
             if self._scheme != "memory":
-                from redis.exceptions import ConnectionError, TimeoutError
+                from redis.exceptions import (
+                    ConnectionError,
+                    MaxConnectionsError,
+                    TimeoutError,
+                )
 
+                if isinstance(error, MaxConnectionsError):
+                    raise StoreUnavailable(
+                        f"the store at {_masked(self._url)} has no free connection: "
+                        "the pool is full; raise it with ?max_connections=N on the URL"
+                    ) from None
                 if isinstance(error, ConnectionError | TimeoutError):
                     raise StoreUnavailable(
                         f"the store at {_masked(self._url)} can't be reached: "
@@ -289,9 +298,7 @@ class Store:
                     _dump(key, {"key": key}, "message"),
                 )
         except Exception as error:  # noqa: BLE001 - the write stood; never raise
-            _log.warning(
-                "store: notify for %r failed: %s", key, type(error).__name__
-            )
+            _log.warning("store: notify for %r failed: %s", key, type(error).__name__)
 
     async def put(
         self, key: str, value: Any, *, ttl: float | None = None, notify: bool = False

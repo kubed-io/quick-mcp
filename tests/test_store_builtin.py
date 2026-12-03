@@ -328,15 +328,19 @@ async def test_a_redis_start_builds_the_store_not_the_bus(store_url, monkeypatch
 async def test_the_bus_closes_at_shutdown_and_is_built_again(store_url):
     mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
 
+    seen: list[Bus] = []
+
     @mcp.tool
     async def which(bus: Inject[Bus]) -> int:
-        return id(bus)
+        seen.append(bus)
+        return 1
 
-    ids = []
     for _ in range(2):
         async with Client(mcp.server) as client:
-            ids.append((await client.call_tool("which", {})).data)
-    assert ids[0] != ids[1]
+            await client.call_tool("which", {})
+    first, second = seen
+    assert first is not second
+    assert first._store._client is None
 
 
 def _recording(original, built):
@@ -345,3 +349,35 @@ def _recording(original, built):
         return await original(self)
 
     return enter
+
+
+async def test_a_listener_and_a_wait_for_end_when_their_server_stops(store_url):
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+    tasks: list[asyncio.Task] = []
+    checks: list[int] = []
+
+    async def follow(bus: Bus) -> None:
+        async with bus.listen("t") as messages:
+            async for _ in messages:
+                pass
+
+    async def wait(bus: Bus) -> None:
+        def check():
+            checks.append(1)
+
+        assert await bus.wait_for("t", check, timeout=60) is None
+
+    @mcp.tool
+    async def spawn(bus: Inject[Bus]) -> int:
+        tasks.extend([asyncio.create_task(follow(bus)), asyncio.create_task(wait(bus))])
+        await asyncio.sleep(0.3)  # both are subscribed
+        return 1
+
+    async with Client(mcp.server) as client:
+        await client.call_tool("spawn", {})
+    done, pending = await asyncio.wait(tasks, timeout=5)
+    for task in pending:
+        task.cancel()
+    assert not pending
+    assert all(task.exception() is None for task in done)
+    assert len(checks) <= 2
