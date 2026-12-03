@@ -2676,9 +2676,11 @@ class Plugins:
         if self._agents is None:
             self._agents = _Agents(self)
             self._server.add_extension(self._agents)
-            self._rules = _Rules(self)
-            self._server.add_extension(self._rules)
             self._server.add_middleware(
                 AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS, RULES_ID: {}})
             )
             skills._name_the_index(self._server)
+        # Its own guard: the rules extension does not depend on the agents one.
+        if self._rules is None:
+            self._rules = _Rules(self)
+            self._server.add_extension(self._rules)

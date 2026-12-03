@@ -6,6 +6,7 @@ from hashlib import sha256
 
 import pytest
 from fastmcp import Client
+from gateway_server import over_http
 from mcp_types import INVALID_PARAMS, METHOD_NOT_FOUND
 from plugin_server import DEMO, served, write
 from skill_server import read_bytes
@@ -46,7 +47,7 @@ async def error_of(client, method, **params) -> MCPError:
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_the_rules_extension_is_declared(mode):  # even a plugin with no rule
+async def test_the_rules_extension_is_declared(mode):  # DEMO ships one rule (a.md)
     async with Client(served((DEMO, None)).server, mode=mode) as client:
         extensions = client.session.server_capabilities.extensions or {}
     assert extensions["io.kubed/rules"] == {}
@@ -248,3 +249,32 @@ async def test_a_plugin_skipped_rule_is_not_listed(tmp_path):
         listing = await request(client, "rules/list")
     assert [e["uri"] for e in listing["rules"]] == ["rule://ns/a.md"]
     assert listing["rules"][0]["size"] == len(b"First.\n")
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_the_extension_is_declared_for_plugins_that_hold_no_rule(tmp_path, mode):
+    root = write(
+        tmp_path / "p", {"commands/go.md": "---\ndescription: Go.\n---\nGo.\n"}
+    )
+    async with Client(served((root, None)).server, mode=mode) as client:
+        extensions = client.session.server_capabilities.extensions or {}
+    assert extensions["io.kubed/rules"] == {}
+
+
+async def test_a_rules_only_plugin_gets_the_extension(tmp_path):
+    root = write(tmp_path / "p", {"rules/a.md": "A.\n"})
+    mcp = served((root, None))
+    async with Client(mcp.server) as client:
+        extensions = client.session.server_capabilities.extensions or {}
+        listing = await request(client, "rules/list")
+    assert extensions["io.kubed/rules"] == {}
+    assert [e["uri"] for e in listing["rules"]] == ["rule://t/a.md"]
+
+
+async def test_rules_list_and_get_answer_under_local(tmp_path):
+    mcp = served((plugin(tmp_path), None))
+    async with over_http(mcp, headers={"X-MCP-Via": "local"}) as client:
+        listing = await request(client, "rules/list")
+        got = await request(client, "rules/get", uri=URI)
+    assert [e["uri"] for e in listing["rules"]] == ["rule://t/AGENTS.md", URI]
+    assert got["rule"]["uri"] == URI
