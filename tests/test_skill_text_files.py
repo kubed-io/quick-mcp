@@ -152,6 +152,6 @@ async def test_the_prefix_reaches_a_skills_json(tmp_path):  # GW-5
     async with over_http(mcp, header="kb+") as client:
         text = (await client.read_resource(uri))[0].text
         skills = (await request(client, "skills/list"))["skills"]
-    assert '"kb+skill://lib/guide/SKILL.md"' in text
+    assert '"skill://kb/lib/guide/SKILL.md"' in text
     rows = {row["uri"]: row for entry in skills for row in entry["resources"]}
     assert rows[uri]["digest"] == sha256(text.encode())

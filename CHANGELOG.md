@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Behind a gateway prefix a `skill://` address in served text is written `skill://<target>/…`, as agentgateway 1.8 lists it; `kb+skill://` still reads, and `prompt://`, `agent://` and `rule://` keep `<target>+`.
 - **BREAKING:** a plugin's prompt and agent files are at `prompt://` and `agent://`; `prompts://` and `agents://` no longer read.
 - **BREAKING:** `serving.log_level` is gone: set `logging.level` (`LOG_LEVEL`, `--log-level`, a `logging:` file key). `run()` sets logging up as the new `logging` section says, gives uvicorn `log_config=None` so its lines take the server's handler and format, and refuses `log_level` and a `uvicorn_config` holding `log_config` or `log_level`. `QuickMCP(client_log_level=...)` is now a `TypeError`: use `logging.client_level` (`LOG_CLIENT_LEVEL`).
 - uvicorn's access line and httpx's request lines now log only at DEBUG (they are traffic loggers, held at `max(WARNING, level)`), so a default server writes no line per request. Keep them with `LOG_LEVELS={"uvicorn.access":"INFO"}`.

@@ -784,7 +784,7 @@ async def test_the_files_read_behind_a_prefix(tmp_path):  # Review Focus 4
         rows = await read_directory(client, uri="kb+prompt://lib")
     text = ask["contents"][0]["text"]
     assert "kb+prompt://lib/ask.md" in text
-    assert "kb+skill://lib/guide/SKILL.md" in text
+    assert "skill://kb/lib/guide/SKILL.md" in text
     assert [r["uri"] for r in json.loads(index["contents"][0]["text"])] == [
         "kb+agent://lib/scout.md"
     ]
@@ -958,7 +958,7 @@ async def test_the_rows_text_is_prefixed_and_their_fields_are_not(tmp_path):
     text = index["contents"][0]["text"]
     (indexed,) = json.loads(text)
     assert indexed["_meta"][AGENT_KEY]["skills"] == {
-        "guide": "kb+skill://lib/guide/SKILL.md"
+        "guide": "skill://kb/lib/guide/SKILL.md"
     }
     (row,) = rows["resources"]
     assert row["uri"] == "agent://lib/scout.md"

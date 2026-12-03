@@ -18,17 +18,17 @@ pytestmark = pytest.mark.unit
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("see skill://a/SKILL.md", "see kb+skill://a/SKILL.md"),
+        ("see skill://a/SKILL.md", "see skill://kb/a/SKILL.md"),
         ("prompt://a/x.md agent://a/y.md", "kb+prompt://a/x.md kb+agent://a/y.md"),
         (
             "prompts://a/x.md prompt://a/x.md agent://a/y.md",
             "prompts://a/x.md kb+prompt://a/x.md kb+agent://a/y.md",
         ),  # a plural address is not prefixed
         ("rule://a/x.md", "kb+rule://a/x.md"),
-        ("(skill://a) /skill://a", "(kb+skill://a) /kb+skill://a"),
+        ("(skill://a) /skill://a", "(skill://kb/a) /skill://kb/a"),
         (
             "kb+skill://a xx+skill://a myskill://a my.skill://a my-skill://a 9skill://a",
-            "kb+skill://a xx+skill://a myskill://a my.skill://a my-skill://a 9skill://a",
+            "skill://kb/a xx+skill://a myskill://a my.skill://a my-skill://a 9skill://a",
         ),
         ("https://example.com/x", "https://example.com/x"),
     ],
@@ -147,7 +147,8 @@ TOO_LONG = "k" + "x" * 63 + "+"  # 65, otherwise valid
 
 def test_a_prefix_is_at_most_64_characters():
     assert len(LONGEST) == 64 and len(TOO_LONG) == 65
-    assert prefixed("skill://a", LONGEST) == LONGEST + "skill://a"
+    assert prefixed("skill://a", LONGEST) == f"skill://{LONGEST[:-1]}/a"
+    assert prefixed("prompt://a", LONGEST) == LONGEST + "prompt://a"
     with pytest.raises(ValueError):
         prefixed("skill://a", TOO_LONG)
 

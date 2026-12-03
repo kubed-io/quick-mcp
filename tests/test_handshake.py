@@ -60,7 +60,7 @@ async def test_instructions_are_prefixed(tmp_path, mode):  # Review Focus 5, GW-
     mcp = kit(tmp_path)
     mcp.instructions(lambda d: "Start at skill://lib/guide/SKILL.md.")
     async with over_http(mcp, header="kb+", mode=mode) as client:
-        assert result(client).instructions == "Start at kb+skill://lib/guide/SKILL.md."
+        assert result(client).instructions == "Start at skill://kb/lib/guide/SKILL.md."
         assert result(client).meta[META]["prefix"] == "kb+"
 
 

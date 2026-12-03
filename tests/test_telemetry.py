@@ -2547,7 +2547,7 @@ async def test_a_listing_behind_a_prefix_is_one_unnamed_series(
     async with over_http(mcp, header="kb+", mode=mode) as client:
         (entry,) = (await request(client, "skills/list"))["skills"]
         # The prefix is in force: the served text carries it.
-        assert "kb+skill://" in entry["frontmatter"]["description"]
+        assert "skill://kb/" in entry["frontmatter"]["description"]
         await list_everything(client)
     points = duration_points(metered, name)
     listed = [(m, c) for m, c in methods(points) if m != "server/discover"]

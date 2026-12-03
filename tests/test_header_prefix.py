@@ -48,7 +48,7 @@ async def test_kb_resource_prefix_serves_kb_plus(tmp_path):
         kit(tmp_path, header_prefix="Kb"), headers={"Kb-Resource-Prefix": "kb+"}
     ) as client:
         read = await client.read_resource("kb+skill://lib/guide/SKILL.md")
-        assert "kb+skill://lib/guide/references/a.md" in read[0].text
+        assert "skill://kb/lib/guide/references/a.md" in read[0].text
 
 
 async def test_a_bad_server_header_falls_to_the_alias_with_one_warning(caplog):

@@ -228,7 +228,7 @@ def _with_a_rule(tmp_path):
 
 # An address in served text: up to whitespace or a closing bracket or quote, less the
 # punctuation that ends a sentence.
-_KB_ADDRESS = re.compile(r"kb\+skill://[^\s\"'<>()\[\]`]+")
+_KB_ADDRESS = re.compile(r"skill://kb/[^\s\"'<>()\[\]`]+")
 
 
 def _addresses(text: str) -> set[str]:
@@ -265,8 +265,8 @@ async def test_every_address_in_the_served_text_reads(tmp_path):
         ):
             found |= _addresses(await text_of(uri))
         found |= _addresses(index_json)
-        assert "kb+skill://lib/guide/references/a.md" in found
-        assert "kb+skill://lib/guide/references/../SKILL.md" in found
+        assert "skill://kb/lib/guide/references/a.md" in found
+        assert "skill://kb/lib/guide/references/../SKILL.md" in found
         assert folders and folders <= found
         for address in sorted(found):
             # A folder serves no content (SKL-18): it is read by its listing.

@@ -307,7 +307,7 @@ async def test_rules_get_takes_the_prefix(tmp_path):
             got = (await request(client, "rules/get", uri=sent))["rule"]
             assert got["uri"] == "rule://lib/yaml.md"  # structured, never prefixed
             described = got["frontmatter"]["description"]
-            assert described == "See kb+skill://lib/guide/SKILL.md."
+            assert described == "See skill://kb/lib/guide/SKILL.md."
         listed = (await request(client, "rules/list"))["rules"]
         assert [r["uri"] for r in listed] == ["rule://lib/yaml.md"]
 
@@ -334,8 +334,8 @@ async def test_a_prefixed_list_prefixes_text_not_the_uri(tmp_path):
     assert found["uri"] == "rule://lib/p.md"
     assert found["trigger"] == "glob"
     assert found["globs"] == ["**/*.py"]
-    assert found["frontmatter"]["description"] == "See kb+skill://lib/g/SKILL.md."
-    assert found["description"] == "See kb+skill://lib/g/SKILL.md."
+    assert found["frontmatter"]["description"] == "See skill://kb/lib/g/SKILL.md."
+    assert found["description"] == "See skill://kb/lib/g/SKILL.md."
 
 
 async def test_non_ascii_rule_text_is_counted_in_bytes(tmp_path):
