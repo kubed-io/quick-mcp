@@ -279,13 +279,27 @@ async def test_a_partial_over_a_callable_instance_builds() -> None:
 
 def test_a_wrapper_loop_is_an_error_not_a_hang() -> None:
     import functools
+    import threading
 
     def g() -> None: ...
 
     loop = functools.partial(g)
     g.__wrapped__ = loop  # type: ignore[attr-defined]
-    with pytest.raises(ValueError, match="wrapper loop when unwrapping"):
-        kubed.mcp.container._globals_of(loop)
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            kubed.mcp.container._globals_of(loop)
+        except BaseException as error:  # noqa: BLE001
+            raised.append(error)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=2)
+    assert not worker.is_alive(), "_globals_of never returned"
+    assert len(raised) == 1
+    assert isinstance(raised[0], ValueError)
+    assert "wrapper loop when unwrapping" in str(raised[0])
 
 
 async def test_a_class_reads_the_method_its_signature_does() -> None:
