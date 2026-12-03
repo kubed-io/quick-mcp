@@ -62,3 +62,20 @@ def make() -> QuickMCP:
 
 
 mcp = make()
+
+
+def extra(server, document):
+    """A page writer: one page naming the routes it was given."""
+    return {"Actions.md": "# Actions\n\n" + ", ".join(sorted(document["paths"])) + "\n"}
+
+
+def clash(server, document):
+    return {"Tools.md": "mine\n"}
+
+
+def other(server, document):
+    return {"Actions.md": "again\n"}
+
+
+def broken(server, document):
+    raise RuntimeError("secret detail")

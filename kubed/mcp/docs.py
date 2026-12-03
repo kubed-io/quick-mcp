@@ -6,9 +6,17 @@ second run writes the same text. A sensitive item never shows a default.
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import importlib
+import inspect
 import json
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from .generate import _first, _load_app, _settle, _Unusable
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool
@@ -307,3 +315,141 @@ async def _pages(mcp: QuickMCP, app: str) -> dict[str, str]:
         page: f"{_opening(app, page, source)}\n\n{body}"
         for page, (source, body) in bodies.items()
     }
+
+
+PROG = "kubed.mcp.docs"
+PageWriter = Callable[["QuickMCP", dict[str, Any]], Mapping[str, str]]
+
+
+class _Refused(Exception):
+    """The one line saying why the command can't go on."""
+
+
+def _load_writer(spec: str) -> PageWriter:
+    """The page writer ``module:attribute`` names."""
+    module, colon, path = spec.partition(":")
+    bad = _Refused(f"{PROG}: {spec} is not a page writer")
+    if not colon or not module or not path:
+        raise bad
+    try:
+        found: Any = importlib.import_module(module)
+    except ModuleNotFoundError as exc:
+        if exc.name == module.split(".")[0] or exc.name == module:
+            raise bad from exc
+        raise _Refused(f"{PROG}: {_first(exc)}") from exc
+    except Exception as exc:
+        raise _Refused(f"{PROG}: {_first(exc)}") from exc
+    try:
+        for name in path.split("."):
+            found = getattr(found, name)
+    except AttributeError as exc:
+        raise bad from exc
+    if not callable(found):
+        raise bad
+    return found
+
+
+async def _written(
+    mcp: QuickMCP, app: str, writers: Sequence[tuple[str, PageWriter]]
+) -> dict[str, str]:
+    """The built-in pages and each writer's, refusing a name used twice."""
+    pages = await _pages(mcp, app)
+    if not writers:
+        return pages
+    from .openapi import OpenAPI
+
+    document = await OpenAPI(mcp).written()
+    for spec, writer in writers:
+        try:
+            made = writer(mcp, document)
+            if inspect.isawaitable(made):
+                made = await made
+            extra = dict(made)
+        except Exception as exc:
+            raise _Refused(
+                f"{PROG}: page writer {spec} raised {type(exc).__name__}"
+            ) from exc
+        for name, text in extra.items():
+            if name in pages:
+                raise _Refused(f"{PROG}: page {name} is written twice")
+            if (
+                not isinstance(name, str)
+                or not isinstance(text, str)
+                or not name
+                or name != Path(name).name
+                or name in {".", ".."}
+            ):
+                bad = f"page writer {spec} returned a bad page {name!r}"
+                raise _Refused(f"{PROG}: {bad}")
+            pages[name] = text
+    return pages
+
+
+def _with_notes(wiki: Path, pages: Mapping[str, str]) -> dict[str, str]:
+    """Each page followed by its ``notes/<stem>.notes.md``, after a ``---`` line."""
+    out: dict[str, str] = {}
+    for name, text in pages.items():
+        notes = wiki / "notes" / f"{name.removesuffix('.md')}.notes.md"
+        try:
+            kept = notes.read_text(encoding="utf-8") if notes.is_file() else None
+        except (OSError, UnicodeDecodeError) as exc:
+            raise _Refused(
+                f"{PROG}: {notes} cannot be read: {type(exc).__name__}"
+            ) from exc
+        if kept is not None:
+            text = f"{text}\n---\n\n{kept}" + ("" if kept.endswith("\n") else "\n")
+        out[name] = text
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Write or check the wiki pages; the exit code."""
+    parser = argparse.ArgumentParser(
+        prog=f"python -m {PROG}",
+        description="Write or check a server's wiki pages.",
+    )
+    parser.add_argument(
+        "app", metavar="APP", help="module:attribute, a QuickMCP or a factory"
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--write", action="store_true", help="write the pages")
+    mode.add_argument(
+        "--check", action="store_true", help="exit 1 when a page is stale"
+    )
+    parser.add_argument(
+        "--wiki", required=True, metavar="DIR", help="the wiki's folder"
+    )
+    parser.add_argument(
+        "--config", metavar="FILE", help="a config file to load the server with"
+    )
+    parser.add_argument(
+        "--pages",
+        action="append",
+        default=[],
+        metavar="module:attribute",
+        help="a page writer, (server, document) -> {file: text}; repeatable",
+    )
+    args = parser.parse_args(argv)
+    wiki = Path(args.wiki)
+    try:
+        mcp = _load_app(args.app, args.config, PROG)
+        writers = [(spec, _load_writer(spec)) for spec in args.pages]
+        pages = _with_notes(wiki, asyncio.run(_written(mcp, args.app, writers)))
+    except (_Unusable, _Refused) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except ValueError as exc:
+        print(f"{PROG}: {_first(exc)}", file=sys.stderr)
+        return 2
+    again = f"python -m {PROG} {args.app} --write --wiki {args.wiki}"
+    if args.config:
+        again += f" --config {args.config}"
+    for spec in args.pages:
+        again += f" --pages {spec}"
+    return _settle(
+        wiki, pages, write=args.write, only=False, prog=PROG, regenerate=again
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

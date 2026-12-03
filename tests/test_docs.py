@@ -109,3 +109,81 @@ async def test_docstring_backticks_are_single_and_anchors_lower_case():
 
     tools = await page("Tools.md", mcp)
     assert "(#shout)" in tools and "Say `hi`." in tools and "``" not in tools
+
+
+# -- the command
+
+from kubed.mcp.docs import main  # noqa: E402
+
+
+def run(tmp_path, *flags, mode="--write"):
+    return main(["docs_app:mcp", mode, "--wiki", str(tmp_path), *flags])
+
+
+def test_write_then_check_is_clean(tmp_path):
+    assert run(tmp_path) == 0
+    names = {p.name for p in tmp_path.iterdir()}
+    assert {"Tools.md", "Configuration.md", "Endpoints.md"} <= names
+    assert run(tmp_path, mode="--check") == 0
+
+
+def test_notes_follow_the_generated_part(tmp_path):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "Tools.notes.md").write_text("Hand-written.\n")
+    assert run(tmp_path) == 0
+    assert (tmp_path / "Tools.md").read_text().endswith("\n---\n\nHand-written.\n")
+    assert "---\n\nHand" not in (tmp_path / "Endpoints.md").read_text()
+    assert run(tmp_path, mode="--check") == 0
+
+
+def test_a_stale_page_is_listed_and_exits_1(tmp_path, capsys):
+    run(tmp_path)
+    (tmp_path / "Tools.md").write_text("edited\n")
+    (tmp_path / "Endpoints.md").unlink()
+    capsys.readouterr()
+    assert run(tmp_path, mode="--check") == 1
+    err = capsys.readouterr().err
+    assert "Tools.md" in err and "Endpoints.md" in err
+    assert "Configuration.md" not in err
+    assert (tmp_path / "Tools.md").read_text() == "edited\n"
+    assert not (tmp_path / "Endpoints.md").exists()
+
+
+def test_other_wiki_pages_are_left_alone(tmp_path):
+    run(tmp_path)
+    (tmp_path / "Home.md").write_text("Welcome\n")
+    assert run(tmp_path, mode="--check") == 0
+    assert (tmp_path / "Home.md").read_text() == "Welcome\n"
+
+
+def test_a_page_writer_adds_a_page(tmp_path):
+    flags = ["--pages", "docs_app:extra"]
+    assert run(tmp_path, *flags) == 0
+    assert "/flows/{name}" in (tmp_path / "Actions.md").read_text()
+    assert run(tmp_path, *flags, mode="--check") == 0
+    assert run(tmp_path, mode="--check") == 0  # the page is just another file
+
+
+def test_a_page_written_twice_is_exit_2(tmp_path, capsys):
+    flags = ["--pages", "docs_app:clash"]
+    assert run(tmp_path, *flags) == 2
+    assert "kubed.mcp.docs: page Tools.md is written twice" in capsys.readouterr().err
+    flags = ["--pages", "docs_app:extra", "--pages", "docs_app:other"]
+    assert run(tmp_path, *flags) == 2
+    assert "page Actions.md is written twice" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_writer_that_raises_is_named_by_type(tmp_path, capsys):
+    assert run(tmp_path, "--pages", "docs_app:broken") == 2
+    err = capsys.readouterr().err
+    assert "raised RuntimeError" in err and "secret detail" not in err
+
+
+def test_a_missing_writer_or_app_is_exit_2(tmp_path, capsys):
+    assert run(tmp_path, "--pages", "docs_app:nope") == 2
+    assert "kubed.mcp.docs: docs_app:nope is not a page writer" in (
+        capsys.readouterr().err
+    )
+    assert main(["nope:mcp", "--write", "--wiki", str(tmp_path)]) == 2
+    assert capsys.readouterr().err.startswith("kubed.mcp.docs: nope:mcp is not")
