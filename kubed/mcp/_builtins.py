@@ -29,6 +29,15 @@ if TYPE_CHECKING:
     from .app import QuickMCP
 
 
+def _scheme(url: str) -> str:
+    """The store URL's scheme, ``memory``, ``redis`` or ``rediss``; anything else is a
+    ``ValueError`` naming it."""
+    scheme = url.partition("://")[0] if "://" in url else ""
+    if scheme not in ("memory", "redis", "rediss"):
+        raise ValueError(f"unknown scheme {scheme!r}; use memory:// or redis://")
+    return scheme
+
+
 @config("serving")
 class ServingSettings(Config):
     """How ``QuickMCP.run()`` serves, and the level it sets on the root logger.
