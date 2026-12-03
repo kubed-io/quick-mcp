@@ -1333,6 +1333,9 @@ def _read_file(path: str) -> tuple[_Layer | None, str | None]:
                 data = _unblank(data)
             except RecursionError:  # an anchor whose mapping holds itself
                 trouble = "is not valid YAML"
+            else:
+                # OAS-13: a file names its schema for an editor; the loader skips it.
+                data.pop("$schema", None)
     if trouble is not None:
         return None, f"  config file {path} {trouble}"
     return _Layer("file", data, (((), path),)), None
@@ -1959,6 +1962,12 @@ def config_schema(
     return _schema_of(_compose([sections], hooked=keys), keys)
 
 
+_SCHEMA_LINE = {
+    "type": "string",
+    "description": "The URL of this schema, for an editor.",
+}
+
+
 def _schema_of(composition: _Composition, hooked: AbstractSet[str]) -> dict[str, Any]:
     """The JSON Schema of ``composition``, a new dict each call."""
     generator = type(
@@ -1970,4 +1979,7 @@ def _schema_of(composition: _Composition, hooked: AbstractSet[str]) -> dict[str,
         warnings.simplefilter("ignore", PydanticJsonSchemaWarning)
         schema = composition.model.model_json_schema(schema_generator=generator)
     _scrub(schema)
+    # OAS-13: a file may carry the URL of this schema, so the root declares it, first.
+    props = schema.get("properties", {})
+    schema["properties"] = {"$schema": dict(_SCHEMA_LINE), **props}
     return schema

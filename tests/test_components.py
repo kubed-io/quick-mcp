@@ -73,6 +73,7 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
     assert set(config_schema()["properties"]) == {
+        "$schema",
         "serving",
         "telemetry",
         "delivery",

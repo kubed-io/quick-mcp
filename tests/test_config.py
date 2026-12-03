@@ -838,7 +838,7 @@ class Named(Config):
 def test_one_schema_covers_every_section() -> None:
     schema = config_schema(Root, Recording)
     assert schema["title"] == "Config"
-    assert set(schema["properties"]) == {"name", "recording"}
+    assert set(schema["properties"]) == {"$schema", "name", "recording"}
     inbox = schema["$defs"]["Recording"]["properties"]["inbox"]
     assert inbox["description"] == "Where recordings go"
     assert inbox["env"] == "RECORDING_INBOX" and inbox["arg"] == "--recording-inbox"
