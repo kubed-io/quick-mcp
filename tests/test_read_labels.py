@@ -14,7 +14,11 @@ from kubed.mcp.plugins import Plugins, _labels, _ReadLabels
 
 pytestmark = pytest.mark.unit
 
-TREE = {**KIT_TREE, "skills/guide/references/b.md": "# B\n"}
+TREE = {
+    **KIT_TREE,
+    "skills/guide/references/b.md": "# B\n",
+    "rules/yaml.md": "---\ndescription: Y.\n---\nYaml.\n",
+}
 
 
 async def labels(mcp, uri):
@@ -36,6 +40,9 @@ async def labels(mcp, uri):
         ("skill://lib/guide/references/SKILL.md", "skill://{library}/{path}"),
         ("prompt://lib/ask.md", "prompt://{library}/{path}"),
         ("agent://lib/scout.md", "agent://{library}/{path}"),
+        ("rule://lib/yaml.md", "rule://{library}/{path}"),
+        ("rule://lib/_index.md", "rule://{library}/{path}/_index.md"),
+        ("rule://lib/_index.json", "rule://{library}/{path}/_index.json"),
         ("prompt://lib/_index.md", "prompt://{library}/{path}/_index.md"),
         ("agent://lib/_index.json", "agent://{library}/{path}/_index.json"),
     ],

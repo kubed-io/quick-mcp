@@ -21,7 +21,7 @@ from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
 from kubed.mcp.skills import FolderNotFound
 from mcp.shared.exceptions import MCPError
 
-SCHEMES = ("skill", "prompt", "agent")
+SCHEMES = ("skill", "prompt", "agent", "rule")
 _SCHEME_ALTS = "|".join(map(re.escape, SCHEMES))
 
 # The start of an address of a served scheme, not the tail of a longer word or scheme.

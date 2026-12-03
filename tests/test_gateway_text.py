@@ -10,9 +10,11 @@ import logging
 import pytest
 from fastmcp import Client, Context
 from fastmcp.utilities.tests import asgi_server
-from gateway_server import kit, over_http
+from gateway_server import KIT_TREE, kit, over_http
+from plugin_server import write
 from skill_server import BOTH, request
 
+from kubed.mcp import QuickMCP
 from kubed.mcp.protocol import MCPError
 
 pytestmark = pytest.mark.unit
@@ -57,6 +59,29 @@ async def test_a_prefixed_request_reads_prefixed_text(tmp_path):
         assert listed[0]["frontmatter"]["description"] == (
             "Start at kb+skill://lib/guide/SKILL.md."
         )
+
+
+async def test_a_rules_text_and_its_index_are_prefixed(tmp_path):
+    tree = {
+        **KIT_TREE,
+        "rules/yaml.md": (
+            "---\ndescription: See skill://lib/guide/SKILL.md.\n---\n"
+            "Read rule://lib/yaml.md.\n"
+        ),
+    }
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(write(tmp_path / "kit", tree), namespace="lib")
+    async with over_http(mcp, header="kb+") as client:
+        text = await text_of(client, "rule://lib/yaml.md")
+        assert "kb+skill://lib/guide/SKILL.md" in text
+        assert "kb+rule://lib/yaml.md" in text
+        assert "kb+kb+" not in text
+        index = await text_of(client, "rule://lib/_index.json")
+        assert "kb+rule://lib/yaml.md" in index
+        rows = await request(client, "resources/directory/read", uri="kb+rule://lib")
+        assert rows["resources"]
+        for row in rows["resources"]:
+            assert not row["uri"].startswith("kb+"), row
 
 
 async def test_structured_fields_stay_plain(tmp_path):  # GW-8
