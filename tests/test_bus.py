@@ -342,6 +342,21 @@ async def test_wait_for_checks_again_after_each_message(bus, bounded, within):
     assert len(checks) == 3
 
 
+async def test_wait_for_does_not_reset_its_deadline_per_message(bus):
+    async def chatter():
+        for _ in range(12):
+            await asyncio.sleep(0.15)
+            await bus.publish("t", 1)  # never changes what check sees
+
+    noise = asyncio.create_task(chatter())
+    started = asyncio.get_running_loop().time()
+    try:
+        assert await bus.wait_for("t", lambda: None, timeout=0.5) is None
+        assert asyncio.get_running_loop().time() - started < 1.0
+    finally:
+        noise.cancel()
+
+
 async def test_a_change_after_the_check_read_is_not_missed(bus):  # Review Focus 6
     # The classic lost wakeup: the state is read, then it changes and is announced, then the
     # waiter waits. The first check reads the old state and, before it returns, the change lands
@@ -394,6 +409,7 @@ async def test_a_waiter_on_another_bus_wakes(store_url, bounded, within):  # BUS
         state["v"] = "changed"
         assert await there.publish("t", 1) == 1
         assert await bounded(waiter) == "changed"
+        assert len(checks) == 2
 
 
 @pytest.mark.parametrize("how", ["value", "timeout", "raises"])
