@@ -16,12 +16,16 @@ from fastmcp import Client
 from fastmcp.utilities.tests import asgi_server
 from fastmcp_tasks import TasksExtension
 from fastmcp_tasks.client import call_tool_task
+from gateway_server import over_http
+from mcp.shared.exceptions import MCPError
 from pydantic import SecretStr
 
 import kubed.mcp.tasks
 from kubed.mcp import Inject, QuickMCP
 from kubed.mcp.components import Component
 from kubed.mcp.inject import lookup
+from kubed.mcp.protocol import INTERNAL_ERROR
+from kubed.mcp.request import request_values
 from kubed.mcp.store import Store
 from kubed.mcp.tasks import Docket, TasksComponent
 
@@ -639,3 +643,137 @@ async def test_a_work_fn_asking_for_a_transient_fails(caplog):
             await asyncio.sleep(0.2)
     assert ran == []
     assert "is a transient: mcp.resolve() outside a call" in caplog.text
+
+
+# --- carry (TSK-6) ---
+
+
+def who_of_request(request):
+    return {"X-Who": request.query_params["who"], "x-pin": None}
+
+
+def carried_tool(mcp, seen=None):
+    @mcp.tool(task=True)
+    async def who() -> dict:
+        headers = (request_values() or ({}, {}))[1]
+        return {"who": headers.get("x-who"), "pin": headers.get("x-pin")}
+
+    @mcp.tool
+    async def plain() -> dict:
+        return {"who": request_values()[1].get("x-who")}
+
+    return mcp
+
+
+async def test_a_worker_reads_what_carry_resolved():
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=who_of_request)], environ={})
+    )
+    with anyio.fail_after(20):
+        async with over_http(mcp, params={"who": "ann"}) as client:
+            task = await call_tool_task(client, "who")
+            assert (await task.result()).data == {"who": ["ann"], "pin": None}
+
+
+async def test_a_client_cannot_send_a_carried_value():  # Review Focus 5
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=who_of_request)], environ={})
+    )
+    with anyio.fail_after(20):
+        async with over_http(
+            mcp,
+            params={"who": "ann"},
+            headers={"X-Who": "mallory", "X-Pin": "evil"},
+        ) as client:
+            task = await call_tool_task(client, "who")
+            assert (await task.result()).data == {"who": ["ann"], "pin": None}
+
+
+async def test_carry_runs_for_every_tool_call_over_http():
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=who_of_request)], environ={})
+    )
+    with anyio.fail_after(20):
+        async with over_http(mcp, params={"who": "bob"}) as client:
+            assert (await client.call_tool("plain")).data == {"who": ["bob"]}
+
+
+async def test_off_http_carry_is_not_called():
+    calls = []
+
+    def carry(request):
+        calls.append(request)
+        return {}
+
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=carry)], environ={})
+    )
+    with anyio.fail_after(20):
+        async with Client(mcp.server) as client:
+            task = await call_tool_task(client, "who")
+            await task.result()
+    assert calls == []
+
+
+def boom(request):
+    raise ValueError("secret detail")
+
+
+@pytest.mark.parametrize(
+    "carry", [boom, lambda r: {"x-who": "☃"}, lambda r: {"x-who": 3}]
+)
+async def test_a_failing_carry_fails_the_call_with_internal_error(carry, caplog):
+    caplog.set_level(logging.ERROR)
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=carry)], environ={})
+    )
+    with anyio.fail_after(20):
+        async with over_http(mcp) as client:
+            with pytest.raises(MCPError) as raised:
+                await call_tool_task(client, "who")
+    assert raised.value.error.code == INTERNAL_ERROR
+    assert "tasks: carry raised" in caplog.text and "for tool 'who'" in caplog.text
+    assert "secret detail" not in caplog.text
+
+
+# --- two servers, each worker its own container (DI-15, TSK-9) ---
+
+
+class Name(str):
+    pass
+
+
+async def test_two_servers_workers_each_see_their_own_container():
+    from kubed.mcp import container as container_module
+
+    seen: dict[str, str] = {}
+    done = {"a": asyncio.Event(), "b": asyncio.Event()}
+
+    def make(label):
+        async def work(name: Inject[Name]) -> None:
+            seen[label] = str(name)
+            done[label].set()
+
+        work.__name__ = f"work_{label}"
+        mcp = QuickMCP(label, components=[TasksComponent(work=[work])], environ={})
+        mcp.singleton(Name, lambda: Name(label))
+
+        @mcp.tool
+        async def enqueue(docket: Inject[Docket]) -> bool:
+            await docket.add(work)()
+            return True
+
+        return mcp
+
+    first, second = make("a"), make("b")
+    before = container_module.WORKER.get()
+    with anyio.fail_after(20):
+        async with Client(first.server) as one, Client(second.server) as two:
+            await one.call_tool("enqueue")
+            await two.call_tool("enqueue")
+            await asyncio.wait_for(done["a"].wait(), 5)
+            await asyncio.wait_for(done["b"].wait(), 5)
+    assert seen == {"a": "a", "b": "b"}
+    assert container_module.WORKER.get() is before
+    with pytest.raises(RuntimeError):
+        await lookup(Name)()

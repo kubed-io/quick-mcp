@@ -17,12 +17,17 @@ from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
+from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.middleware import Middleware
 from pydantic import BaseModel, SecretStr, field_validator
+
+from mcp.shared.exceptions import MCPError
 
 from ._builtins import StoreSettings, _scheme
 from ._config import Config, Field, config
 from .components import Component
 from .container import TRANSIENT, WORKER, Recipe, name_of
+from .protocol import INTERNAL_ERROR
 
 if TYPE_CHECKING:
     from docket import Docket
@@ -244,6 +249,7 @@ async def _own_docket(
     from docket import Docket as docket_class
     from docket import Worker
 
+    # No credential_provider: TasksComponent configures none today.
     async with docket_class(
         name=settings.name, url=settings.url, execution_ttl=settings.execution_ttl
     ) as docket:
@@ -291,6 +297,51 @@ def _no_docket() -> Any:
     )
 
 
+class _Carry(Middleware):
+    """Writes ``carry``'s values into each HTTP tool call's headers (TSK-6).
+
+    FastMCP snapshots a request's headers for a task's worker after this runs, so the
+    worker reads what ``carry`` resolved and never what the client sent under that name.
+    """
+
+    def __init__(self, carry: Callable[[Request], Mapping[str, str | None]]) -> None:
+        self._carry = carry
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        try:
+            request = get_http_request()
+        except RuntimeError:  # not HTTP: nothing to carry
+            return await call_next(context)
+        try:
+            self._write(request)
+        except Exception as error:  # noqa: BLE001  # any carry fault fails the call
+            # The type only: the text may carry what the request held.
+            _log.error(
+                "tasks: carry raised %s for tool %r",
+                type(error).__name__,
+                context.message.name,
+            )
+            raise MCPError(
+                INTERNAL_ERROR, "the request's carried values failed"
+            ) from None
+        return await call_next(context)
+
+    def _write(self, request: Request) -> None:
+        values: dict[bytes, bytes | None] = {}
+        for name, value in self._carry(request).items():
+            if not isinstance(name, str) or not (
+                value is None or isinstance(value, str)
+            ):
+                raise TypeError("a carried name and value are str")
+            values[name.lower().encode("latin-1")] = (
+                None if value is None else value.encode("latin-1")
+            )
+        # Starlette's Headers reads this list, cached: edited in place.
+        headers = request.scope["headers"]
+        headers[:] = [(k, v) for k, v in headers if k.lower() not in values]
+        headers.extend((k, v) for k, v in values.items() if v is not None)
+
+
 def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:
     if isinstance(given, str | bytes) or not hasattr(given, "__iter__"):
         raise TypeError(f"{name}= takes a sequence of callables")
@@ -329,6 +380,8 @@ class TasksComponent(Component):
         from docket import Docket as docket_class
 
         mcp._container.register(docket_class, Recipe(_not_serving, TRANSIENT))
+        if self._carry is not None:
+            mcp.add_middleware(_Carry(self._carry))
         mcp.add_extension(
             _extension_class()(
                 url=url,
