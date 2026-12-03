@@ -185,6 +185,13 @@ def test_a_missing_dependency_in_the_app_reports_its_own_error(tmp_path, capsys)
     assert "notamodule_zzz" in err and "not a QuickMCP" not in err
 
 
+def test_an_attribute_error_in_the_module_reports_its_own_error(tmp_path, capsys):
+    assert main(["generate_bad_attr:x", "--check", "--out", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "'object' object has no attribute 'nope'" in err
+    assert "not a QuickMCP" not in err
+
+
 def test_an_attribute_error_in_a_factory_reports_its_own_error(tmp_path, capsys):
     assert main(["generate_app:broken", "--check", "--out", str(tmp_path)]) == 2
     assert capsys.readouterr().err.strip() == "kubed.mcp.generate: factory trouble"

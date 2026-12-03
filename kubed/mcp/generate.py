@@ -49,10 +49,6 @@ def _load_app(app: str, config: str | None) -> QuickMCP:
     try:
         try:
             found = importlib.import_module(module)
-            for name in path.split("."):
-                found = getattr(found, name)
-        except AttributeError as exc:  # the walk: no such attribute
-            raise unusable from exc
         except ModuleNotFoundError as exc:
             parts = module.split(".")
             if exc.name in {".".join(parts[: i + 1]) for i in range(len(parts))}:
@@ -60,6 +56,11 @@ def _load_app(app: str, config: str | None) -> QuickMCP:
             raise _Unusable(f"{PROG}: {_first(exc)}") from exc
         except Exception as exc:  # the module's own load error
             raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+        try:
+            for name in path.split("."):
+                found = getattr(found, name)
+        except AttributeError as exc:  # the walk: no such attribute
+            raise unusable from exc
         try:
             if not isinstance(found, QuickMCP) and callable(found):
                 found = found()
