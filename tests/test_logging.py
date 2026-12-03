@@ -408,6 +408,7 @@ def test_uvicorns_lines_take_the_format_on_stderr() -> None:
     assert all(re.match(r"\d{4}-\d\d-\d\dT", line) for line in err.splitlines()), err
 
 
+@pytest.mark.filterwarnings("ignore:The logging capability is deprecated")
 def test_a_servers_records_never_reach_the_client(logs_kept) -> None:
     import asyncio
 

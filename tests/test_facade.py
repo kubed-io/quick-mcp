@@ -94,6 +94,7 @@ OWN = {
     "kubed.mcp": {
         "Component",
         "Config",
+        "ConfigError",
         "Delivery",
         "DeliverySettings",
         "Field",
@@ -258,7 +259,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
     [
         ("kubed.mcp.telemetry", set(), {"_config"}),
         ("kubed.mcp.logs", set(), {"_config"}),
-        ("kubed.mcp._config", {"yaml"}, {"components"}),
+        ("kubed.mcp._config", {"yaml", "pydantic_core"}, {"components"}),
         ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),

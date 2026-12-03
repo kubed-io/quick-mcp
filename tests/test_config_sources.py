@@ -16,6 +16,7 @@ import pytest
 from pydantic import (
     AliasChoices,
     AliasPath,
+    AnyUrl,
     BaseModel,
     ConfigDict,
     Json,
@@ -31,6 +32,7 @@ from pydantic import (
 
 from kubed.mcp._config import (
     Config,
+    ConfigError,
     Field,
     NoDecode,
     Source,
@@ -1319,3 +1321,57 @@ def test_the_boot_line_masks_every_secret_any_holds(thing, shown) -> None:
     line = _load([[Loose]], {"loose": {"thing": thing}}).boot_line
     assert line == f"config: loose.thing={shown} (code)"
     assert "s3cret" not in line and "4321" not in line
+
+
+# -- a URL's userinfo on the boot line
+
+
+@config("urls")
+class Urls(Config):
+    one: str = Field("", env="URLS_ONE")
+    deep: dict[str, list[str]] = Field(default_factory=dict, env="URLS_DEEP")
+    many: list[str] = Field(default_factory=list, env="URLS_MANY")
+    link: AnyUrl | None = Field(None, env="URLS_LINK")
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (
+            "redis://user:pw@cache.example.com:6379/2",
+            "redis://***@cache.example.com:6379/2",
+        ),
+        ("https://token@example.com/a?b=c#d", "https://***@example.com/a?b=c#d"),
+        ("REDIS://u:p@h1:1,h2:2/0", "REDIS://***@h1:1,h2:2/0"),
+        ("redis://:pw@/0", "redis://***@/0"),
+        ("https://example.com/a@b", "https://example.com/a@b"),
+        ("user:pw@host", "user:pw@host"),
+        ("http://[::1", "http://[::1"),
+        ("plain", "plain"),
+    ],
+)
+def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:
+    line = _load([[Urls]], None, environ={"URLS_ONE": value}).boot_line
+    assert line == f"config: urls.one={json.dumps(shown)} (env URLS_ONE)"
+
+
+def test_a_url_at_any_depth_is_masked() -> None:
+    environ = {
+        "URLS_DEEP": '{"a": ["https://t@example.com"]}',
+        "URLS_MANY": '["https://u:p@example.com/x"]',
+    }
+    line = _load([[Urls]], None, environ=environ).boot_line
+    assert "https://***@example.com" in line
+    assert "t@" not in line and "u:p" not in line
+
+
+def test_a_pydantic_url_is_masked() -> None:
+    environ = {"URLS_LINK": "https://u:p@example.com/"}
+    line = _load([[Urls]], None, environ=environ).boot_line
+    assert line == 'config: urls.link="https://***@example.com/" (env URLS_LINK)'
+
+
+def test_a_load_error_is_a_config_error() -> None:
+    with pytest.raises(ConfigError, match=r"^the config did not load:") as caught:
+        load(argv=["--nope"])
+    assert isinstance(caught.value, ValueError)

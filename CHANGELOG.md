@@ -25,9 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **One log format and level for every server**: the logging section (LOG_LEVEL, LOG_FORMAT, LOG_LEVELS, LOG_CLIENT_LEVEL), uvicorn's lines included, with mcp.logs to hold or quiet a logger.
+
 ### Changed
 
 - **BREAKING:** `serving.log_level` is gone: set `logging.level` (`LOG_LEVEL`, `--log-level`, a `logging:` file key). `run()` sets logging up as the new `logging` section says, gives uvicorn `log_config=None` so its lines take the server's handler and format, and refuses `log_level` and a `uvicorn_config` holding `log_config` or `log_level`.
+
+### Fixed
+
+- The boot line writes a URL's credentials as ***.
 
 ## [0.8.0] - 2026-11-28
 

@@ -21,6 +21,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, TypeVar
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -41,10 +42,17 @@ from pydantic import Field as _PydanticField
 from pydantic.errors import PydanticUndefinedAnnotation, PydanticUserError
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
+from pydantic.networks import _BaseMultiHostUrl, _BaseUrl
+from pydantic_core import MultiHostUrl, Url
 
 from .components import Component, _components
 
 M = TypeVar("M", bound=BaseModel)
+
+
+class ConfigError(ValueError):
+    """A config that did not load: the message names each path and its source."""
+
 
 # The stamp ``config`` leaves on a class. A dunder name, so pydantic leaves it alone,
 # and read from the class's own ``vars()``, so a subclass never inherits a key.
@@ -1420,6 +1428,26 @@ def _json(value: object) -> str:
 _MASK = "**********"
 
 
+def _userinfo_masked(text: str) -> str:
+    """``text`` with a URL's userinfo written as ``***``, and nothing else changed.
+
+    The netloc is sliced out of ``text`` as written, so no part of the URL is
+    normalised. A text that isn't a URL, or that ``urlsplit`` refuses, is as it was.
+    """
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    if not parts.scheme or "@" not in parts.netloc:
+        return text
+    netloc = "//" + parts.netloc
+    start = text.find(netloc)
+    if start < 0:  # urlsplit dropped a tab or newline from inside it: show nothing
+        return "***"
+    host = parts.netloc.rpartition("@")[2]
+    return text[:start] + "//***@" + host + text[start + len(netloc) :]
+
+
 def _mask(value: object) -> object:
     if isinstance(value, (SecretStr, SecretBytes, Secret)):
         return _MASK
@@ -1436,6 +1464,8 @@ def _mask(value: object) -> object:
         return {k: _mask(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_mask(v) for v in value]
+    if isinstance(value, (str, Url, MultiHostUrl, _BaseUrl, _BaseMultiHostUrl)):
+        return _userinfo_masked(str(value))
     return value
 
 
@@ -1700,7 +1730,7 @@ def _load(
             if not _blank(path):
                 file, trouble = _read_file(path)
                 if trouble is not None:
-                    raise ValueError("the config did not load:\n" + trouble)
+                    raise ConfigError("the config did not load:\n" + trouble)
                 layers.append(_without(file, hooked))
         env, env_errors = _read_env(read, environ)
         arg, arg_errors = _named_layer(
@@ -1731,7 +1761,7 @@ def _load(
             )
             loaded, lines = _validate(composition, {**data, **validated}, layers)
     if lines:
-        raise ValueError("the config did not load:\n" + "\n".join(lines))
+        raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None
 
     provided: dict[type, object] = {Config: loaded}
