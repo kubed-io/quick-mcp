@@ -17,6 +17,7 @@ FACADES = (
     "kubed.mcp",
     "kubed.mcp.protocol",
     "kubed.mcp.auth",
+    "kubed.mcp.bus",
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.store",
@@ -85,6 +86,7 @@ SOURCES = {
         "get_context": "fastmcp.server.dependencies",
         "get_http_request": "fastmcp.server.dependencies",
     },
+    "kubed.mcp.bus": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
@@ -127,6 +129,7 @@ OWN = {
         "serve",
         "without_reserved",
     },
+    "kubed.mcp.bus": {"Bus"},
     "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
     "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
 }
@@ -266,6 +269,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
         ("kubed.mcp.store", set(), {"_builtins"}),
+        ("kubed.mcp.bus", set(), {"_builtins", "store"}),
     ],
 )
 def test_the_config_modules_import_only_pydantic_and_the_standard_library(

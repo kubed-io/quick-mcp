@@ -288,8 +288,10 @@ class Store:
                     _channel(self._prefix, f"changed:{key}"),
                     _dump(key, {"key": key}, "message"),
                 )
-        except StoreUnavailable:
-            _log.warning("store: notify for %r failed: StoreUnavailable", key)
+        except Exception as error:  # noqa: BLE001 - the write stood; never raise
+            _log.warning(
+                "store: notify for %r failed: %s", key, type(error).__name__
+            )
 
     async def put(
         self, key: str, value: Any, *, ttl: float | None = None, notify: bool = False

@@ -167,3 +167,28 @@ async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store
     assert [r.levelno for r in warnings] == [logging.WARNING]
     assert warnings[0].getMessage() == "store: notify for 'k' failed: StoreUnavailable"
     assert "pw" not in caplog.text
+
+
+async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stands(store, caplog):
+    class Broken:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        async def publish(self, *_):
+            raise ValueError("pw")
+
+    real = store._client
+    store._client = Broken(real)
+    try:
+        with caplog.at_level(logging.WARNING, logger="kubed.mcp.store"):
+            await store.put("k", 1, notify=True)  # no raise
+        assert await store.get("k") == 1
+    finally:
+        store._client = real
+    warnings = [r for r in caplog.records if r.name == "kubed.mcp.store"]
+    assert [r.levelno for r in warnings] == [logging.WARNING]
+    assert warnings[0].getMessage() == "store: notify for 'k' failed: ValueError"
+    assert "pw" not in caplog.text

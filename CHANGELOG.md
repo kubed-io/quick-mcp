@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Store:** Inject[Store] keeps a server's state by key, in memory or in Redis (STORE_URL), with compare-and-set updates and sliding expiry; install kubed-mcp[store].
+- **Bus:** Inject[Bus] publishes, listens and waits on the store's URL, in the process or across replicas on Redis, and notify=True on the Store's writes wakes a Bus.wait_for.
 - **Container:** await mcp.resolve(T) hands a route handler, a component's start or a worker the server's singletons.
 - **Tasks:** TasksComponent runs MCP tasks and the server's Docket work on the store's URL, with before_drain, request values carried into the worker, and Inject[Docket].
 - **Tasks:** `async with heartbeat(ctx, message=...)` keeps a long tool call alive with progress reports, every 15 s by default.

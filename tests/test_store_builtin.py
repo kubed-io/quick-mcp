@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import pytest
 from fastmcp import Client
 
 from kubed.mcp import Inject, QuickMCP, config_schema
+from kubed.mcp.bus import Bus
 from kubed.mcp.store import Store, StoreUnavailable, _masked
 
 pytestmark = pytest.mark.unit
@@ -248,3 +250,98 @@ def test_importing_the_store_imports_no_engine():
         [sys.executable, "-I", "-c", code], capture_output=True, text=True
     )
     assert out.returncode == 0, out.stderr
+
+
+async def test_a_tool_waits_for_a_change_another_tool_makes(store_url, bounded):
+    # Hotline's shape end to end: Inject[Store] and Inject[Bus] from one server's section.
+    name = f"t{uuid4().hex[:12]}"
+    mcp = QuickMCP(name, config={"store": {"url": store_url}})
+
+    @mcp.tool
+    async def start(store: Inject[Store]) -> dict:
+        return await store.update("task", lambda v: {"version": 1}, create=True, notify=True)
+
+    @mcp.tool
+    async def advance(store: Inject[Store]) -> dict:
+        return await store.update("task", lambda r: {"version": r["version"] + 1}, notify=True)
+
+    @mcp.tool
+    async def wait_for_two(store: Inject[Store], bus: Inject[Bus]) -> dict | None:
+        async def check():
+            record = await store.get("task")
+            return record if record["version"] >= 2 else None
+
+        return await bus.wait_for("changed:task", check, timeout=5)
+
+    @mcp.tool
+    async def channel(bus: Inject[Bus]) -> dict:
+        return {"id": id(bus), "channel": bus._channel("t")}
+
+    async with Client(mcp.server) as client:
+        await client.call_tool("start", {})
+        waiter = asyncio.create_task(client.call_tool("wait_for_two", {}))
+        await asyncio.sleep(0.05)
+        await client.call_tool("advance", {})
+        assert (await bounded(waiter)).data == {"version": 2}
+        first = (await client.call_tool("channel", {})).data
+        second = (await client.call_tool("channel", {})).data
+    assert first["id"] == second["id"]  # one Bus per server
+    assert first["channel"] == f"{name}:bus:t"
+
+
+async def test_the_buses_channels_follow_the_sections_prefix(store_url):
+    mcp = QuickMCP("t", config={"store": {"url": store_url, "prefix": "shared"}})
+
+    @mcp.tool
+    async def channel(bus: Inject[Bus]) -> str:
+        return bus._channel("x")
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("channel", {})).data == "shared:bus:x"
+
+
+async def test_a_server_that_never_asks_for_a_bus_builds_none(monkeypatch):
+    built: list[str] = []
+    monkeypatch.setattr(Bus, "__aenter__", _recording(Bus.__aenter__, built))
+    mcp = QuickMCP("t", environ={})
+
+    @mcp.tool
+    async def plain() -> int:
+        return 1
+
+    async with Client(mcp.server) as client:
+        await client.call_tool("plain", {})
+    assert built == []
+
+
+async def test_a_redis_start_builds_the_store_not_the_bus(store_url, monkeypatch):
+    if store_url == "memory://":
+        pytest.skip("memory:// builds nothing at start")
+    built: list[str] = []
+    monkeypatch.setattr(Bus, "__aenter__", _recording(Bus.__aenter__, built))
+    monkeypatch.setattr(Store, "__aenter__", _recording(Store.__aenter__, built))
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+    async with Client(mcp.server):
+        assert built == ["Store"]
+
+
+async def test_the_bus_closes_at_shutdown_and_is_built_again(store_url):
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+
+    @mcp.tool
+    async def which(bus: Inject[Bus]) -> int:
+        return id(bus)
+
+    ids = []
+    for _ in range(2):
+        async with Client(mcp.server) as client:
+            ids.append((await client.call_tool("which", {})).data)
+    assert ids[0] != ids[1]
+
+
+def _recording(original, built):
+    async def enter(self):
+        built.append(type(self).__name__)
+        return await original(self)
+
+    return enter
