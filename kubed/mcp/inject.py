@@ -16,24 +16,33 @@ from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 from fastmcp.dependencies import Depends
 from fastmcp.server.dependencies import get_context
 
-from .container import _CALL, SERVING, Container, name_of
+from .container import _CALL, SERVING, WORKER, Container, name_of
 
 T = TypeVar("T")
 
 
-def _serving() -> Container:
-    """The container of the QuickMCP serving this call."""
+def _locate() -> tuple[Container, bool]:
+    """The container of the QuickMCP serving this call, and whether it was found
+    outside any call: in a ``work`` function's worker."""
     call = _CALL.get()
     if call is not None:
-        return call.container
+        return call.container, False
     try:
         server = get_context().fastmcp
     except RuntimeError:
+        worker = WORKER.get()
+        if worker is not None:
+            return worker, True
         raise RuntimeError("lookup() resolves only in a call to a QuickMCP") from None
     container = SERVING.get(server)
     if container is None:
         raise RuntimeError(f"{server.name!r} is a FastMCP server, not a QuickMCP")
-    return container
+    return container, False
+
+
+def _serving() -> Container:
+    """The container of the QuickMCP serving this call."""
+    return _locate()[0]
 
 
 @functools.cache
@@ -41,7 +50,10 @@ def lookup(key: type[T]) -> Callable[[], Awaitable[T]]:
     """One resolver per key, so FastMCP's per-call cache knows two uses for one."""
 
     async def resolve() -> Any:
-        return await _serving().resolve(key)
+        container, outside = _locate()
+        if outside:  # a work function: what mcp.resolve() gives
+            return await container.resolve_outside_call(key)
+        return await container.resolve(key)
 
     resolve.__name__ = resolve.__qualname__ = f"lookup[{name_of(key)}]"
     return resolve

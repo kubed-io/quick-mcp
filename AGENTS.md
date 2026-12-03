@@ -27,7 +27,7 @@ This repo ships **a Python distribution and nothing else**: no image, no Kuberne
 | Path | What it is |
 | --- | --- |
 | `kubed/mcp/` | the package; `kubed/` is a namespace and `mcp/` is the library |
-| `tests/` | pytest, no network |
+| `tests/` | pytest, no network but the Redis `STORE_TEST_REDIS_URL` names, skipped when it is unset |
 | `docs/` | the wiki, as a submodule |
 | `.github/` | workflows, dependabot, zizmor, and the review instructions |
 

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import itertools
+import json
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -197,6 +199,137 @@ async def test_a_singleton_is_built_once() -> None:
         second = (await client.call_tool("navigate", {"url": "b"})).data
     assert first["grid"] == second["grid"]
     assert BUILT["Grid"] == 1
+
+
+async def test_a_nested_factorys_return_type_is_never_read() -> None:
+    mcp = QuickMCP("t", environ={})
+
+    def register() -> None:
+        import json as lazy  # a module only this function sees
+
+        def build(grid: Grid) -> lazy.JSONDecoder:
+            return lazy.JSONDecoder()
+
+        mcp.singleton(json.JSONDecoder, build)
+
+    mcp.singleton(Grid, Grid)
+    register()
+
+    @mcp.tool
+    async def decode(d: Inject[json.JSONDecoder]) -> str:
+        return type(d).__name__
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("decode", {})).data == "JSONDecoder"
+
+
+async def test_a_string_parameter_annotation_still_resolves() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+
+    def build(grid: Grid) -> Caller:  # a string under `from __future__ import annotations`
+        return Caller(grid)
+
+    mcp.singleton(Caller, build)
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
+async def test_a_class_factorys_string_annotations_use_its_init_globals() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, Caller)
+    caller = await mcp._container.resolve(Caller)
+    assert caller.grid is await mcp._container.resolve(Grid)
+
+
+class _CallableCaller:
+    def __call__(self, grid: Grid) -> Caller:
+        return Caller(grid)
+
+
+class _NewOnlyCaller:
+    def __new__(cls, grid: Grid) -> _NewOnlyCaller:
+        self = super().__new__(cls)
+        self.grid = grid
+        return self
+
+
+async def test_a_callable_instance_reads_its_classs_module() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, _CallableCaller())
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
+async def test_a_new_only_class_reads_its_new() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(_NewOnlyCaller, _NewOnlyCaller)
+    built = await mcp._container.resolve(_NewOnlyCaller)
+    assert built.grid is await mcp._container.resolve(Grid)
+
+
+async def test_a_partial_over_a_callable_instance_builds() -> None:
+    import functools
+
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, functools.partial(_CallableCaller()))
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
+def test_a_wrapper_loop_is_an_error_not_a_hang() -> None:
+    import functools
+    import threading
+
+    def g() -> None: ...
+
+    loop = functools.partial(g)
+    g.__wrapped__ = loop  # type: ignore[attr-defined]
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            kubed.mcp.container._globals_of(loop)
+        except BaseException as error:  # noqa: BLE001
+            raised.append(error)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout=2)
+    assert not worker.is_alive(), "_globals_of never returned"
+    assert len(raised) == 1
+    assert isinstance(raised[0], ValueError)
+    assert "wrapper loop when unwrapping" in str(raised[0])
+
+
+async def test_a_class_reads_the_method_its_signature_does() -> None:
+    namespace: dict[str, object] = {"Marker": Grid}  # no Grid here, no Caller
+    exec(
+        "class Base:\n    def __init__(self, grid: 'Marker'):\n        self.grid = grid\n",
+        namespace,
+    )
+    base = namespace["Base"]
+
+    class Sub(base):  # type: ignore[valid-type, misc]
+        def __new__(cls, grid: Grid):
+            return super().__new__(cls)
+
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Sub, Sub)
+    assert [p.annotation for p in kubed.mcp.container._parameters(Sub)] == [Grid]
+
+
+async def test_a_parameter_annotation_that_names_nothing_is_a_name_error() -> None:
+    mcp = QuickMCP("t", environ={})
+
+    def build(x: Missing) -> None:  # noqa: F821
+        return None
+
+    mcp.singleton(Grid, build)
+    with pytest.raises(NameError, match="Missing"):
+        await mcp._container.resolve(Grid)
 
 
 async def test_a_transient_is_built_once_per_call_and_shared_when_nested() -> None:
@@ -528,13 +661,13 @@ async def test_a_transform_added_applies_to_every_tool() -> None:
 async def test_a_custom_route_answers_over_http() -> None:
     mcp = server()
 
-    @mcp.custom_route("/health", methods=["GET"], name="health")
+    @mcp.custom_route("/ping", methods=["GET"], name="ping")
     async def health(request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
     assert health.__name__ == "health"  # the decorator hands back the handler
     async with asgi_server(mcp.server) as running, running.http_client() as http:
-        answer = await http.get(str(running.app.url_path_for("health")))
+        answer = await http.get(str(running.app.url_path_for("ping")))
     assert answer.status_code == 200
     assert answer.json() == {"status": "ok"}
 
@@ -576,7 +709,7 @@ def test_run_hands_fastmcps_logging_to_the_server(ran) -> None:
 
 
 def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
-    monkeypatch, root_logging
+    monkeypatch, root_logging, logs_kept
 ) -> None:
     """FastMCP's own run, not a stand-in: given a log level it would put its handlers
     back on its logger for the rest of the process. The config has one; run() never
@@ -596,10 +729,140 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
                 "transport": "http",
                 "host": "127.0.0.1",
                 "port": 0,
-                "log_level": "DEBUG",
-            }
+            },
+            "logging": {"level": "DEBUG"},
         },
-    ).run(uvicorn_config={"log_config": None})
+    ).run()
     assert seen == [([], True)]
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True
+
+
+# -- mcp.resolve ---------------------------------------------------------------
+
+
+class Counter:
+    """Something a route, a tool and a worker may all ask the server for."""
+
+
+async def test_resolve_in_a_route_returns_the_singleton() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Counter)
+
+    @mcp.custom_route("/counter", methods=["GET"], name="counter")
+    async def counter(request: Request) -> JSONResponse:
+        return JSONResponse({"id": id(await mcp.resolve(Counter))})
+
+    @mcp.tool
+    def which(counter: Inject[Counter]) -> int:
+        """The singleton's id."""
+        return id(counter)
+
+    async with asgi_server(mcp.server) as running:
+        async with running.http_client() as http:
+            routed = (await http.get("/counter")).json()["id"]
+        async with running.client() as client:
+            tooled = (await client.call_tool("which", {})).data
+    assert routed == tooled
+
+
+async def test_resolve_outside_a_call_refuses_a_transient() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+    with pytest.raises(
+        LookupError, match=r"Counter is a transient: mcp.resolve\(\) outside a call"
+    ):
+        await mcp.resolve(Counter)
+
+
+async def test_resolve_outside_a_call_refuses_a_session() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Workspace, workspace)
+    mcp.session(Counter, by=Workspace, ttl=60)
+    with pytest.raises(
+        LookupError,
+        match=r"Counter is a session: mcp.resolve\(\) outside a call resolves only "
+        r"what lives until shutdown",
+    ):
+        await mcp.resolve(Counter)
+
+
+_DEFERRED = "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+
+
+async def test_another_servers_call_counts_as_outside_a_call() -> None:
+    mine = QuickMCP("mine", environ={})
+    mine.transient(Counter)
+    other = QuickMCP("other", environ={})
+
+    @other.tool
+    async def probe() -> str:
+        """Resolves on the other server, inside the other server's call."""
+        try:
+            await mine.resolve(Counter)
+        except LookupError as error:
+            return str(error)
+        return "resolved"
+
+    async with Client(other.server) as client:
+        said = (await client.call_tool("probe", {})).data
+    assert "Counter is a transient: mcp.resolve() outside a call" in said
+
+
+async def test_a_factory_return_annotation_is_never_evaluated_without_the_future_import() -> (
+    None
+):
+    namespace: dict = {"Grid": Grid}
+    source = _DEFERRED + (
+        "class Later: ...\n"
+        "def build(grid: Grid) -> Later:\n"
+        "    return \"built\"\n"
+        "del Later\n"
+    )
+    # dont_inherit: this module's `from __future__ import annotations` must not apply.
+    # 3.14 defers annotations on its own (PEP 649); before it, the import does.
+    exec(compile(source, "<factory>", "exec", dont_inherit=True), namespace)
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(object, namespace["build"])
+    assert await mcp.resolve(object) == "built"
+
+
+async def test_a_factory_with_an_unknown_parameter_annotation_is_a_name_error() -> None:
+    namespace: dict = {}
+    exec(
+        compile(_DEFERRED + "def build(grid: Nowhere): ...\n", "<factory>", "exec", dont_inherit=True),
+        namespace,
+    )
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(object, namespace["build"])
+    with pytest.raises(NameError):
+        await mcp.resolve(object)
+
+
+async def test_resolve_returns_an_override_and_a_section() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+    mine = Counter()
+    mcp.override(Counter, mine)
+    assert await mcp.resolve(Counter) is mine
+    assert await mcp.resolve(ServingSettings) is mcp.config.serving
+
+
+async def test_resolve_inside_a_tool_shares_the_calls_transient() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+
+    @mcp.tool
+    async def same(counter: Inject[Counter]) -> bool:
+        """Whether resolve() hands this call's transient back."""
+        return await mcp.resolve(Counter) is counter
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("same", {})).data is True
+
+
+async def test_resolve_of_an_unknown_key_names_it() -> None:
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(LookupError, match="Counter is not registered with this QuickMCP"):
+        await mcp.resolve(Counter)

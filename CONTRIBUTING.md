@@ -17,7 +17,7 @@ install beside `kubed.mcp_kb` and `kubed.selenium_flow`.
 | Path | Holds |
 |---|---|
 | `kubed/mcp/` | the library |
-| `tests/` | pytest, with no network |
+| `tests/` | pytest, no network but the Redis `STORE_TEST_REDIS_URL` names, skipped when it is unset |
 | `docs/` | the wiki submodule: user pages, and the spec and plans |
 
 ## Signed commits

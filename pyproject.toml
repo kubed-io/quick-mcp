@@ -33,9 +33,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# The store and the bus (kubed.mcp.store, kubed.mcp.bus): redis for redis://, burner-redis
+# for memory://. The range is the one pydocket and fastmcp-tasks take, so the two share one
+# install.
+store = [
+  "redis>=6.2,!=8.1.0,<9",
+  "burner-redis>=0.1.7,<0.2",
+]
 # Background tasks (TaskConfig, TasksExtension), re-exported by kubed.mcp.protocol.
 tasks = [
   "fastmcp[tasks]>=4.2,<5",
+  "kubed-mcp[store]",
 ]
 # Telemetry (the telemetry area of the spec), installed by servers' images only.
 # pyroscope-io's floor is the first release with memory profiling (mem_enabled), 1.2.0.
@@ -64,6 +72,8 @@ test = [
   "pytest",
   "pytest-asyncio",
   "ruff",
+  # The suite validates every OpenAPI document it builds.
+  "openapi-spec-validator",
   # The suite checks the keywords it passes against the real pyroscope configure.
   "kubed-mcp[telemetry]",
 ]

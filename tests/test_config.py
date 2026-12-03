@@ -838,7 +838,7 @@ class Named(Config):
 def test_one_schema_covers_every_section() -> None:
     schema = config_schema(Root, Recording)
     assert schema["title"] == "Config"
-    assert set(schema["properties"]) == {"name", "recording"}
+    assert set(schema["properties"]) == {"$schema", "name", "recording"}
     inbox = schema["$defs"]["Recording"]["properties"]["inbox"]
     assert inbox["description"] == "Where recordings go"
     assert inbox["env"] == "RECORDING_INBOX" and inbox["arg"] == "--recording-inbox"
@@ -923,6 +923,10 @@ def test_a_server_with_no_sections_has_only_the_built_ins() -> None:
         "serving",
         "telemetry",
         "delivery",
+        "logging",
+        "openapi",
+        "health",
+        "store",
     }
 
 

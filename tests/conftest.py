@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import logging
+import os
+from uuid import uuid4
 
 import pytest
 
@@ -22,7 +26,7 @@ def forget_warnings():
 def no_config_from_the_runner(monkeypatch):
     """A server built without ``environ=`` reads ``CONFIG_FILE`` and the built-in
     sections' env vars from the process (``TRANSPORT``, ``HOST``, ``PORT``,
-    ``LOG_LEVEL`` and the ``TELEMETRY_*`` and ``DELIVERY_*`` ones, which
+    ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*`` and ``STORE_*`` ones, which
     ``_compose([]).items`` yields), and a CI runner may have set any of them: each test
     starts with none of them set."""
     monkeypatch.delenv("CONFIG_FILE", raising=False)
@@ -52,7 +56,7 @@ def no_builtins(monkeypatch):
 
 
 @pytest.fixture
-def ran(monkeypatch, root_logging) -> list[dict]:
+def ran(monkeypatch, root_logging, logs_kept) -> list[dict]:
     """FastMCP's run, recorded. ``run()`` sets the root level, which is put back."""
     calls: list[dict] = []
     monkeypatch.setattr(
@@ -73,3 +77,127 @@ def root_logging(monkeypatch):
     level = root.level
     yield root
     root.setLevel(level)
+
+
+@pytest.fixture
+def logs_kept():
+    """A test that runs the logging setup: root's and the libraries' handlers, levels,
+    filters and ``propagate`` come back after it, and ``LOGS`` forgets everything.
+
+    Take it before the loggers the test names are touched: ``logs_kept.watch(name)``
+    adds one the fixture doesn't know.
+    """
+    import fastmcp  # noqa: F401  (its handler exists before the snapshot)
+
+    from kubed.mcp.logs import HELD_LOGGERS, LIBRARY_LOGGERS, LOGS, TRAFFIC_LOGGERS
+
+    saved: dict[str, tuple] = {}
+    # every logger there already is, the libraries' own levels and filters included
+    for name, existing in list(logging.root.manager.loggerDict.items()):
+        if isinstance(existing, logging.Logger):
+            saved[name] = (
+                list(existing.handlers),
+                existing.level,
+                list(existing.filters),
+                existing.propagate,
+            )
+
+    def watch(name: str) -> None:
+        if name in saved:
+            return
+        lg = logging.getLogger(name)
+        saved[name] = (list(lg.handlers), lg.level, list(lg.filters), lg.propagate)
+
+    class Kept:
+        pass
+
+    Kept.watch = staticmethod(watch)  # type: ignore[attr-defined]
+    root = logging.getLogger()
+    root_state = (list(root.handlers), root.level)
+    for name in (*LIBRARY_LOGGERS, *TRAFFIC_LOGGERS, *HELD_LOGGERS):
+        watch(name)
+    LOGS._reset()
+    yield Kept
+    LOGS._reset()
+    root.handlers[:] = root_state[0]
+    root.setLevel(root_state[1])
+    for name, lg in list(logging.root.manager.loggerDict.items()):
+        if name not in saved and isinstance(lg, logging.Logger):
+            lg.setLevel(logging.NOTSET)  # the test's own: a level and filters it set
+            lg.filters[:] = []
+    for name, (handlers, level, filters, propagate) in saved.items():
+        lg = logging.getLogger(name)
+        lg.handlers[:] = handlers
+        lg.setLevel(level)
+        lg.filters[:] = filters
+        lg.propagate = propagate
+
+
+@pytest.fixture(params=["memory", "redis"])
+def store_url(request) -> str:
+    """The URL a ``Store`` test runs on: ``memory://``, and the Redis that
+    ``STORE_TEST_REDIS_URL`` names, which skips its leg when it is unset."""
+    if request.param == "memory":
+        return "memory://"
+    url = os.environ.get("STORE_TEST_REDIS_URL")
+    if not url:
+        pytest.skip("STORE_TEST_REDIS_URL is not set")
+    return url
+
+
+@pytest.fixture
+async def store(store_url):
+    """An entered ``Store`` under a prefix of its own, its keys deleted after the test."""
+    from kubed.mcp.store import Store
+
+    prefix = f"t{uuid4().hex[:12]}"
+    async with Store(store_url, prefix=prefix) as entered:
+        yield entered
+        client = entered._client
+        keys = [key async for key in client.scan_iter(match=f"{prefix}:*")]
+        if keys:
+            await client.delete(*keys)
+
+
+@pytest.fixture
+async def bus(store_url):
+    """An entered ``Bus`` under a prefix of its own. Nothing is kept, so nothing is deleted."""
+    from kubed.mcp.bus import Bus
+
+    async with Bus(store_url, prefix=f"t{uuid4().hex[:12]}") as entered:
+        yield entered
+
+
+@pytest.fixture
+def bounded():
+    async def run(awaitable, seconds: float = 5.0):
+        return await asyncio.wait_for(awaitable, seconds)
+
+    return run
+
+
+@pytest.fixture
+def within():
+    async def poll(fn, seconds: float = 5.0):
+        deadline = asyncio.get_running_loop().time() + seconds
+        while True:
+            value = fn()
+            if inspect.isawaitable(value):
+                value = await value
+            if value:
+                return value
+            if asyncio.get_running_loop().time() >= deadline:
+                raise AssertionError(f"not met within {seconds} seconds")
+            await asyncio.sleep(0.02)
+
+    return poll
+
+
+@pytest.fixture
+def silent():
+    async def check(messages, seconds: float = 0.3):
+        """Nothing arrives on ``messages`` within ``seconds``. Use it last: it cancels a read."""
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(anext(messages), seconds)
+
+    return check

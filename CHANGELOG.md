@@ -33,6 +33,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **BREAKING:** a plugin's prompt and agent files are at `prompt://` and `agent://`; `prompts://` and `agents://` no longer read.
+- **Store:** Inject[Store] keeps a server's state by key, in memory or in Redis (STORE_URL), with compare-and-set updates and sliding expiry; install kubed-mcp[store].
+- **Bus:** Inject[Bus] publishes, listens and waits on the store's URL, in the process or across replicas on Redis, and notify=True on the Store's writes wakes a Bus.wait_for.
+- **Container:** await mcp.resolve(T) hands a route handler, a component's start or a worker the server's singletons.
+- **Tasks:** TasksComponent runs MCP tasks and the server's Docket work on the store's URL, with before_drain, request values carried into the worker, and Inject[Docket].
+- **Tasks:** `async with heartbeat(ctx, message=...)` keeps a long tool call alive with progress reports, every 15 s by default.
+
+### Fixed
+
+- **Container:** a factory's return annotation is never evaluated, so a factory defined inside a function may name a type imported there.
+- **OpenAPI:** declare routes with mcp.route and the server serves its OpenAPI document and config schema.
+- **Generated files:** python -m kubed.mcp.generate writes and checks a server's generated/openapi.yaml and config.schema.json.
+- **Probes:** every server answers /started, /health and /ready from what its components report; a server that serves its own /health, /started or /ready drops it: the built-in answers, and the server reports through a component's health().
+- **Docs:** python -m kubed.mcp.docs writes and checks a server's Tools, Configuration and Endpoints wiki pages.
+- **One log format and level for every server**: the logging section (LOG_LEVEL, LOG_FORMAT, LOG_LEVELS, LOG_CLIENT_LEVEL), uvicorn's lines included, with `mcp.logs` (`Logs`) to hold or quiet a logger. `LoggingSettings` and `ConfigError` are new public names.
+- **kubed.mcp.Cli, a server's whole entrypoint**: serve, schema and check, --help from the config, --version, fixed exit codes, and commands from components. `Cli`, `Command`, `Refused` and `Component.commands` are new public names, and `kubed.mcp.cli.Invocation` is what a command is given.
+
+### Changed
+
+- **BREAKING:** `serving.log_level` is gone: set `logging.level` (`LOG_LEVEL`, `--log-level`, a `logging:` file key). `run()` sets logging up as the new `logging` section says, gives uvicorn `log_config=None` so its lines take the server's handler and format, and refuses `log_level` and a `uvicorn_config` holding `log_config` or `log_level`. `QuickMCP(client_log_level=...)` is now a `TypeError`: use `logging.client_level` (`LOG_CLIENT_LEVEL`).
+- uvicorn's access line and httpx's request lines now log only at DEBUG (they are traffic loggers, held at `max(WARNING, level)`), so a default server writes no line per request. Keep them with `LOG_LEVELS={"uvicorn.access":"INFO"}`.
+
+### Fixed
+
+- SIGTERM is a clean stop: every component's stop runs before the process exits (it used to die with -15 first).
+- The boot line writes a URL's credentials as ***.
 
 ## [0.8.0] - 2026-11-28
 
