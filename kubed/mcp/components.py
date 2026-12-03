@@ -34,7 +34,7 @@ class Component:
     method is given is the loaded instance of the class that won its key, a server's
     subclass included, and None when the component names none.
 
-    Every method does nothing until overridden:
+    Every method does nothing until overridden, and ``commands`` is empty:
 
     - ``register(mcp, section)`` runs once, at the end of ``QuickMCP.__init__``, in
       the order the components were given, after the built-in ones;

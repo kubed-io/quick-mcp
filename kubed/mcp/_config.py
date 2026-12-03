@@ -240,7 +240,8 @@ class _Item(NamedTuple):
     ``leaf`` is a field the walk doesn't descend into. ``env`` and ``arg`` are the names
     that set it, as written, ``sensitive`` says a secret type is in its annotation or,
     on a leaf, a model with a secret field at any depth, and ``takes`` says how a raw
-    value from an env var or a flag decodes.
+    value from an env var or a flag decodes. ``info`` is the field itself, for its
+    default and its description.
     """
 
     loc: tuple[str, ...]
@@ -251,6 +252,7 @@ class _Item(NamedTuple):
     arg: str | None
     sensitive: bool
     takes: Literal["string", "array", "object"]
+    info: FieldInfo
 
 
 class _Composition(NamedTuple):
@@ -635,6 +637,7 @@ def _walk_items(
                 sensitive=name in _sensitive_fields(cls)
                 or (leaf and _holds_secret(info.annotation)),
                 takes=_takes(info),
+                info=info,
             )
         )
         if inner is not None and not leaf:

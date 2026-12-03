@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 import pytest
+from pydantic import SecretStr
 
 from kubed.mcp import (
     Cli,
@@ -339,3 +340,125 @@ def test_two_runs_in_one_process_leave_one_root_handler(logs_kept, ran):
         h for h in logging.getLogger().handlers if isinstance(h, logging.StreamHandler)
     ]
     assert len(logging.getLogger().handlers) == 1 and len(handlers) == 1
+
+
+@config("outer")
+class Outer(Config):
+    class Inner(Config):
+        deep: int = Field(3, doc="How deep.", env="DEEP", arg="--deep")
+
+    inner: Inner = Field(default_factory=Inner)
+
+
+@config("keyed")
+class Keyed(Config):
+    token: SecretStr = Field(SecretStr("hunter2"), doc="The token.", env="TOKEN")
+    need: str = Field(env="NEED", arg="--need")
+
+
+@pytest.mark.parametrize(
+    "argv", [["-h"], ["--help"], ["check", "--port", "1", "-h"], ["bogus", "--help"]]
+)
+def test_help_anywhere_before_a_double_dash_prints_and_exits_0(argv, capsys):
+    assert cli(argv) == 0
+    assert capsys.readouterr().out.startswith("usage: t [<command>]")
+
+
+def test_a_help_after_a_double_dash_is_not_help(capsys):
+    assert cli(["--", "-h"]) == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_help_is_exactly_this_for_one_small_server(capsys):
+    c = Cli("t", build=_build, sections=[Needs.section])
+    assert c(["--help"], {}) == 0
+    out = capsys.readouterr().out
+    assert "  grid.url  GRID_URL  default null\n      Where the grid is\n" in out
+    assert out.startswith(
+        "usage: t [<command>] [--<flag> <value> ...]\n\ncommands:\n"
+        "  check   load the config, print its boot line and exit\n"
+        "  schema  print the config's JSON Schema\n"
+        "  serve   run the server (the default)\n\n"
+        "config, from a YAML file, then env vars, then flags:\n"
+        "  --config-file  CONFIG_FILE\n"
+        "      The YAML file the config is read from; none is read unless named.\n"
+    )
+    assert out.endswith("\n") and not out.endswith("\n\n")
+
+
+def test_help_names_every_item_at_any_depth(capsys):
+    assert Cli("t", build=_build, sections=[Outer])(["-h"], {}) == 0
+    out = capsys.readouterr().out
+    assert "  outer.inner.deep  --deep  DEEP  default 3\n      How deep.\n" in out
+
+
+def test_help_never_shows_a_sensitive_default(capsys):
+    assert Cli("t", build=_build, sections=[Keyed])(["-h"], {}) == 0
+    out = capsys.readouterr().out
+    assert "  keyed.token  TOKEN  sensitive\n      The token.\n" in out
+    assert "hunter2" not in out
+    assert "  keyed.need  --need  NEED  required\n" in out
+
+
+def test_help_shows_no_names_for_a_hooked_section(capsys):
+    c = Cli("t", build=_build, hooks={"serving": lambda config: config.serving})
+    assert c(["-h"], {}) == 0
+    out = capsys.readouterr().out
+    assert "  serving.port  default 8000\n" in out
+    assert "--port" not in out
+
+
+def test_help_lists_a_components_command(capsys):
+    class Dump(Component):
+        commands = {"dump": Command(_noop, "load", "dump it")}  # noqa: RUF012
+
+    Cli("t", build=_build, components=[Dump()])(["-h"], {})
+    assert "  dump    dump it\n" in capsys.readouterr().out
+
+
+def test_version_prints_the_distribution(capsys):
+    import kubed.mcp
+
+    assert Cli("kubed-mcp", build=_build)(["--version"]) == 0
+    assert capsys.readouterr().out == f"kubed-mcp {kubed.mcp.__version__}\n"
+
+
+def test_version_reads_the_console_scripts_distribution(monkeypatch, capsys):
+    from importlib import metadata
+
+    class Dist:
+        version = "1.2.3"
+
+    class Point:
+        dist = Dist()
+
+    def fake(**selection):
+        assert selection == {"group": "console_scripts", "name": "mcp-kb"}
+        return [Point()]
+
+    monkeypatch.setattr(metadata, "entry_points", fake)
+    assert Cli("mcp-kb", build=_build)(["--version"]) == 0
+    assert capsys.readouterr().out == "mcp-kb 1.2.3\n"
+
+
+def test_an_unknown_distribution_is_unknown(capsys):
+    assert Cli("nope", build=_build)(["--version"]) == 0
+    assert capsys.readouterr().out == "nope unknown\n"
+
+
+def test_distribution_names_the_version_source(capsys):
+    import kubed.mcp
+
+    assert Cli("nope", build=_build, distribution="kubed-mcp")(["--version"]) == 0
+    assert capsys.readouterr().out == f"nope {kubed.mcp.__version__}\n"
+
+
+def test_a_clash_between_same_named_classes_names_their_modules():
+    def one():
+        class Dump(Component):
+            commands = {"dump": Command(_noop, "load", "x")}  # noqa: RUF012
+
+        return Dump()
+
+    with pytest.raises(ValueError, match=r"both .*one\.<locals>\.Dump and .*Dump"):
+        Cli("t", build=_build, components=[one(), one()])

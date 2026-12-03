@@ -21,12 +21,18 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from ._config import (
+    _RESERVED,
     Config,
     ConfigError,
     LoadedConfig,
     _check_hook_mapping,
+    _compose,
+    _is_hooked,
+    _json,
+    _masked,
     config_schema,
     load_config,
 )
@@ -175,20 +181,81 @@ def _commands(
     Two components naming one command is a ``ValueError``.
     """
     merged = dict(BUILTIN_COMMANDS)
-    given: dict[str, str] = {}
+    given: dict[str, type] = {}
     for component in components:
-        who = type(component).__name__
-        for name, command in _checked(f"{who}.commands", component.commands).items():
+        cls = type(component)
+        for name, command in _checked(
+            f"{cls.__name__}.commands", component.commands
+        ).items():
             if name in given:
+                first = given[name]
+                a, b = first.__name__, cls.__name__
+                if a == b:  # one name, two modules: say where each is from
+                    a = f"{first.__module__}.{first.__qualname__}"
+                    b = f"{cls.__module__}.{cls.__qualname__}"
                 raise ValueError(
-                    f"the command {name!r} is contributed by both "
-                    f"{given[name]} and {who}"
+                    f"the command {name!r} is contributed by both {a} and {b}"
                 )
-            given[name] = who
+            given[name] = cls
             merged[name] = command
     if commands is not None:
         merged.update(_checked("commands=", commands))
     return MappingProxyType(merged)
+
+
+def _default(info: FieldInfo) -> str:
+    if info.is_required():
+        return "required"
+    if info.default_factory is not None:
+        return "a factory"
+    return f"default {_json(_masked(info.default))}"
+
+
+def _help(cli: Cli) -> str:
+    """The help text, generated from the config's items and the commands."""
+    lines = [f"usage: {cli.prog} [<command>] [--<flag> <value> ...]", ""]
+    commands = cli.commands
+    width = max(map(len, commands))
+    lines.append("commands:")
+    for name in sorted(commands):
+        lines.append(f"  {name.ljust(width)}  {commands[name].help}".rstrip())
+    lines += [
+        "",
+        "config, from a YAML file, then env vars, then flags:",
+        f"  {_RESERVED['arg']}  {_RESERVED['env']}",
+        "      The YAML file the config is read from; none is read unless named.",
+    ]
+    for item in _compose([cli.sections], hooked=cli.hooked).items:
+        hooked = _is_hooked(item, cli.hooked)
+        env, arg = (None, None) if hooked else (item.env, item.arg)
+        if not item.leaf and env is None and arg is None:
+            continue
+        status = "sensitive" if item.sensitive else _default(item.info)
+        if item.sensitive and item.info.is_required():
+            status = "required, sensitive"
+        words = [item.path, arg, env, status]
+        lines.append("  " + "  ".join(w for w in words if w))
+        for line in (item.info.description or "").splitlines():
+            lines.append(f"      {line}".rstrip())
+    return "\n".join(lines)
+
+
+def _version(prog: str, distribution: str | None = None) -> str:
+    """The version of the ``console_scripts`` entry point named ``prog``'s distribution.
+
+    ``distribution`` names one outright. Failing both, the distribution named ``prog``,
+    else ``unknown``.
+    """
+    from importlib import metadata
+
+    if distribution is None:
+        for point in metadata.entry_points(group="console_scripts", name=prog):
+            if point.dist is not None:
+                return point.dist.version
+    try:
+        return metadata.version(prog if distribution is None else distribution)
+    except metadata.PackageNotFoundError:
+        return "unknown"
 
 
 def _names(names: Sequence[str]) -> str:
@@ -203,6 +270,8 @@ class Cli:
     ``build(loaded)`` returns the server, built from that config. ``sections``,
     ``components`` and ``hooks`` are what ``load_config`` takes, and ``commands`` adds a
     server's own to the built-in ones, replacing a built-in of the same name.
+    ``distribution`` names the distribution ``--version`` reads, in place of the one
+    that ``prog`` names.
     """
 
     def __init__(
@@ -214,6 +283,7 @@ class Cli:
         components: Iterable[Component] = (),
         hooks: Mapping[str, Callable[[Config], BaseModel]] | None = None,
         commands: Mapping[str, Command] | None = None,
+        distribution: str | None = None,
     ) -> None:
         if not isinstance(prog, str) or not prog:
             raise TypeError("prog= takes the program's name, a non-empty str")
@@ -231,6 +301,7 @@ class Cli:
         self._hooks = _check_hook_mapping(hooks)
         self._hooked = frozenset(self._hooks)
         self._commands = _commands(checked, commands)
+        self._distribution = distribution
 
     @property
     def prog(self) -> str:
@@ -249,17 +320,6 @@ class Cli:
     def commands(self) -> Mapping[str, Command]:
         return self._commands
 
-    def _usage(self) -> str:
-        return (
-            f"usage: {self._prog} [{'|'.join(sorted(self._commands))}] [config flags]"
-        )
-
-    def _help(self) -> str:
-        return self._usage()
-
-    def _version(self) -> str:
-        return "unknown"
-
     def _fail(self, message: str, code: int = 2) -> int:
         print(f"{self._prog}: {message}", file=sys.stderr)
         return code
@@ -273,10 +333,10 @@ class Cli:
         env = os.environ if environ is None else environ
         before = tokens[: tokens.index("--")] if "--" in tokens else tokens
         if "-h" in before or "--help" in before:
-            print(self._help())
+            print(_help(self))
             return 0
         if "--version" in before:
-            print(f"{self._prog} {self._version()}")
+            print(f"{self._prog} {_version(self._prog, self._distribution)}")
             return 0
         if tokens and tokens[0] in self._commands:
             name, rest = tokens[0], tokens[1:]
