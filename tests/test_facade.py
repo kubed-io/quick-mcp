@@ -17,9 +17,12 @@ FACADES = (
     "kubed.mcp",
     "kubed.mcp.protocol",
     "kubed.mcp.auth",
+    "kubed.mcp.bus",
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.openapi",
+    "kubed.mcp.store",
+    "kubed.mcp.tasks",
 )
 
 # Where each re-export comes from, so a re-export is checked to be the same object.
@@ -85,6 +88,9 @@ SOURCES = {
         "get_http_request": "fastmcp.server.dependencies",
     },
     "kubed.mcp.openapi": {},
+    "kubed.mcp.bus": {},
+    "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
+    "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
         "Skill": "fastmcp.skills",
         "SkillFileResource": "fastmcp.skills.provider",
@@ -114,6 +120,7 @@ OWN = {
         "Refused",
         "ServingSettings",
         "Source",
+        "StoreSettings",
         "TelemetrySettings",
         "config",
         "config_schema",
@@ -134,6 +141,9 @@ OWN = {
         "serve",
         "without_reserved",
     },
+    "kubed.mcp.bus": {"Bus"},
+    "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
+    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
 }
 
 
@@ -205,7 +215,7 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import telemetry",
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
-        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings",
+        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings, StoreSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
@@ -278,6 +288,8 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
+        ("kubed.mcp.store", set(), {"_builtins"}),
+        ("kubed.mcp.bus", set(), {"_builtins", "store"}),
     ],
 )
 def test_the_config_modules_import_only_pydantic_and_the_standard_library(

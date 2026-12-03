@@ -1,6 +1,7 @@
 name: 🧪 Test
 
-# Unit tests only: no network, so this stays fast and needs nothing running beside it.
+# Unit tests only: no network but the Redis service beside the job, which the store's tests
+# reach through STORE_TEST_REDIS_URL, so this stays fast and needs nothing else running.
 #
 # The matrix is event-shaped, and that is the whole design of this file:
 #
@@ -42,6 +43,16 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    services:
+      redis:
+        image: redis:8
+        ports:
+        - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 15
+    env:
+      STORE_TEST_REDIS_URL: redis://localhost:6379/0
     strategy:
       # One interpreter failing should not hide the others — on a main-branch
       # sweep the useful answer is "which versions broke", not "the first one to".

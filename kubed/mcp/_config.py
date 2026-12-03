@@ -1723,19 +1723,18 @@ def _load(
     validator that isn't idempotent runs twice on them.
 
     ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery``,
-    ``logging``, ``openapi`` or ``health``, to a callable that supplies that section
-    from the server's own config. A hooked key is left out of every source: its env
-    vars aren't read, its flags aren't parsed, so
-    passing one is an unknown flag, and the entries under it in the file or in
-    ``values`` are dropped. It loads at its defaults, so a hooked section's every field
-    needs a default, since its own sources aren't read, and its names aren't checked
-    against the server's. Once the config validates, the hooks run in built-in order,
-    each given that config, and each must return an instance of the class holding the
-    key. Each result is validated again as its own class, its errors reported together
-    under ``<key>.<path> (hook)``, and then the whole config is validated again with
-    each validated section in place, so a root validator sees the hooked values and runs
-    twice. Every leaf under a hooked key has the source ``hook``. A hook that raises
-    propagates as it is.
+    ``logging``, ``openapi``, ``health`` or ``store``, to a callable that supplies that
+    section from the server's own config. A hooked key is left out of every source: its
+    env vars aren't read, its flags aren't parsed, so passing one is an unknown flag,
+    and the entries under it in the file or in ``values`` are dropped. It loads at its
+    defaults, so a hooked section's every field needs a default, since its own sources
+    aren't read, and its names aren't checked against the server's. Once the config
+    validates, the hooks run in built-in order, each given that config, and each must
+    return an instance of the class holding the key. Each result is validated again as
+    its own class, its errors reported together under ``<key>.<path> (hook)``, and then
+    the whole config is validated again with each validated section in place, so a root
+    validator sees the hooked values and runs twice. Every leaf under a hooked key has
+    the source ``hook``. A hook that raises propagates as it is.
 
     Raises:
         TypeError: ``values`` isn't a mapping or section instances, ``values`` is

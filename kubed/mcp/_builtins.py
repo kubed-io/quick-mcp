@@ -1,5 +1,5 @@
 """The sections every server has, ``serving``, ``telemetry``, ``delivery``,
-``logging``, ``openapi`` and ``health``, and the components that take them.
+``logging``, ``openapi``, ``health`` and ``store``, and the components that take them.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, SecretStr, field_validator
 
 from ._config import Config, Field, config
 from .components import Component
@@ -29,6 +29,15 @@ from .telemetry import (
 
 if TYPE_CHECKING:
     from .app import QuickMCP
+
+
+def _scheme(url: str) -> str:
+    """The store URL's scheme, ``memory``, ``redis`` or ``rediss``; anything else is a
+    ``ValueError`` naming it."""
+    scheme = url.partition("://")[0] if "://" in url else ""
+    if scheme not in ("memory", "redis", "rediss"):
+        raise ValueError(f"unknown scheme {scheme!r}; use memory:// or redis://")
+    return scheme
 
 
 @config("serving")
@@ -168,6 +177,36 @@ class HealthSettings(Config):
     )
 
 
+@config("store")
+class StoreSettings(Config):
+    """Where the server's ``Store`` keeps its values, and under what prefix.
+
+    ``memory://`` keeps them in the process; ``redis://`` and ``rediss://`` keep them on
+    a Redis server. Both need ``kubed-mcp[store]``. The store is opened when a tool asks
+    for it, and at start-up on Redis, so an unreachable server fails the boot.
+    """
+
+    url: SecretStr = Field(
+        SecretStr("memory://"),
+        doc="The store's engine: memory://, redis:// or rediss://, with credentials.",
+        env="STORE_URL",
+        arg="--store-url",
+    )
+    prefix: str | None = Field(
+        None,
+        min_length=1,
+        doc="The prefix of every key the store writes; the server's name when unset.",
+        env="STORE_PREFIX",
+        arg="--store-prefix",
+    )
+
+    @field_validator("url", mode="after")
+    @classmethod
+    def _known_scheme(cls, value: SecretStr) -> SecretStr:
+        _scheme(value.get_secret_value())
+        return value
+
+
 BUILTINS: tuple[type[BaseModel], ...] = (
     ServingSettings,
     TelemetrySettings,
@@ -175,6 +214,7 @@ BUILTINS: tuple[type[BaseModel], ...] = (
     LoggingSettings,
     OpenAPISettings,
     HealthSettings,
+    StoreSettings,
 )
 
 
@@ -443,9 +483,49 @@ class _HealthComponent(Component):
         _quiet_probes()
 
 
+class _StoreComponent(Component):
+    """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
+
+    Both take the section's URL and prefix. The ``Store`` is opened at start on Redis;
+    the ``Bus`` is built on first use. Nothing is opened for ``memory://`` until a tool
+    asks. The engine's module is imported when either is built, inside the factory.
+    """
+
+    section = StoreSettings
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._container: Any = None
+        self._store: type | None = None
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from .bus import Bus
+        from .store import Store
+
+        settings = cast("StoreSettings", section)
+        url = settings.url.get_secret_value()
+        prefix = settings.prefix or self._name
+        self._container = mcp._container
+        self._store = Store
+        mcp.singleton(Store, lambda: Store(url, prefix=prefix))
+        mcp.singleton(Bus, lambda: Bus(url, prefix=prefix))
+
+    async def start(self, section: BaseModel | None) -> None:
+        from .store import _masked
+
+        settings = cast("StoreSettings", section)
+        url = settings.url.get_secret_value()
+        logging.getLogger("kubed.mcp.store").info(
+            "store: %s, prefix %s", _masked(url), settings.prefix or self._name
+        )
+        if _scheme(url) != "memory":
+            # Entered here, so an unreachable server fails the boot.
+            await self._container.resolve(self._store)
+
+
 def _builtin_components(
     name: str,
-) -> tuple[Component, Component, Component, Component, Component, Component]:
+) -> tuple[Component, Component, Component, Component, Component, Component, Component]:
     """The built-in components of the server named ``name``, made for it alone."""
     return (
         _ServingComponent(),
@@ -454,4 +534,5 @@ def _builtin_components(
         _LoggingComponent(),
         _OpenAPIComponent(),
         _HealthComponent(),
+        _StoreComponent(name),
     )

@@ -32,13 +32,13 @@ class Root(Config):
     title: str = "t"
 
 
-@config("store")
-class Store(Config):
-    url: str = Field("mem://", env="STORE_URL", arg="--store-url")
+@config("cache")
+class Cache(Config):
+    url: str = Field("mem://", env="CACHE_URL", arg="--cache-url")
 
 
 class Keeper(Component):
-    section = Store
+    section = Cache
 
     def __init__(self) -> None:
         self.registered: list = []
@@ -55,7 +55,7 @@ def every_source(f):
     return {
         "sections": [Root],
         "components": [Keeper()],
-        "argv": ["--store-url", "s://"],
+        "argv": ["--cache-url", "s://"],
         "environ": {"CONFIG_FILE": str(f), "KB_NAME": "env"},
         "hooks": {"serving": to_one},
     }
@@ -69,11 +69,11 @@ def test_load_config_gives_the_config_and_its_sources() -> None:
         sections=[Root],
         components=[Keeper()],
         environ={"KB_NAME": "env"},
-        argv=["--store-url", "s://"],
+        argv=["--cache-url", "s://"],
     )
-    assert (loaded.config.name, loaded.config.store.url) == ("env", "s://")
+    assert (loaded.config.name, loaded.config.cache.url) == ("env", "s://")
     assert loaded.sources["name"] == Source("env", "KB_NAME")
-    assert loaded.sources["store.url"] == Source("arg", "--store-url")
+    assert loaded.sources["cache.url"] == Source("arg", "--cache-url")
     assert loaded.sources["serving.port"] == Source("default")
 
 
@@ -138,11 +138,11 @@ async def test_a_load_passed_in_is_the_load_quick_mcp_does(tmp_path, caplog) -> 
                 pass
     assert outside.config.model_dump() == inside.config.model_dump()
     assert dict(outside.config_sources) == dict(inside.config_sources)
-    paths = ("title", "name", "store.url", "serving.port", "delivery.via")
+    paths = ("title", "name", "cache.url", "serving.port", "delivery.via")
     assert [outside.config_sources[p] for p in paths] == [
         Source("file", str(f)),
         Source("env", "KB_NAME"),
-        Source("arg", "--store-url"),
+        Source("arg", "--cache-url"),
         Source("hook"),
         Source("default"),
     ]
@@ -155,11 +155,11 @@ def test_a_server_built_from_a_load_reads_no_source_again(
 ) -> None:
     f = tmp_path / "c.yaml"
     f.write_text("title: from-file\n")
-    environ = {"CONFIG_FILE": str(f), "STORE_URL": "env://"}
+    environ = {"CONFIG_FILE": str(f), "CACHE_URL": "env://"}
     keeper = Keeper()
     loaded = load_config(sections=[Root], components=[keeper], environ=environ)
     f.unlink()
-    environ["STORE_URL"] = "changed://"
+    environ["CACHE_URL"] = "changed://"
 
     def boom(*args, **kwargs):
         raise AssertionError("read again")
@@ -168,8 +168,8 @@ def test_a_server_built_from_a_load_reads_no_source_again(
         monkeypatch.setattr(kubed.mcp._config, name, boom)
     mcp = QuickMCP("t", loaded=loaded)
     assert mcp.config is loaded.config and mcp.config_sources is loaded.sources
-    assert (mcp.config.title, mcp.config.store.url) == ("from-file", "env://")
-    assert keeper.registered == [(mcp, loaded.config.store)]
+    assert (mcp.config.title, mcp.config.cache.url) == ("from-file", "env://")
+    assert keeper.registered == [(mcp, loaded.config.cache)]
 
 
 @pytest.mark.parametrize(

@@ -32,6 +32,7 @@ from kubed.mcp import (
     QuickMCP,
     ServingSettings,
     Source,
+    StoreSettings,
     TelemetrySettings,
     config,
     config_schema,
@@ -55,7 +56,7 @@ class Pod(ServingSettings):
 # -- built-ins
 
 
-def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
+def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
     mcp = QuickMCP("t", environ={})
     assert set(type(mcp.config).model_fields) == {
         "serving",
@@ -64,11 +65,14 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         "logging",
         "openapi",
         "health",
+        "store",
     }
     s = mcp.config.serving
     assert (s.transport, s.host, s.port) == ("stdio", "127.0.0.1", 8000)
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
+    assert mcp.config.store.url.get_secret_value() == "memory://"
+    assert mcp.config.store.prefix is None
     assert set(config_schema()["properties"]) == {
         "$schema",
         "serving",
@@ -77,6 +81,7 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         "logging",
         "openapi",
         "health",
+        "store",
     }
 
 
@@ -101,6 +106,8 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         ("delivery.via", "DELIVERY_VIA", "--delivery-via"),
         ("delivery.max", "DELIVERY_MAX", "--delivery-max"),
         ("logging.level", "LOG_LEVEL", "--log-level"),
+        ("store.url", "STORE_URL", "--store-url"),
+        ("store.prefix", "STORE_PREFIX", "--store-prefix"),
     ],
 )
 def test_each_built_in_item_has_its_names(path, env, arg) -> None:
@@ -947,7 +954,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -965,11 +972,13 @@ def test_every_built_in_takes_a_hook() -> None:
         hooks={
             "telemetry": lambda c: TelemetrySettings(otel=False, tags={"a": "b"}),
             "delivery": lambda c: DeliverySettings(via="local"),
+            "store": lambda c: StoreSettings(prefix="mine"),
         },
     )
     assert (
         mcp.config.telemetry.tags == {"a": "b"} and mcp.config.delivery.via == "local"
     )
+    assert mcp.config.store.prefix == "mine"
     assert mcp.config_sources["delivery.via"] == Source("hook")
 
 
@@ -1055,7 +1064,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery', 'logging', 'openapi', 'health'; got 'recording'",
+            r"'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],

@@ -9,10 +9,10 @@ request's headers and query in ``kubed.mcp.request``.
 Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
 ``Field``, ``HealthSettings``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
 ``NoDecode``, ``OpenAPISettings``, ``Readiness``, ``ServingSettings``, ``Source``,
-``TelemetrySettings``, ``config``, ``config_schema`` and ``load_config`` resolves on
-first use, so importing
-``kubed.mcp`` loads no FastMCP until one of them is used, and a config module can
-declare its sections and components and write their schema without loading FastMCP.
+``StoreSettings``, ``TelemetrySettings``, ``config``, ``config_schema`` and
+``load_config`` resolves on first use, so importing ``kubed.mcp`` loads no FastMCP until
+one of them is used, and a config module can declare its sections and components and
+write their schema without loading FastMCP.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from ._builtins import (
     HealthSettings,
     OpenAPISettings,
     ServingSettings,
+    StoreSettings,
 )
 from ._config import (
     Config,
@@ -108,6 +109,7 @@ __all__ = [
     "ResourceTemplate",
     "ServingSettings",
     "Source",
+    "StoreSettings",
     "TelemetrySettings",
     "TextContent",
     "TextResource",

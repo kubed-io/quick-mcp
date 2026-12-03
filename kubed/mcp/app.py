@@ -282,9 +282,8 @@ class QuickMCP:
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
     beside the built-in ``serving``, ``telemetry``, ``delivery``, ``logging``,
-    ``openapi`` and ``health``
-    sections every server has: a subclass under one of their keys replaces it.
-    ``components`` are
+    ``openapi``, ``health`` and ``store`` sections every server has: a subclass under
+    one of their keys replaces it. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -302,10 +301,10 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"`` or
-    ``"health"`` to a callable. Once the config validates, with the hooked sections
-    at their defaults (a hooked section's every
-    field needs a default, since its own sources aren't read), each hook is called
+    ``"serving"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
+    ``"health"`` or ``"store"`` to a callable. Once the config validates, with the
+    hooked sections at their defaults (a hooked section's every field needs a default,
+    since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
     server's subclass when one replaces the built-in. That instance is validated, the
     config validated again with it in place, and its items' source is ``hook``. Any
@@ -852,6 +851,24 @@ class QuickMCP:
     def override(self, key: type[T], value: T) -> None:
         """What ``key`` resolves to from now on, whatever its recipe: for tests."""
         self._container.overrides[key] = value
+
+    async def resolve(self, key: type[T]) -> T:
+        """``key`` for code the server runs outside an MCP call.
+
+        It is for the edges: a custom route's handler, a component's ``start``, a
+        worker's entry point. Tools and factories take ``Inject[T]`` instead. Outside a
+        call only what lives until shutdown resolves: a singleton, an instance, an
+        override or a config section. Inside a call it shares the call's transients.
+
+        Resolve while the server serves, on its loop: a ``Store`` resolved before
+        ``run()`` or on another loop is bound to that loop. A task spawned inside a
+        tool inherits the call, so ``resolve`` there sees that call's transients: spawn
+        work through Docket, or resolve singletons only.
+        """
+        call = _CALL.get()
+        if call is None or call.container is not self._container:
+            return cast(T, await self._container.resolve_outside_call(key))
+        return cast(T, await self._container.resolve(key))
 
     async def end_session(self, value: Any) -> None:
         """Ends every session built for ``value``, in reverse creation order."""
