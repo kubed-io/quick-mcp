@@ -106,12 +106,13 @@ async def _tools(mcp: QuickMCP) -> list[Tool]:
     """Every tool the server registers, by name.
 
     The names come from FastMCP's provider listing, which has no session, request or
-    middleware shaping (``mcp.list_tools()`` is shaped per caller); a server with a
-    plugin has the two resource tools too, read with ``get_tool``. A disabled tool is
-    still listed.
+    middleware shaping (``mcp.list_tools()`` is shaped per caller). Each is read with
+    ``get_tool``, so a server transform shows; a disabled tool, which ``get_tool``
+    does not return, is kept as listed. A server with a plugin has the two resource
+    tools too.
     """
     listed = await mcp.server.local_provider.list_tools()
-    found = {t.name: t for t in listed}
+    found = {t.name: (await mcp.get_tool(t.name)) or t for t in listed}
     if mcp.plugins:
         for name in _RESOURCE_TOOLS:
             if name not in found and (tool := await mcp.get_tool(name)) is not None:
@@ -334,7 +335,8 @@ def _load_writer(spec: str) -> PageWriter:
     try:
         found: Any = importlib.import_module(module)
     except ModuleNotFoundError as exc:
-        if exc.name == module.split(".")[0] or exc.name == module:
+        parts = module.split(".")
+        if exc.name in {".".join(parts[: i + 1]) for i in range(len(parts))}:
             raise bad from exc
         raise _Refused(f"{PROG}: {_first(exc)}") from exc
     except Exception as exc:
@@ -359,6 +361,7 @@ async def _written(
     from .openapi import OpenAPI
 
     document = await OpenAPI(mcp).written()
+    taken = {name.casefold() for name in pages}
     for spec, writer in writers:
         try:
             made = writer(mcp, document)
@@ -370,7 +373,7 @@ async def _written(
                 f"{PROG}: page writer {spec} raised {type(exc).__name__}"
             ) from exc
         for name, text in extra.items():
-            if name in pages:
+            if isinstance(name, str) and name.casefold() in taken:
                 raise _Refused(f"{PROG}: page {name} is written twice")
             if (
                 not isinstance(name, str)
@@ -381,7 +384,10 @@ async def _written(
             ):
                 bad = f"page writer {spec} returned a bad page {name!r}"
                 raise _Refused(f"{PROG}: {bad}")
-            pages[name] = text
+            taken.add(name.casefold())
+            if not text.endswith("\n"):
+                text += "\n"
+            pages[name] = f"{_opening(app, name, f'page writer {spec}')}\n\n{text}"
     return pages
 
 

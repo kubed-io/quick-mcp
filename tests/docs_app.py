@@ -79,3 +79,11 @@ def other(server, document):
 
 def broken(server, document):
     raise RuntimeError("secret detail")
+
+
+def bare(server, document):
+    return {"Bare.md": "last line"}
+
+
+def lower(server, document):
+    return {"tools.md": "mine\n"}

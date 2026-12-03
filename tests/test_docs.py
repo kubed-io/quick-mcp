@@ -13,6 +13,7 @@ from docs_app import make
 from plugin_server import DEMO
 
 from kubed.mcp.docs import _PAGES, _pages
+from kubed.mcp.openapi import OpenAPI
 
 pytestmark = pytest.mark.unit
 
@@ -33,7 +34,7 @@ async def test_tools_lists_every_registered_tool_with_its_arguments():
     assert text.index("## click") < text.index("## find")
 
 
-async def test_tools_reads_get_tool_not_list_tools(monkeypatch):
+async def test_tools_never_use_the_per_caller_listing(monkeypatch):
     mcp = make()
 
     async def boom(*args, **kwargs):
@@ -41,6 +42,21 @@ async def test_tools_reads_get_tool_not_list_tools(monkeypatch):
 
     monkeypatch.setattr(mcp.server, "list_tools", boom)
     assert "## click" in await page("Tools.md", mcp)
+
+
+async def test_a_transform_that_hides_an_argument_is_honoured():
+    from fastmcp.server.transforms import ToolTransform
+    from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
+
+    mcp = make()
+    assert "| `n` |" in await page("Tools.md", mcp)
+    hide = ToolTransformConfig(
+        arguments={"n": ArgTransformConfig(hide=True, default=1)}
+    )
+    mcp.add_transform(ToolTransform({"click": hide}))
+    text = await page("Tools.md", mcp)
+    assert "## click" in text and "| `selector` |" in text
+    assert "| `n` |" not in text
 
 
 async def test_the_resource_tools_are_listed_with_a_plugin():
@@ -69,6 +85,9 @@ async def test_endpoints_lists_each_route_with_a_curl_line():
     assert "| 404 | No such flow. |" in text
     assert text.index("## Schemas") < text.index("### Flow")
     assert "Authorization" not in text  # no auth on this server
+    from openapi_spec_validator import validate
+
+    validate(await OpenAPI(make()).written())
 
 
 async def test_each_page_opens_with_its_source_and_command():
@@ -187,3 +206,27 @@ def test_a_missing_writer_or_app_is_exit_2(tmp_path, capsys):
     )
     assert main(["nope:mcp", "--write", "--wiki", str(tmp_path)]) == 2
     assert capsys.readouterr().err.startswith("kubed.mcp.docs: nope:mcp is not")
+
+
+def test_a_writer_page_opens_with_its_source_and_ends_in_a_newline(tmp_path):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "Bare.notes.md").write_text("Mine.\n")
+    assert run(tmp_path, "--pages", "docs_app:extra") == 0
+    first = (tmp_path / "Actions.md").read_text().splitlines()[0]
+    assert "from page writer docs_app:extra" in first
+    assert run(tmp_path, "--pages", "docs_app:bare") == 0
+    text = (tmp_path / "Bare.md").read_text()
+    assert text.endswith("last line\n\n---\n\nMine.\n"), text
+
+
+def test_page_names_clash_whatever_their_case(tmp_path, capsys):
+    assert run(tmp_path, "--pages", "docs_app:lower") == 2
+    assert "tools.md" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_writer_module_missing_below_a_dotted_prefix_is_not_a_page_writer(
+    tmp_path, capsys
+):
+    assert run(tmp_path, "--pages", "kubed.nope.mod:w") == 2
+    assert "kubed.nope.mod:w is not a page writer" in capsys.readouterr().err
