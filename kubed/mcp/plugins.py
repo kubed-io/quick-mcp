@@ -226,7 +226,7 @@ class Plugin:
     file and agent file not served, as its path from the root and the reason, in the
     order read, then the agents its set skips. ``agent_files`` is each agent served,
     with its file, in path order, and ``rules`` the ``rule://`` URI of each rule served
-    in its set, in path order (RUL-9).
+    in its set, in name order (RUL-12).
     """
 
     name: str
@@ -1344,14 +1344,16 @@ def _enter(
     rules: list[_File] = []
     for file in served.read_rules:
         name = file.item.name
-        holder = owners.get(f"rule:{name}") or owners.get(file.uri)
+        # The name decides: an address is its plugin's namespace and the same place
+        # the name is made from, so no other plugin's rule holds it alone.
+        holder = owners.get(f"rule:{name}")
         if holder is not None:
             changed = True
             reason = f"rule {name} is already served by plugin {holder}"
             _skip_rule(read, last, skipped, file.path, reason)
             continue
         rules.append(file)
-    rule_uris = tuple(file.uri for file in rules)
+    rule_uris = _by_name(rules)
 
     entering = read
     if changed:
@@ -1433,6 +1435,11 @@ def _skip_agent(
     if (path, reason) not in last.skipped:
         log.warning("plugin %s: agent file %s is skipped: %s", read.name, path, reason)
     skipped.append((path, reason))
+
+
+def _by_name(rules: Iterable[_File]) -> tuple[str, ...]:
+    """The ``rule://`` URIs of ``rules``, in name order (RUL-12)."""
+    return tuple(file.uri for file in sorted(rules, key=lambda f: f.item.name))
 
 
 def _skip_rule(
@@ -2347,7 +2354,7 @@ class Plugins:
             agents=tuple(file.item.name for file in read.agents),
             skipped=tuple(read.skipped),
             agent_files=tuple(AgentFile(f.item.name, f.path) for f in read.agents),
-            rules=tuple(f.uri for f in read.rules),
+            rules=_by_name(read.rules),
         )
         agents = tuple(read.agents)
         rules = tuple(read.rules)

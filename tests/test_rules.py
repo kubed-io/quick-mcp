@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 
 import pytest
 from plugin_server import command_md, served, write
@@ -289,3 +290,25 @@ def test_rules_never_refuse_a_plugin_and_prompts_still_do(tmp_path):
     assert mcp.add_plugin(beta).rules == ()
     with pytest.raises(PluginError, match="prompt c is already served by plugin alpha"):
         mcp.add_plugin(gamma)
+
+
+def test_plugin_rules_are_in_name_order_not_path_order(tmp_path):
+    # Path order is a/z.md, a-b.md, a.md; the names are a_z, a-b and a.
+    plugin = rules_plugin(tmp_path, {"a.md": "A.\n", "a-b.md": "B.\n", "a/z.md": "Z.\n"})
+    assert plugin.rules == ("rule://t/a.md", "rule://t/a-b.md", "rule://t/a/z.md")
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="a folder cannot be made unreadable to this user",
+)
+def test_a_rules_folder_that_cannot_be_listed_is_a_note(tmp_path):
+    root = write(tmp_path / "p", {"rules/d/x.md": "X.\n", "commands/c.md": command_md()})
+    (root / "rules" / "d").chmod(0)
+    try:
+        plugin = served((root, None)).plugins[0]
+    finally:
+        (root / "rules" / "d").chmod(0o700)
+    note = next(n for n in plugin.components.notes if "cannot be listed" in n)
+    assert note.startswith("rules entry 'rules") and "Permission denied" in note
+    assert plugin.rules == () and plugin.prompts == ("c",)
