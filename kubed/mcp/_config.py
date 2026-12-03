@@ -21,7 +21,6 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, TypeVar
-from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -42,8 +41,6 @@ from pydantic import Field as _PydanticField
 from pydantic.errors import PydanticUndefinedAnnotation, PydanticUserError
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
-from pydantic.networks import _BaseMultiHostUrl, _BaseUrl
-from pydantic_core import MultiHostUrl, Url
 
 from .components import Component, _components
 
@@ -1428,24 +1425,32 @@ def _json(value: object) -> str:
 _MASK = "**********"
 
 
-def _userinfo_masked(text: str) -> str:
-    """``text`` with a URL's userinfo written as ``***``, and nothing else changed.
+# A URL inside a string: its scheme, then the rest up to whitespace. Its userinfo is
+# the authority holds up to the last "@" before "/", "?", "#" or the end.
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
+_USERINFO = re.compile(r"(?<=://)[^/?#]*@")
+_SECRET_QUERY = re.compile(r"(?i)([?&](?:password|token)=)[^&#]*")
 
-    The netloc is sliced out of ``text`` as written, so no part of the URL is
-    normalised. A text that isn't a URL, or that ``urlsplit`` refuses, is as it was.
+
+def _url_masked(match: re.Match[str]) -> str:
+    url = _USERINFO.sub("***@", match.group(), count=1)
+    return _SECRET_QUERY.sub(r"\1***", url)
+
+
+def _userinfo_masked(text: str) -> str:
+    """``text`` with each URL's userinfo, and its ``password`` and ``token`` query
+    values, written as ``***``, and nothing else changed.
+
+    Each string is searched on its own: a URL may sit anywhere in it, as in
+    ``--proxy-server=http://u:p@proxy:3128``.
     """
-    try:
-        parts = urlsplit(text)
-    except ValueError:
-        return text
-    if not parts.scheme or "@" not in parts.netloc:
-        return text
-    netloc = "//" + parts.netloc
-    start = text.find(netloc)
-    if start < 0:  # urlsplit dropped a tab or newline from inside it: show nothing
-        return "***"
-    host = parts.netloc.rpartition("@")[2]
-    return text[:start] + "//***@" + host + text[start + len(netloc) :]
+    return _URL.sub(_url_masked, text)
+
+
+def _url_like(value: object) -> bool:
+    """A value of pydantic's URL types, whichever module defines them."""
+    module = type(value).__module__
+    return module.startswith(("pydantic.networks", "pydantic_core"))
 
 
 def _mask(value: object) -> object:
@@ -1464,7 +1469,7 @@ def _mask(value: object) -> object:
         return {k: _mask(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_mask(v) for v in value]
-    if isinstance(value, (str, Url, MultiHostUrl, _BaseUrl, _BaseMultiHostUrl)):
+    if isinstance(value, str) or _url_like(value):
         return _userinfo_masked(str(value))
     return value
 

@@ -19,6 +19,7 @@ from pydantic import (
     AnyUrl,
     BaseModel,
     ConfigDict,
+    HttpUrl,
     Json,
     RootModel,
     Secret,
@@ -1348,6 +1349,21 @@ class Urls(Config):
         ("user:pw@host", "user:pw@host"),
         ("http://[::1", "http://[::1"),
         ("plain", "plain"),
+        (
+            "--proxy-server=http://u:p@proxy:3128",
+            "--proxy-server=http://***@proxy:3128",
+        ),
+        (
+            "a http://u@x.example.com b ftp://v:w@y.example.com/z",
+            "a http://***@x.example.com b ftp://***@y.example.com/z",
+        ),
+        (
+            "redis://cache.example.com/0?password=pw&db=2",
+            "redis://cache.example.com/0?password=***&db=2",
+        ),
+        ("https://example.com/?a=1&token=t", "https://example.com/?a=1&token=***"),
+        ("https://u@example.com/?Token=t#f", "https://***@example.com/?Token=***#f"),
+        ("https://example.com/p@q?x=y", "https://example.com/p@q?x=y"),
     ],
 )
 def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:
@@ -1365,10 +1381,18 @@ def test_a_url_at_any_depth_is_masked() -> None:
     assert "t@" not in line and "u:p" not in line
 
 
-def test_a_pydantic_url_is_masked() -> None:
-    environ = {"URLS_LINK": "https://u:p@example.com/"}
-    line = _load([[Urls]], None, environ=environ).boot_line
-    assert line == 'config: urls.link="https://***@example.com/" (env URLS_LINK)'
+@pytest.mark.parametrize("kind", [AnyUrl, HttpUrl])
+def test_a_pydantic_url_is_masked(kind) -> None:
+    @config("kinds")
+    class Kinds(Config):
+        link: kind | None = Field(None, env="KINDS_LINK")  # ty: ignore[invalid-type-form]
+
+    environ = {"KINDS_LINK": "https://u:p@example.com/?token=t"}
+    line = _load([[Kinds]], None, environ=environ).boot_line
+    assert (
+        line
+        == 'config: kinds.link="https://***@example.com/?token=***" (env KINDS_LINK)'
+    )
 
 
 def test_a_load_error_is_a_config_error() -> None:
