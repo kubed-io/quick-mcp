@@ -233,7 +233,13 @@ async def test_a_worker_without_a_resolution_warns(caplog, monkeypatch):
     assert "scheduling resolution stays docket's default" in caplog.text
 
 
+async def _listed(store):
+    return [key async for key in store.keys("")]
+
+
 async def test_the_store_never_sees_dockets_keys(store_url):
+    # On memory:// the Store and Docket are separate in-process backends, so that leg
+    # only smoke-tests the flow; the redis leg proves the property.
     prefix = f"t{uuid4().hex[:12]}"
     mcp = with_tool(
         QuickMCP(
@@ -246,7 +252,12 @@ async def test_the_store_never_sees_dockets_keys(store_url):
         assert (await client.call_tool("answer")).data == 42
         async with Store(store_url, prefix=prefix) as store:
             await store.put("stream", 1)
-            assert [k async for k in store.keys()]  # noqa: SIM118 == ["stream"]
+            assert await _listed(store) == ["stream"]
+            if store_url != "memory://":
+                own = [
+                    k async for k in store._client.scan_iter(match=f"{prefix}-tasks:*")
+                ]
+                assert own, "Docket wrote no keys under its own prefix"
             assert (await client.call_tool("answer")).data == 42
             await store.delete("stream")
 
@@ -263,3 +274,13 @@ def test_without_the_extra_the_component_names_it(monkeypatch):
     finally:
         monkeypatch.undo()
         kubed.mcp.tasks._extension_class.cache_clear()
+
+
+def test_the_encryption_key_has_its_flag():
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent()],
+        environ={},
+        argv=["--tasks-encryption-key", "abc"],
+    )
+    assert mcp.config.tasks.encryption_key.get_secret_value() == "abc"
