@@ -32,7 +32,11 @@ LIBRARY_LOGGERS = ("fastmcp", "mcp", "uvicorn", "uvicorn.error", "uvicorn.access
 # Loggers that write a line per request: closed below WARNING unless the level is DEBUG.
 TRAFFIC_LOGGERS = ("uvicorn.access", "httpx", "httpx2")
 # Loggers that can write a call's arguments, which `levels` never opens below `at`.
-HELD_LOGGERS = {"fastmcp.server.mixins.mcp_operations": logging.INFO}
+HELD_LOGGERS = {
+    "fastmcp.server.mixins.mcp_operations": logging.INFO,  # a call's arguments
+    "mcp.server.sse": logging.INFO,  # each JSON-RPC body
+    "fastmcp.server.context.to_client": logging.INFO,  # every ctx.log message
+}
 
 
 @config("logging")
@@ -202,7 +206,7 @@ class Logs:
         self, name: str, f: logging.Filter | Callable[[logging.LogRecord], bool]
     ) -> None:
         """Add a filter to a logger, once."""
-        logger = logging.getLogger(name)
+        logger = logging.getLogger(_checked(name))
         if hasattr(f, "filter"):
             logger.addFilter(f)  # type: ignore[arg-type]
             return

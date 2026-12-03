@@ -52,7 +52,7 @@ def no_builtins(monkeypatch):
 
 
 @pytest.fixture
-def ran(monkeypatch, root_logging) -> list[dict]:
+def ran(monkeypatch, root_logging, logs_kept) -> list[dict]:
     """FastMCP's run, recorded. ``run()`` sets the root level, which is put back."""
     calls: list[dict] = []
     monkeypatch.setattr(

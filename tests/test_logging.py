@@ -322,3 +322,25 @@ def test_every_server_shares_the_process_logs() -> None:
             return (await c.call_tool("which", {})).data
 
     assert asyncio.run(call()) == "True"
+
+
+def test_all_three_held_loggers_stay_at_info(logs_kept) -> None:
+    from kubed.mcp.logs import HELD_LOGGERS
+
+    assert set(HELD_LOGGERS) == {
+        HELD,
+        "mcp.server.sse",
+        "fastmcp.server.context.to_client",
+    }
+    levels = {}
+    for name in HELD_LOGGERS:
+        levels[name] = "DEBUG"
+        levels[f"{name}.child"] = "DEBUG"
+    LOGS._setup(LoggingSettings(level="DEBUG", levels=levels), replace_root=True)
+    for name in levels:
+        assert logging.getLogger(name).level == logging.INFO
+
+
+def test_a_blank_filter_name_is_a_value_error(logs_kept) -> None:
+    with pytest.raises(ValueError):
+        LOGS.filter("", logging.Filter())
