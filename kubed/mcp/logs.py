@@ -176,6 +176,7 @@ class Logs:
         self._traffic: list[str] = []
         self._touched: set[str] = set()
         self._handler: logging.Handler | None = None
+        self._full = False  # the Cli's full setup has run
 
     @property
     def level(self) -> str:
@@ -226,6 +227,7 @@ class Logs:
 
         root = logging.getLogger()
         self._settings = settings
+        self._full = self._full or replace_root
         if self._handler is None and (replace_root or not root.handlers):
             if replace_root:
                 for handler in list(root.handlers):

@@ -221,8 +221,9 @@ def assert_stopped_cleanly(
 
     A listen left open would hold the stop for the whole graceful timeout, 15 s.
     """
-    # uvicorn raises the signal it caught again, once it has shut down
-    assert server.process.returncode == -signal.SIGTERM, err
+    # SIGTERM is a clean stop: every component stops, and the exit is 0 (APP-7)
+    assert server.process.returncode == 0, err
+    assert "marker: stopped" in err, err
     assert "ERROR" not in err and "Traceback" not in err, err
     # a record starts with its level and a colon, in both the app's and uvicorn's format
     assert not re.search(r"^WARNING:", err, re.MULTILINE), err
