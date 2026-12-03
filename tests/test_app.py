@@ -227,7 +227,9 @@ async def test_a_string_parameter_annotation_still_resolves() -> None:
     mcp = QuickMCP("t", environ={})
     mcp.singleton(Grid, Grid)
 
-    def build(grid: Grid) -> Caller:  # a string under `from __future__ import annotations`
+    def build(
+        grid: Grid,
+    ) -> Caller:  # a string under `from __future__ import annotations`
         return Caller(grid)
 
     mcp.singleton(Caller, build)
@@ -787,7 +789,9 @@ async def test_resolve_outside_a_call_refuses_a_session() -> None:
         await mcp.resolve(Counter)
 
 
-_DEFERRED = "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+_DEFERRED = (
+    "" if sys.version_info >= (3, 14) else "from __future__ import annotations\n"
+)
 
 
 async def test_another_servers_call_counts_as_outside_a_call() -> None:
@@ -816,7 +820,7 @@ async def test_a_factory_return_annotation_is_never_evaluated_without_the_future
     source = _DEFERRED + (
         "class Later: ...\n"
         "def build(grid: Grid) -> Later:\n"
-        "    return \"built\"\n"
+        '    return "built"\n'
         "del Later\n"
     )
     # dont_inherit: this module's `from __future__ import annotations` must not apply.
@@ -831,7 +835,12 @@ async def test_a_factory_return_annotation_is_never_evaluated_without_the_future
 async def test_a_factory_with_an_unknown_parameter_annotation_is_a_name_error() -> None:
     namespace: dict = {}
     exec(
-        compile(_DEFERRED + "def build(grid: Nowhere): ...\n", "<factory>", "exec", dont_inherit=True),
+        compile(
+            _DEFERRED + "def build(grid: Nowhere): ...\n",
+            "<factory>",
+            "exec",
+            dont_inherit=True,
+        ),
         namespace,
     )
     mcp = QuickMCP("t", environ={})
@@ -864,5 +873,11 @@ async def test_resolve_inside_a_tool_shares_the_calls_transient() -> None:
 
 async def test_resolve_of_an_unknown_key_names_it() -> None:
     mcp = QuickMCP("t", environ={})
-    with pytest.raises(LookupError, match="Counter is not registered with this QuickMCP"):
+    with pytest.raises(
+        LookupError, match="Counter is not registered with this QuickMCP"
+    ):
         await mcp.resolve(Counter)
+
+
+def test_a_name_of_a_subscripted_key_names_its_argument():
+    assert kubed.mcp.container.name_of(list[int]) == "list[int]"

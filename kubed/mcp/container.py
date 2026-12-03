@@ -81,6 +81,8 @@ WORKER: ContextVar[Container | None] = ContextVar("kubed_mcp_worker", default=No
 
 
 def name_of(key: Any) -> str:
+    if typing.get_origin(key) is not None:  # a subscripted key names its argument too
+        return repr(key)
     return getattr(key, "__qualname__", None) or repr(key)
 
 

@@ -54,6 +54,7 @@ from .delivery import (
     _Resolver,
     _ResolveScope,
 )
+from .entrypoints import Group, Implementations
 from .gateway import _TakeThePrefix
 from .logs import LOGS, LoggingSettings, Logs
 from .openapi import Param, Shape, _declare, _Routes
@@ -378,6 +379,7 @@ class QuickMCP:
         # Before the components register, so a route they declare is recorded.
         self._routes = _Routes()
         self._container = Container()
+        self._groups: dict[type, Group] = {}
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
         self._provided = loaded_config.provided
@@ -847,6 +849,30 @@ class QuickMCP:
     ) -> None:
         """Built once per call, and shared by everything in the call that asks."""
         self._container.register(key, Recipe(factory or key, TRANSIENT))
+
+    def add_group(self, group: Group) -> None:
+        """Injects ``Implementations[group.base]``, with the group's lifetime.
+
+        The group needs a ``base``, and a base takes one group. Add it before serving
+        starts.
+        """
+        if group.base is None:
+            raise TypeError(f"{group.name} has no base: add_group needs one to key on")
+        if self._serving:
+            raise RuntimeError(
+                "groups are fixed before serving starts: call add_group earlier"
+            )
+        if (other := self._groups.get(group.base)) is not None:
+            raise ValueError(
+                f"{other.name} already implements {group.base.__name__}; "
+                f"{group.name} cannot be added for it"
+            )
+        lifetime = SINGLETON if group.lifetime == "singleton" else TRANSIENT
+        self._container.register(
+            Implementations[group.base],
+            Recipe(lambda: Implementations(group, self._container), lifetime),
+        )
+        self._groups[group.base] = group
 
     def override(self, key: type[T], value: T) -> None:
         """What ``key`` resolves to from now on, whatever its recipe: for tests."""

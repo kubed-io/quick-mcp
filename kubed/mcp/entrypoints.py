@@ -9,9 +9,23 @@ module imports no FastMCP.
 from __future__ import annotations
 
 from importlib import metadata
-from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origin
+from typing import (
+    Annotated,
+    Any,
+    Generic,
+    Literal,
+    NoReturn,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+)
 
-__all__ = ["Addition", "Group"]
+from .container import SINGLETON, TRANSIENT, Container, Recipe
+
+__all__ = ["Addition", "Group", "Implementations"]
+
+B = TypeVar("B")
 
 _LIFETIMES = ("singleton", "transient")
 
@@ -217,3 +231,30 @@ class Addition:
 
     def __exit__(self, *exc: object) -> None:
         self.remove()
+
+
+class Implementations(Generic[B]):
+    """What a parameter annotated ``Implementations[Base]`` is given.
+
+    A group's names, and a ``load`` that builds one through the container.
+    """
+
+    def __init__(self, group: Group, container: Container) -> None:
+        self._group = group
+        self._container = container
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The names in the group, sorted."""
+        return self._group.names
+
+    async def load(self, name: str) -> B:
+        """The implementation named ``name``, built with its class as the key.
+
+        Only names in the group are answered; any other is a ``LookupError``.
+        """
+        cls = self._group.get(name)
+        if not self._container.knows(cls):
+            lifetime = SINGLETON if self._group.lifetime == "singleton" else TRANSIENT
+            self._container.register(cls, Recipe(cls, lifetime))
+        return await self._container.resolve(cls)
