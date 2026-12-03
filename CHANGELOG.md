@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A plugin's `rules/*.md` are served at `rule://<namespace>/<file>`, with folders and indexes.
+- **Rules:** `rules/list` and `rules/get` (`io.kubed/rules`) list a plugin's rules with their trigger and globs, in every mode; `X-MCP-Listed: rules` lists them as resources.
 
 ### Changed
 

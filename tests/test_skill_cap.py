@@ -494,6 +494,18 @@ async def test_prompt_and_agent_rows_are_never_cut(tmp_path):
     assert (len(prompts), len(agents)) == (3, 3)
 
 
+async def test_the_cap_never_counts_a_rule(tmp_path):  # DLV-18
+    root = plugin(tmp_path, "a", 5)
+    write(root, {f"rules/r{i}.md": "Be brief.\n" for i in range(3)})
+    mcp = QuickMCP("t")
+    mcp.add_plugin(root, namespace="a")
+    headers = {"X-MCP-Max": "1", "X-MCP-Listed": "skills,rules"}
+    async with over_http(mcp, headers=headers) as client:
+        everything = [str(r.uri) for r in await client.list_resources()]
+    assert len([u for u in everything if u.startswith("rule://")]) == 3
+    assert len([u for u in everything if u.startswith("skill://")]) == 1
+
+
 async def test_list_resources_is_cut(tmp_path):  # DLV-6
     async with over_http(
         capped(tmp_path, ("a", 101)), headers={"X-MCP-Resources": "off"}

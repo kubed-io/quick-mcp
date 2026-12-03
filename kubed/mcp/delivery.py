@@ -50,9 +50,9 @@ __all__ = [
 _PREFIX = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,62}\+")
 # A header-name token: letters and digits, with - only between them.
 _HEADER_TOKEN = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
-_KINDS = frozenset({"skills", "prompts", "agents"})
+_KINDS = frozenset({"skills", "prompts", "agents", "rules"})
 # The order the handshake's echo lists the kinds in (DLV-2, DLV-12).
-_ECHO_ORDER = ("skills", "prompts", "agents")
+_ECHO_ORDER = ("skills", "prompts", "agents", "rules")
 # What Resources and Via resolve to, as Resolved spells them out (DLV-11).
 _Resources = Literal["on", "off"]
 _Via = Literal["mcp", "extension", "local"]

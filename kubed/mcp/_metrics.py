@@ -50,7 +50,7 @@ _PLUGIN = "kubed.plugin.name"
 # The listings with no typed hook: the root dispatch runs only on_message and on_request
 # for them. Every other request passes on_request through, a component one included,
 # which also runs it beside its typed hook.
-_EXTENSION_LISTINGS = frozenset({"skills/list", "agents/list"})
+_EXTENSION_LISTINGS = frozenset({"skills/list", "agents/list", "rules/list"})
 
 
 @dataclass
@@ -116,8 +116,9 @@ class _CallMetrics(UsageMiddleware):
     """FastMCP's call metrics, with ``resources/read`` and the listings recorded too.
 
     A listing (``tools/list``, ``resources/list``, ``resources/templates/list``,
-    ``prompts/list``, ``server/discover``, ``skills/list``, ``agents/list``) is one
-    point labelled by its method and nothing that names what it listed.
+    ``prompts/list``, ``server/discover``, ``skills/list``, ``agents/list``,
+    ``rules/list``) is one point labelled by its method and nothing that names what it
+    listed.
 
     It uses two private names of FastMCP's UsageMiddleware, ``_record`` and
     ``_duration``. Without them, or with a ``_record`` that no longer takes the keywords
