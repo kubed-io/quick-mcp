@@ -327,3 +327,15 @@ async def test_the_loop_drains_on_its_own(meter, reader) -> None:
     finally:
         monitor.stop()
     assert [p.attributes for p in found] == [{"cpython.gc.generation": 2}]
+
+
+def test_a_server_built_monitor_never_logs_a_pause(monkeypatch):
+    """The suite's ``no_gc_pause_logs`` fixture: without it the threshold is 0.5 s."""
+    import math
+
+    from opentelemetry import metrics
+
+    from kubed.mcp import _otel
+
+    monitor = _otel._GcMonitor(metrics.get_meter("kubed.mcp"))
+    assert monitor._threshold == math.inf
