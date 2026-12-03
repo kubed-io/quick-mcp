@@ -14,6 +14,7 @@ import kubed.mcp._config
 from kubed.mcp import (
     Component,
     Config,
+    ConfigError,
     Field,
     LoadedConfig,
     QuickMCP,
@@ -24,6 +25,8 @@ from kubed.mcp import (
 )
 
 pytestmark = pytest.mark.unit
+
+CACHE_HOST = "cache.example.com"
 
 
 @config()
@@ -301,3 +304,74 @@ def test_a_refused_header_prefix_leaves_the_load_unbuilt() -> None:
     with pytest.raises(ValueError, match="header-name token"):
         QuickMCP("t", loaded=loaded, header_prefix="bad prefix")
     assert QuickMCP("t", loaded=loaded).config is loaded.config
+
+
+@pytest.mark.parametrize(
+    ("name", "replacement"),
+    [
+        ("STORE_URL", "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"),
+        ("TASKS_URL", "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)"),
+        ("TASKS_NAME", "Docket is named <store prefix>-tasks (STORE_PREFIX)"),
+        ("TASKS_CONCURRENCY", "pass TasksComponent(concurrency=...) in code"),
+        ("TASKS_CHECK_INTERVAL", "pass TasksComponent(check_interval=...) in code"),
+        ("TASKS_EXECUTION_TTL", "pass TasksComponent(execution_ttl=...) in code"),
+        ("TASKS_ENCRYPTION_KEY", "pass TasksComponent(encryption_key=...) in code"),
+    ],
+)
+def test_a_removed_variable_fails_the_load_naming_its_replacement(
+    name: str, replacement: str
+) -> None:  # CFG-21
+    with pytest.raises(ConfigError) as raised:
+        load_config(environ={name: "1"})
+    line = f"  the environment (env {name}): no item reads it any more; {replacement}"
+    assert line in str(raised.value)
+
+
+def test_every_removed_variable_is_reported_together() -> None:  # CFG-21
+    with pytest.raises(ConfigError) as raised:
+        load_config(environ={"STORE_URL": "1", "TASKS_NAME": "n", "PORT": "x"})
+    text = str(raised.value)
+    store = text.index("(env STORE_URL)")
+    tasks = text.index("(env TASKS_NAME)")
+    port = text.index("server.port (env PORT)")
+    assert store < tasks < port
+
+
+def test_a_removed_variable_never_shows_its_value() -> None:  # Review Focus 5
+    with pytest.raises(ConfigError) as raised:
+        load_config(
+            environ={
+                "TASKS_ENCRYPTION_KEY": "s3cret",
+                "STORE_URL": f"redis://u:s3cret@{CACHE_HOST}:6379/0",
+            }
+        )
+    text = str(raised.value)
+    assert "TASKS_ENCRYPTION_KEY" in text
+    assert "s3cret" not in text
+    assert CACHE_HOST not in text
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [
+        {"STORE_URL": ""},
+        {"STORE_URL": "  "},
+        {"TASKS_OTHER": "1", "OPENAPI_TITLE": "t"},
+    ],
+)
+def test_a_blank_or_unrelated_variable_is_ignored(environ: dict[str, str]) -> None:
+    load_config(environ=environ)  # Review Focus 4
+
+
+def test_a_removed_name_a_server_still_declares_is_read() -> None:
+    @config("legacy")
+    class Legacy(Config):
+        url: str | None = Field(None, env="TASKS_URL")
+
+    loaded = load_config(sections=[Legacy], environ={"TASKS_URL": "x"})
+    assert loaded.config.legacy.url == "x"
+
+
+def test_a_config_in_code_checks_no_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STORE_URL", "x")
+    load_config(config={})

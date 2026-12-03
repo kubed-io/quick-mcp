@@ -15,7 +15,7 @@ from pydantic import ConfigDict
 
 import kubed.mcp._config
 from kubed.mcp import request
-from kubed.mcp._config import Config, _compose
+from kubed.mcp._config import _REMOVED_ENV, Config, _compose
 
 
 class _NoTop(Config):
@@ -37,11 +37,14 @@ def no_config_from_the_runner(monkeypatch):
     vars from the process (``TRANSPORT``, the config's own item, then the built-in
     sections' ``HOST``, ``PORT``, ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*``
     and ``STORE_*`` ones, which ``_compose([]).items`` yields), and a CI runner may
-    have set any of them: each test starts with none of them set."""
+    have set any of them, or a removed one (``_REMOVED_ENV``, which fails a load): each
+    test starts with none of them set."""
     monkeypatch.delenv("CONFIG_FILE", raising=False)
     for item in _compose([]).items:
         if item.env is not None:
             monkeypatch.delenv(item.env, raising=False)
+    for name in _REMOVED_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

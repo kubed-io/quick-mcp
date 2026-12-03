@@ -1244,6 +1244,30 @@ def _named_layer(
     return _Layer(kind, data, names), errors
 
 
+# The env vars a config no longer reads, each with what replaced it (CFG-21).
+_REMOVED_ENV: dict[str, str] = {
+    "STORE_URL": "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)",
+    "TASKS_URL": "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)",
+    "TASKS_NAME": "Docket is named <store prefix>-tasks (STORE_PREFIX)",
+    "TASKS_CONCURRENCY": "pass TasksComponent(concurrency=...) in code",
+    "TASKS_CHECK_INTERVAL": "pass TasksComponent(check_interval=...) in code",
+    "TASKS_EXECUTION_TTL": "pass TasksComponent(execution_ttl=...) in code",
+    "TASKS_ENCRYPTION_KEY": "pass TasksComponent(encryption_key=...) in code",
+}
+
+
+def _removed_env(items: Sequence[_Item], environ: Mapping[str, str]) -> list[str]:
+    """One line for each removed env var that is set, not blank, and that no item
+    declares: it names the variable and what replaced it, never the value."""
+    declared = {item.env for item in items}
+    return [
+        f"  the environment ({Source('env', name)}): no item reads it any more; "
+        f"{replacement}"
+        for name, replacement in _REMOVED_ENV.items()
+        if not _blank(environ.get(name)) and name not in declared
+    ]
+
+
 def _read_env(
     items: Sequence[_Item], environ: Mapping[str, str]
 ) -> tuple[_Layer, list[str]]:
@@ -1763,17 +1787,18 @@ def _load(
     ``hooks`` maps a built-in's key, ``server``, ``telemetry``, ``delivery``,
     ``logging``, ``openapi``, ``health``, ``redis`` or ``store``, to a callable that
     supplies that section from the server's own config. ``transport`` is the config's
-    own item, which no hook supplies. A hooked key is left out of every source: its
-    env vars aren't read, its flags aren't parsed, so passing one is an unknown flag,
-    and the entries under it in the file or in ``values`` are dropped. It loads at its
-    defaults, so a hooked section's every field needs a default, since its own sources
-    aren't read, and its names aren't checked against the server's. Once the config
-    validates, the hooks run in built-in order, each given that config, and each must
-    return an instance of the class holding the key. Each result is validated again as
-    its own class, its errors reported together under ``<key>.<path> (hook)``, and then
-    the whole config is validated again with each validated section in place, so a root
-    validator sees the hooked values and runs twice. Every leaf under a hooked key has
-    the source ``hook``. A hook that raises propagates as it is.
+    own item, which no hook supplies. An env var the config no longer reads, which no
+    item declares, is a load error naming what replaced it. A hooked key is left out of
+    every source: its env vars aren't read, its flags aren't parsed, so passing one is
+    an unknown flag, and the entries under it in the file or in ``values`` are dropped.
+    It loads at its defaults, so a hooked section's every field needs a default, since
+    its own sources aren't read, and its names aren't checked against the server's. Once
+    the config validates, the hooks run in built-in order, each given that config, and
+    each must return an instance of the class holding the key. Each result is validated
+    again as its own class, its errors reported together under ``<key>.<path> (hook)``,
+    and then the whole config is validated again with each validated section in place,
+    so a root validator sees the hooked values and runs twice. Every leaf under a hooked
+    key has the source ``hook``. A hook that raises propagates as it is.
 
     Raises:
         TypeError: ``values`` isn't a mapping or section instances, ``values`` is
@@ -1829,7 +1854,7 @@ def _load(
                 for index, raw in sorted(flags.items())
             ),
         )
-        lines += env_errors + arg_errors
+        lines += env_errors + _removed_env(items, environ) + arg_errors
         layers += [layer for layer in (env, arg) if layer.names]
 
     layers, shape_errors = _check_shapes(items, layers)

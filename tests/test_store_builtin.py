@@ -96,7 +96,14 @@ def test_an_unknown_engine_is_a_load_error(tmp_path):  # STO-16, Review Focus 2
 def test_the_store_url_is_gone():  # STO-15, Review Focus 5
     with pytest.raises(ConfigError, match=r"store\.url"):
         QuickMCP("t", config={"store": {"url": "redis://x"}})
-    mcp = QuickMCP("t", environ={"STORE_URL": "redis://x"})
+    with pytest.raises(ConfigError) as raised:
+        QuickMCP("t", environ={"STORE_URL": "redis://x"})
+    assert (
+        "  the environment (env STORE_URL): no item reads it any more; "
+        "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"
+    ) in str(raised.value)
+    assert "redis://x" not in str(raised.value)
+    mcp = QuickMCP("t", environ={})
     assert mcp.config.store.engine == "memory"
     assert not [k for k in mcp.config_sources if k.startswith("store.url")]
     with pytest.raises(ConfigError) as raised:
