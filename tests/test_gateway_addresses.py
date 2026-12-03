@@ -87,6 +87,14 @@ READS_BACK = [  # (method, sent under "kb+", the plain address read for comparis
     ("resources/read", "kb+skill://lib/guide/_manifest", "skill://lib/guide/_manifest"),
     ("skills/get", "kb+skill://lib/guide/SKILL.md", "skill://lib/guide/SKILL.md"),
     ("resources/directory/read", "kb+skill://lib/guide", "skill://lib/guide"),
+    ("resources/read", "skill://kb/lib/guide/SKILL.md", "skill://lib/guide/SKILL.md"),
+    ("skills/get", "skill://kb/lib/guide/SKILL.md", "skill://lib/guide/SKILL.md"),
+    ("resources/directory/read", "skill://kb/lib/guide", "skill://lib/guide"),
+    (
+        "resources/read",
+        "skill://kb/lib/guide/references/../SKILL.md",
+        "skill://lib/guide/SKILL.md",
+    ),
     (
         "skills/get",
         "kb+skill://lib/guide/references/../SKILL.md",
@@ -220,7 +228,7 @@ def _with_a_rule(tmp_path):
 
 # An address in served text: up to whitespace or a closing bracket or quote, less the
 # punctuation that ends a sentence.
-_KB_ADDRESS = re.compile(r"kb\+skill://[^\s\"'<>()\[\]`]+")
+_KB_ADDRESS = re.compile(r"skill://kb/[^\s\"'<>()\[\]`]+")
 
 
 def _addresses(text: str) -> set[str]:
@@ -257,8 +265,8 @@ async def test_every_address_in_the_served_text_reads(tmp_path):
         ):
             found |= _addresses(await text_of(uri))
         found |= _addresses(index_json)
-        assert "kb+skill://lib/guide/references/a.md" in found
-        assert "kb+skill://lib/guide/references/../SKILL.md" in found
+        assert "skill://kb/lib/guide/references/a.md" in found
+        assert "skill://kb/lib/guide/references/../SKILL.md" in found
         assert folders and folders <= found
         for address in sorted(found):
             # A folder serves no content (SKL-18): it is read by its listing.
@@ -286,6 +294,7 @@ MISSES = [  # (method, header, sent)
             ("skills/get", f"{h or ''}skill://lib%2Fguide/SKILL.md"),
             ("resources/directory/read", f"{h or ''}skill://lib/guide%2Freferences"),
             ("skills/get", f"{h or ''}skill://lib/../.."),
+            ("resources/read", f"{'skill://kb/' if h else 'skill://'}lib/guide%2fa.md"),
             ("resources/directory/read", f"{h or ''}skill://lib/../.."),
             # Review Focus 2: a trailing slash misses as undotted, naming the sent one.
             (
@@ -394,6 +403,10 @@ def test_any_other_error_names_the_address_as_sent():
         ("xx+skill://lib/guide/SKILL.md", "kb+", "xx+skill://lib/guide/SKILL.md"),
         ("kb+skill://lib/guide/SKILL.md", None, "kb+skill://lib/guide/SKILL.md"),
         ("skill://lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
+        ("skill://kb/lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
+        ("skill://kb/lib/guide/SKILL.md", None, "skill://kb/lib/guide/SKILL.md"),
+        ("skill://n8n/lib/SKILL.md", "kb+", "skill://n8n/lib/SKILL.md"),
+        ("skill://kb/a/../b%2Fc", "kb+", "skill://a/../b%2Fc"),
         ("kb+kb+skill://lib/guide/SKILL.md", "kb+", "kb+kb+skill://lib/guide/SKILL.md"),
         ("KB+skill://lib/guide/SKILL.md", "kb+", "KB+skill://lib/guide/SKILL.md"),
         ("kb+workspace://a", "kb+", "kb+workspace://a"),

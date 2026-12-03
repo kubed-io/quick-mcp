@@ -15,12 +15,13 @@ from plugin_server import write
 from skill_server import BOTH, request
 
 from kubed.mcp import QuickMCP
+from kubed.mcp.gateway import prefixed
 from kubed.mcp.protocol import MCPError
 
 pytestmark = pytest.mark.unit
 
 GUIDE = "skill://lib/guide/SKILL.md"
-KB_GUIDE = "kb+skill://lib/guide/SKILL.md"
+KB_GUIDE = "skill://kb/lib/guide/SKILL.md"
 
 
 async def text_of(client, uri: str) -> str:
@@ -30,25 +31,25 @@ async def text_of(client, uri: str) -> str:
 async def test_a_prefixed_request_reads_prefixed_text(tmp_path):
     async with over_http(kit(tmp_path, config=BOTH), header="kb+") as client:
         skill = await text_of(client, GUIDE)
-        assert "kb+skill://lib/guide/references/a.md" in skill
-        assert "kb+skill://lib/guide/references/../SKILL.md" in skill
+        assert "skill://kb/lib/guide/references/a.md" in skill
+        assert "skill://kb/lib/guide/references/../SKILL.md" in skill
         assert "myskill://x" in skill
         assert "kb+kb+" not in skill
         a = await text_of(client, "skill://lib/guide/references/a.md")
-        assert "Back to kb+skill://lib/guide/SKILL.md." in a
+        assert "Back to skill://kb/lib/guide/SKILL.md." in a
         index = await text_of(client, "skill://lib/guide/references/_index.md")
         assert index.strip()
         for line in index.splitlines():
-            assert line.startswith("kb+skill://lib/guide/references/"), line
+            assert line.startswith("skill://kb/lib/guide/references/"), line
         rows = json.loads(await text_of(client, "skill://lib/guide/_index.json"))
         assert rows
         for row in rows:
-            assert row["uri"].startswith("kb+skill://lib/guide"), row
+            assert row["uri"].startswith("skill://kb/lib/guide"), row
         prompt = await client.get_prompt(
             "lib_ask", {"topic": "skill://lib/guide/references/a.md"}
         )
         said = prompt.messages[0].content.text
-        assert "Ask about kb+skill://lib/guide/references/a.md" in said
+        assert "Ask about skill://kb/lib/guide/references/a.md" in said
         assert "kb+prompt://lib/ask.md" in said
         agent = await request(client, "agents/get", name="lib_scout")
         assert "kb+agent://lib/scout.md" in json.dumps(agent["instructions"])
@@ -57,7 +58,7 @@ async def test_a_prefixed_request_reads_prefixed_text(tmp_path):
         )
         listed = (await request(client, "skills/list"))["skills"]
         assert listed[0]["frontmatter"]["description"] == (
-            "Start at kb+skill://lib/guide/SKILL.md."
+            "Start at skill://kb/lib/guide/SKILL.md."
         )
 
 
@@ -73,7 +74,7 @@ async def test_a_rules_text_and_its_index_are_prefixed(tmp_path):
     mcp.add_plugin(write(tmp_path / "kit", tree), namespace="lib")
     async with over_http(mcp, header="kb+") as client:
         text = await text_of(client, "rule://lib/yaml.md")
-        assert "kb+skill://lib/guide/SKILL.md" in text
+        assert "skill://kb/lib/guide/SKILL.md" in text
         assert "kb+rule://lib/yaml.md" in text
         assert "kb+kb+" not in text
         index = await text_of(client, "rule://lib/_index.json")
@@ -150,9 +151,9 @@ async def test_prefixed_and_plain_builds_stay_apart(tmp_path):  # GW-6
         if header is None:
             plain_reads.append(text)
         else:
-            assert "kb+skill://lib/guide/references" in text
+            assert "skill://kb/lib/guide/references" in text
     assert plain_reads[0] == plain_reads[1]
-    assert "kb+skill://lib/guide/references" not in plain_reads[0]
+    assert "skill://kb/lib/guide/references" not in plain_reads[0]
     assert set(mcp._plugins._memo.builds) == {
         (mcp.generation, None, None),
         (mcp.generation, None, "kb+"),
@@ -172,7 +173,7 @@ async def test_a_client_naming_prefixes_never_pushes_out_the_plain_build(
         for n in range(8):
             transport = running.transport(headers={"X-MCP-Resource-Prefix": f"p{n}+"})
             async with Client(transport) as client:
-                assert f"p{n}+skill://lib/guide" in await text_of(client, GUIDE)
+                assert f"skill://p{n}/lib/guide" in await text_of(client, GUIDE)
             builds = mcp._plugins._memo.builds
             assert len(builds) <= 3
             assert builds.get(plain) is kept
@@ -206,9 +207,9 @@ async def test_the_writer_runs_after_the_servers_rewriters(tmp_path):
     mcp.add_rewriter(append)
     async with over_http(mcp, header="kb+") as client:
         text = await text_of(client, GUIDE)
-    assert text.endswith("Also kb+skill://lib/guide/references/a.md.\n")
+    assert text.endswith("Also skill://kb/lib/guide/references/a.md.\n")
     assert shown
-    assert not any("kb+skill://lib/guide/references" in t for t in shown)
+    assert not any("skill://kb/lib/guide/references" in t for t in shown)
 
 
 async def test_a_prefixed_argument_is_not_prefixed_again(tmp_path):  # Review Focus 4
@@ -230,7 +231,7 @@ async def test_a_tool_reading_inside_a_prefixed_request_gets_the_prefixed_text(
 
     async with over_http(mcp, header="kb+") as client:
         result = await client.call_tool("read", {})
-    assert "kb+skill://lib/guide/references/a.md" in result.data
+    assert "skill://kb/lib/guide/references/a.md" in result.data
 
 
 async def test_the_servers_own_material_is_not_rewritten(tmp_path):  # GW-10
@@ -254,3 +255,38 @@ async def test_the_servers_own_material_is_not_rewritten(tmp_path):  # GW-10
         assert prompt.messages[0].content.text == said
         assert await text_of(client, "own://note") == said
         assert (await client.call_tool("tool", {})).data == said
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("skill://x/y.md", "skill://kb/x/y.md"),
+        ("prompt://x agent://y rule://z", "kb+prompt://x kb+agent://y kb+rule://z"),
+        ("skill://kb/x/y.md", "skill://kb/x/y.md"),
+        (
+            "kb+prompt://x kb+agent://y kb+rule://z",
+            "kb+prompt://x kb+agent://y kb+rule://z",
+        ),
+        ("kb+skill://x/y.md", "skill://kb/x/y.md"),
+        ("(kb+skill://x) /skill://x", "(skill://kb/x) /skill://kb/x"),
+        (
+            "n8n+skill://x myskill://x my-skill://x",
+            "n8n+skill://x myskill://x my-skill://x",
+        ),
+        ("n8n+prompt://x", "n8n+prompt://x"),
+        ("skill://kbx/y skill://kb", "skill://kb/kbx/y skill://kb/kb"),
+    ],
+)
+def test_the_gateways_form_of_a_skill_address(text, expected):  # GW-13
+    assert prefixed(text, "kb+") == expected
+    assert prefixed(expected, "kb+") == expected  # idempotent
+
+
+def test_the_target_is_the_prefix_less_its_plus():
+    assert prefixed("skill://x", "a.b-c+") == "skill://a.b-c/x"
+    assert prefixed("prompt://x", "a.b-c+") == "a.b-c+prompt://x"
+
+
+def test_without_a_prefix_a_kb_skill_address_stays_plain():
+    for text in ("skill://kb/x", "kb+skill://x", "skill://x"):
+        assert prefixed(text, None) is text

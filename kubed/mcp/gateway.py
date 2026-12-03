@@ -24,33 +24,61 @@ from mcp.shared.exceptions import MCPError
 SCHEMES = ("skill", "prompt", "agent", "rule")
 _SCHEME_ALTS = "|".join(map(re.escape, SCHEMES))
 
-# The start of an address of a served scheme, not the tail of a longer word or scheme.
-_ADDRESS = re.compile(rf"(?<![A-Za-z0-9+.-])(?=(?:{_SCHEME_ALTS})://)")
+
+def _target(prefix: str) -> str:
+    """The target ``prefix`` names: ``kb+`` is ``kb`` (GW-13)."""
+    return prefix[:-1]
 
 
 def prefixed(text: str, prefix: str | None) -> str:
-    """``text`` with ``prefix`` written before each address of a served scheme.
+    """``text`` with each address of a served scheme written in ``prefix``'s form.
 
-    With no prefix it is ``text`` itself. An address already carrying a prefix is left
-    alone, so the result is idempotent. A prefix that is not valid is a ``ValueError``.
+    Behind a gateway the form is GW-13's: ``skill://x`` is ``skill://<target>/x``, as
+    agentgateway 1.8 lists it, and ``prompt://``, ``agent://`` and ``rule://`` take the
+    prefix, ``<prefix>prompt://x``. The pre-1.8 ``<prefix>skill://x`` is rewritten to
+    the new form. An address already in either current form is left alone, so the
+    result is idempotent, and so is another target's. With no prefix it is ``text``
+    itself. A prefix that is not valid is a ``ValueError``.
     """
     if prefix is None:
         return text
     _valid(prefix)
-    return _ADDRESS.sub(lambda _: prefix, text)
+    target = _target(prefix)
+    kept = "|".join(re.escape(s) for s in SCHEMES if s != "skill")
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9+.-])(?:"
+        rf"(?P<old>{re.escape(prefix)}skill://)"
+        rf"|(?P<kept>{re.escape(prefix)})(?=(?:{kept})://)"
+        rf"|(?P<skill>skill://)(?!{re.escape(target)}/)"
+        rf"|(?=(?:{kept})://)"
+        ")"
+    )
+
+    def write(found: re.Match[str]) -> str:
+        if found["old"] or found["skill"]:
+            return f"skill://{target}/"
+        if found["kept"]:
+            return found[0]
+        return prefix
+
+    return pattern.sub(write, text)
 
 
 def unprefixed(uri: str, prefix: str | None = None) -> str:
     """``uri`` less ``prefix``, the inverse of ``prefixed`` for one address.
 
-    ``uri`` is returned without ``prefix`` when it starts with ``prefix`` and a scheme
-    the plugins serve, and ``uri`` itself otherwise, or when ``prefix`` is None. It is
-    one address, not text, and it resolves no dot segment. A prefix that is not valid is
-    a ``ValueError``.
+    Both forms of GW-13 are taken off: ``<prefix><scheme>://x`` and
+    ``skill://<target>/x`` are ``<scheme>://x``. ``uri`` itself is returned for any
+    other address, and when ``prefix`` is None, so ``skill://kb/x`` is then a plain
+    address. It is one address, not text, and it resolves no dot segment. A prefix that
+    is not valid is a ``ValueError``.
     """
     if prefix is None:
         return uri
     _valid(prefix)
+    gateway = f"skill://{_target(prefix)}/"
+    if uri.startswith(gateway):
+        return "skill://" + uri[len(gateway) :]
     if uri.startswith(prefix) and uri[len(prefix) :].startswith(
         tuple(f"{scheme}://" for scheme in SCHEMES)
     ):

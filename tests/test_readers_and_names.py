@@ -272,7 +272,7 @@ async def test_a_readers_prompt_is_prefixed_when_rendered(tmp_path, kind):
     async with over_http(mcp, header="kb+") as client:
         messages = (await client.get_prompt("lib_ask", {})).messages
     said = [message.content.text for message in messages]
-    assert said and all(text == "see kb+skill://lib/guide/SKILL.md" for text in said)
+    assert said and all(text == "see skill://kb/lib/guide/SKILL.md" for text in said)
     if kind is EchoList:
         assert [message.role for message in messages] == ["user", "assistant"]
 
@@ -290,7 +290,7 @@ async def test_a_prefixed_render_passes_other_content_as_it_is(tmp_path):
     async with over_http(mcp, header="kb+") as client:
         messages = (await client.get_prompt("lib_ask", {})).messages
     assert messages[0].content.data == "AAAA"
-    assert messages[1].content.text == "see kb+skill://lib/guide/SKILL.md"
+    assert messages[1].content.text == "see skill://kb/lib/guide/SKILL.md"
 
 
 class Answered(Prompt):
@@ -321,7 +321,7 @@ async def test_a_readers_convert_result_is_served_behind_a_prefix(tmp_path):
     async with over_http(mcp, header="kb+") as client:
         messages = (await client.get_prompt("lib_ask", {})).messages
     assert [m.role for m in messages] == ["assistant"]
-    assert messages[0].content.text == "see kb+skill://lib/guide/SKILL.md"
+    assert messages[0].content.text == "see skill://kb/lib/guide/SKILL.md"
 
 
 async def test_a_readers_render_override_is_served_behind_a_prefix(tmp_path):
@@ -330,7 +330,7 @@ async def test_a_readers_render_override_is_served_behind_a_prefix(tmp_path):
     mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
     async with over_http(mcp, header="kb+") as client:
         said = (await client.get_prompt("lib_ask", {})).messages[0].content.text
-    assert said == "see kb+skill://lib/guide/SKILL.md"
+    assert said == "see skill://kb/lib/guide/SKILL.md"
 
 
 # ---- prompt files, x.prompt.md (PLUG-22, PLUG-62) ---------------------------------

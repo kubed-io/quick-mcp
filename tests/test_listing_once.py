@@ -122,7 +122,7 @@ async def test_each_prefix_lists_its_own_rows(tmp_path):
     async with over_http(mcp) as plain, over_http(mcp, header="kb+") as kb:
         assert [r["description"] for r in await skill_rows(plain)] == [about]
         assert [r["description"] for r in await skill_rows(kb)] == [
-            about.replace("skill://", "kb+skill://")
+            about.replace("skill://", "skill://kb/")
         ]
         assert [r["description"] for r in await skill_rows(plain)] == [about]
     assert len(mcp._plugins._memo.builds) == 2

@@ -367,12 +367,14 @@ async def test_ui_is_refused(tmp_path, uri):
 
 async def test_under_a_prefix_rows_are_prefixed_and_reads_take_it(tmp_path):
     plain_uri = "skill://lib/guide/SKILL.md"
-    uri = "kb+skill://lib/guide/SKILL.md"
+    uri = "skill://kb/lib/guide/SKILL.md"
+    old = "kb+skill://lib/guide/SKILL.md"
     async with over_http(kit(tmp_path), header="kb+", headers=OFF) as client:
         rows_ = listed(await call(client, "list_resources"))
         plain = await rows(client)
         read = only(await call(client, "read_resource", uri=uri))
         direct = await client.read_resource(uri)
+        before = await client.read_resource(old)  # the pre-1.8 form still reads
     # resources/list itself stays unprefixed: a gateway writes the prefix into it.
     assert plain_uri in [r["uri"] for r in plain]
     assert uri not in [r["uri"] for r in plain]
@@ -381,9 +383,9 @@ async def test_under_a_prefix_rows_are_prefixed_and_reads_take_it(tmp_path):
     plain_row = next(r for r in plain if r["uri"] == plain_uri)
     # Only the uri is written: the description is the build's, prefixed already.
     assert row == {**plain_row, "uri": uri}
-    assert "kb+skill://lib/guide/SKILL.md" in row["description"]
-    assert read.text == direct[0].text
-    assert "kb+skill://lib/guide/references/a.md" in read.text
+    assert "skill://kb/lib/guide/SKILL.md" in row["description"]
+    assert read.text == direct[0].text == before[0].text
+    assert "skill://kb/lib/guide/references/a.md" in read.text
 
 
 # ---- one request, one set (#18) ----------------------------------------------------
