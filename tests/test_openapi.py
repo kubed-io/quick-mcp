@@ -47,7 +47,8 @@ async def handler(request: Request) -> JSONResponse:
 
 
 def flows_server(**options: Any) -> QuickMCP:
-    mcp = QuickMCP("t", environ={}, version="1.2.3", **options)
+    options.setdefault("environ", {})
+    mcp = QuickMCP("t", version="1.2.3", **options)
 
     @mcp.route(
         "PUT", "/flows/{name}", body=Flow, response=Saved, errors={404: "No such flow."}
@@ -284,7 +285,7 @@ async def test_a_route_naming_an_unknown_tool_fails_the_build():
 
 
 async def test_paths_are_sorted_and_head_is_not_described():
-    mcp = QuickMCP("t", environ={})
+    mcp = QuickMCP("t", environ={"OPENAPI_ENABLED": "false"})
     mcp.route("GET", "/b")(handler)
     mcp.route("GET", "/a")(_third)
     doc = await built(mcp)
@@ -389,7 +390,7 @@ async def test_twin_names_are_written():
 
 
 async def test_a_route_left_out_of_the_schema_is_not_described():
-    mcp = QuickMCP("t", environ={})
+    mcp = QuickMCP("t", environ={"OPENAPI_ENABLED": "false"})
     mcp.route("GET", "/x", include_in_schema=False)(handler)
     assert (await built(mcp))["paths"] == {}
 
@@ -517,3 +518,12 @@ async def test_the_written_forms():
     text = _json(doc)
     assert text.endswith("}\n") and json.loads(text) == doc
     assert list(yaml.safe_load(_yaml(doc))) == list(doc)
+
+
+async def test_a_version_equal_to_fastmcps_own_is_the_servers():
+    import fastmcp
+
+    mcp = QuickMCP("t", environ={}, version=fastmcp.__version__)
+    assert (await built(mcp))["info"]["version"] == fastmcp.__version__
+    unversioned = QuickMCP("t", environ={}, distribution="kubed-mcp")
+    assert (await built(unversioned))["info"]["version"] != fastmcp.__version__

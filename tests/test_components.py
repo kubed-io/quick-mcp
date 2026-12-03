@@ -57,7 +57,12 @@ class Pod(ServingSettings):
 
 def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
     mcp = QuickMCP("t", environ={})
-    assert set(type(mcp.config).model_fields) == {"serving", "telemetry", "delivery"}
+    assert set(type(mcp.config).model_fields) == {
+        "serving",
+        "telemetry",
+        "delivery",
+        "openapi",
+    }
     s = mcp.config.serving
     assert (s.transport, s.host, s.port, s.log_level) == (
         "stdio",
@@ -67,7 +72,12 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
     )
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
-    assert set(config_schema()["properties"]) == {"serving", "telemetry", "delivery"}
+    assert set(config_schema()["properties"]) == {
+        "serving",
+        "telemetry",
+        "delivery",
+        "openapi",
+    }
 
 
 @pytest.mark.parametrize(
@@ -964,7 +974,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'openapi'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1072,7 +1082,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery'; got 'recording'",
+            r"'delivery', 'openapi'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],

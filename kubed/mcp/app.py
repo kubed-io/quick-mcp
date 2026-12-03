@@ -237,8 +237,9 @@ class QuickMCP:
     ``mcp.distribution`` reads it back.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry`` and ``delivery`` sections every
-    server has: a subclass under one of their keys replaces it. ``components`` are
+    beside the built-in ``serving``, ``telemetry``, ``delivery`` and ``openapi``
+    sections every server has: a subclass under one of their keys replaces it.
+    ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -256,8 +257,9 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"`` or ``"delivery"`` to a callable. Once the config
-    validates, with the hooked sections at their defaults (a hooked section's every
+    ``"serving"``, ``"telemetry"``, ``"delivery"`` or ``"openapi"`` to a callable. Once
+    the config validates, with the hooked sections at their defaults (a hooked
+    section's every
     field needs a default, since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
     server's subclass when one replaces the built-in. That instance is validated, the
@@ -325,6 +327,9 @@ class QuickMCP:
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
         self._distribution = distribution
+        self._schema = loaded_config.schema
+        # Whether the server named its own version, which the document then shows.
+        self._versioned = "version" in fastmcp_options
         # Before the components register, so a route they declare is recorded.
         self._routes = _Routes()
         self._container = Container()

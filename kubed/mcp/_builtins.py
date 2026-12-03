@@ -1,5 +1,5 @@
-"""The sections every server has, ``serving``, ``telemetry`` and ``delivery``, and the
-components that take them.
+"""The sections every server has, ``serving``, ``telemetry``, ``delivery`` and
+``openapi``, and the components that take them.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -10,7 +10,8 @@ no FastMCP.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, cast
+import logging
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import BaseModel, field_validator
 
@@ -125,10 +126,45 @@ class DeliverySettings(Config):
         return str(value) if isinstance(value, bool | float) else value
 
 
+@config("openapi")
+class OpenAPISettings(Config):
+    """Whether the server serves its OpenAPI document and config schema, and what the
+    document says of the server.
+
+    With ``enabled`` false the document isn't served, and the routes still are.
+    """
+
+    enabled: bool = Field(
+        True,
+        doc="Whether the server serves its OpenAPI document and config schema.",
+        env="OPENAPI_ENABLED",
+        arg="--openapi-enabled",
+    )
+    title: str | None = Field(
+        None,
+        doc="The document's title; the server's name when unset.",
+        env="OPENAPI_TITLE",
+        arg="--openapi-title",
+    )
+    description: str | None = Field(
+        None,
+        doc="The document's description; the distribution's summary when unset.",
+        env="OPENAPI_DESCRIPTION",
+        arg="--openapi-description",
+    )
+    servers: list[dict[str, Any]] = Field(
+        default_factory=list,
+        doc="The document's servers, as OpenAPI writes them.",
+        env="OPENAPI_SERVERS",
+        arg="--openapi-servers",
+    )
+
+
 BUILTINS: tuple[type[BaseModel], ...] = (
     ServingSettings,
     TelemetrySettings,
     DeliverySettings,
+    OpenAPISettings,
 )
 
 
@@ -190,6 +226,98 @@ class _DeliveryComponent(Component):
     section = DeliverySettings
 
 
-def _builtin_components(name: str) -> tuple[Component, Component, Component]:
+class _OpenAPIComponent(Component):
+    """Takes ``openapi``: the ``OpenAPI`` singleton, and with ``enabled`` the public
+    routes that serve the document and the config schema.
+
+    Starting warns, once per path, of a route served with ``custom_route`` that the
+    document leaves out (OAS-5). Off, it warns nothing.
+    """
+
+    section = OpenAPISettings
+
+    def __init__(self) -> None:
+        self._mcp: QuickMCP | None = None
+        self._warned: set[str] = set()
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from .openapi import OpenAPI, _declare, _yaml
+
+        self._mcp = mcp
+        mcp.singleton(OpenAPI, lambda: OpenAPI(mcp))
+        if not cast("OpenAPISettings", section).enabled:
+            return
+
+        from starlette.responses import JSONResponse, Response
+
+        async def api() -> OpenAPI:
+            return cast(OpenAPI, await mcp._container.resolve(OpenAPI))
+
+        async def openapi_yaml(request: Any) -> Response:
+            """The OpenAPI document, as YAML."""
+            return Response(
+                _yaml(await (await api()).document()), media_type="application/yaml"
+            )
+
+        async def openapi_json(request: Any) -> Response:
+            """The OpenAPI document, as JSON."""
+            return JSONResponse(await (await api()).document())
+
+        async def config_schema_json(request: Any) -> Response:
+            """The config's JSON Schema, with the server's components' sections."""
+            return JSONResponse(
+                (await api()).config_schema(), media_type="application/schema+json"
+            )
+
+        _declare(
+            mcp,
+            "GET",
+            "/openapi.yaml",
+            openapi_yaml,
+            response={"type": "string"},
+            response_media_type="application/yaml",
+            public=True,
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/openapi.json",
+            openapi_json,
+            response={"type": "object"},
+            public=True,
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/config.schema.json",
+            config_schema_json,
+            response={"type": "object"},
+            response_media_type="application/schema+json",
+            public=True,
+        )
+
+    async def start(self, section: BaseModel | None) -> None:
+        if self._mcp is None or not cast("OpenAPISettings", section).enabled:
+            return
+        from .openapi import _unlisted
+
+        for methods, path in _unlisted(self._mcp):
+            if path in self._warned:
+                continue
+            self._warned.add(path)
+            logging.getLogger("kubed.mcp.openapi").warning(
+                "%s %s is served but not described: declare it with mcp.route, "
+                "or pass include_in_schema=False",
+                methods,
+                path,
+            )
+
+
+def _builtin_components(name: str) -> tuple[Component, Component, Component, Component]:
     """The built-in components of the server named ``name``, made for it alone."""
-    return _ServingComponent(), _TelemetryComponent(name), _DeliveryComponent()
+    return (
+        _ServingComponent(),
+        _TelemetryComponent(name),
+        _DeliveryComponent(),
+        _OpenAPIComponent(),
+    )

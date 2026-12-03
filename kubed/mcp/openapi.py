@@ -10,7 +10,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
-import fastmcp
 import yaml
 from fastmcp.exceptions import NotFoundError
 from pydantic import BaseModel, TypeAdapter
@@ -19,7 +18,7 @@ from starlette.routing import Route
 if TYPE_CHECKING:
     from .app import QuickMCP
 
-__all__ = ["OpenAPI", "Param", "tool"]
+__all__ = ["OpenAPI", "tool"]
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -74,6 +73,8 @@ class _Route:
     mcp_tool: str | None = None
     mcp_resource: str | None = None
     media_type: str = "application/json"
+    # The built-in routes answer YAML or a schema; ``mcp.route`` describes JSON answers.
+    response_media_type: str = "application/json"
 
 
 class _Routes:
@@ -309,6 +310,22 @@ class OpenAPI:
             self._built_at = version
         return self._doc
 
+    def config_schema(self) -> dict[str, Any]:
+        """The config's JSON Schema as the server composed it, a new dict each call.
+
+        With a GitHub repository in the distribution's metadata it has an ``$id``.
+        """
+        schema = self._mcp._schema()
+        repository = _about(self._mcp.distribution).repository
+        if repository is None:
+            return schema
+        owner, name = repository
+        return {
+            "$id": f"https://raw.githubusercontent.com/{owner}/{name}"
+            "/HEAD/generated/config.schema.json",
+            **schema,
+        }
+
     async def written(self) -> dict[str, Any]:
         """A copy of the document whose ``info.version`` is ``0.0.0``."""
         doc = copy.deepcopy(await self.document())
@@ -318,8 +335,7 @@ class OpenAPI:
     def _settings(self) -> Any:
         from . import _builtins
 
-        section = getattr(_builtins, "OpenAPISettings", None)
-        return None if section is None else self._mcp._provided.get(section)
+        return self._mcp._provided.get(_builtins.OpenAPISettings)
 
     async def _tool(self, route: _Route, name: str) -> Any:
         try:
@@ -406,22 +422,19 @@ class OpenAPI:
             shape_of[key] = lift(raw[key])
 
         about = _about(mcp.distribution)
-        # FastMCP answers its own version for a server given none.
-        given = mcp.server.version
-        if given == fastmcp.__version__:
-            given = None
+        given = mcp.server.version if mcp._versioned else None
         settings = self._settings()
         info: dict[str, Any] = {
-            "title": getattr(settings, "title", None) or mcp.server.name,
+            "title": settings.title or mcp.server.name,
             "version": given or about.version or "0.0.0",
         }
-        description = getattr(settings, "description", None) or about.summary
+        description = settings.description or about.summary
         if description:
             info["description"] = description
         if about.license:
             info["license"] = {"name": about.license, "identifier": about.license}
         doc: dict[str, Any] = {"openapi": "3.1.0", "info": info}
-        servers = getattr(settings, "servers", None)
+        servers = settings.servers
         if servers:
             doc["servers"] = list(servers)
 
@@ -490,7 +503,9 @@ class OpenAPI:
                     responses[200] = {"description": summary or "OK"}
                     if plan["response"] is not None:
                         responses[200]["content"] = {
-                            _JSON: {"schema": shape_of[plan["response"]]}
+                            route.response_media_type: {
+                                "schema": shape_of[plan["response"]]
+                            }
                         }
                 for code, (text, key) in plan["responses"].items():
                     responses[code] = {"description": text}
