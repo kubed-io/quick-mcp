@@ -61,8 +61,9 @@ async def test_each_file_is_shown_its_site():
     assert {
         ("skill", "skills/demo-guide/SKILL.md", ENTRY),
         ("skill", "skills/demo-guide/references/GUIDE.md", GUIDE),
-        ("command", "commands/greet.md", "prompts://t/greet.md"),
-        ("agent", "agents/helper.md", "agents://t/helper.md"),
+        ("command", "commands/greet.md", "prompt://t/greet.md"),
+        ("agent", "agents/helper.md", "agent://t/helper.md"),
+        ("rule", "rules/a.md", "rule://t/a.md"),
         ("index", "skills/demo-guide", "skill://t/demo-guide/_index.md"),
         ("index", "skills/demo-guide", "skill://t/demo-guide/_index.json"),
         (

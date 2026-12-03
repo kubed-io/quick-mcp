@@ -23,11 +23,11 @@ KIT_TREE = {
     "skills/guide/references/a.md": "# A\n\nBack to skill://lib/guide/SKILL.md.\n",
     "commands/ask.md": (
         "---\ndescription: Ask.\narguments:\n- name: topic\n  required: true\n---\n"
-        "Ask about {{ topic }}; see skill://lib/guide/SKILL.md and prompts://lib/ask.md.\n"
+        "Ask about {{ topic }}; see skill://lib/guide/SKILL.md and prompt://lib/ask.md.\n"
     ),
     "agents/scout.md": (
-        "---\nname: scout\ndescription: Scouts agents://lib/scout.md.\nskills: [guide]\n---\n"
-        "Read agents://lib/scout.md and skill://lib/guide/SKILL.md.\n"
+        "---\nname: scout\ndescription: Scouts agent://lib/scout.md.\nskills: [guide]\n---\n"
+        "Read agent://lib/scout.md and skill://lib/guide/SKILL.md.\n"
     ),
 }
 

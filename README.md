@@ -1,6 +1,6 @@
 # 🧩 kubed-mcp
 
-**An opinionated platform on top of FastMCP.** How an MCP server serves plugins — skills, agents, commands — and the protocol details that come with it, written once and shared. 🧰
+**An opinionated platform on top of FastMCP.** How an MCP server serves plugins — skills, agents, commands, rules — and the protocol details that come with it, written once and shared. 🧰
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![FastMCP](https://img.shields.io/badge/FastMCP-4-8a2be2)](https://gofastmcp.com/)
@@ -21,7 +21,7 @@ a server's plugins  ──▶  kubed-mcp  ──▶  FastMCP  ──▶  hosts
 
 ## 🧱 What it will be
 
-- **One way of serving plugins.** Skills, agents and commands, the same way every time, whatever put them there.
+- **One way of serving plugins.** Skills, agents, commands and rules, the same way every time, whatever put them there.
 - **The protocol, handled.** Modes, directory reads and the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview), where FastMCP has no support of its own yet.
 - **Extension points.** Python entry points, found by name, so an implementation can live in another package.
 
@@ -44,7 +44,7 @@ from kubed.mcp import Inject, QuickMCP
 
 mcp = QuickMCP("grid", argv=sys.argv[1:])
 mcp.singleton(Grid)
-mcp.add_plugin("plugin/")  # its skills, commands and agents
+mcp.add_plugin("plugin/")  # its skills, commands, agents and rules
 
 @mcp.tool
 async def navigate(url: str, grid: Inject[Grid]) -> dict: ...

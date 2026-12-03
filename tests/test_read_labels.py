@@ -14,7 +14,11 @@ from kubed.mcp.plugins import Plugins, _labels, _ReadLabels
 
 pytestmark = pytest.mark.unit
 
-TREE = {**KIT_TREE, "skills/guide/references/b.md": "# B\n"}
+TREE = {
+    **KIT_TREE,
+    "skills/guide/references/b.md": "# B\n",
+    "rules/yaml.md": "---\ndescription: Y.\n---\nYaml.\n",
+}
 
 
 async def labels(mcp, uri):
@@ -34,10 +38,13 @@ async def labels(mcp, uri):
         ("skill://lib/guide/references/a.md", "skill://{library}/{path}"),
         ("skill://lib/guide/references/missing.md", "skill://{library}/{path}"),
         ("skill://lib/guide/references/SKILL.md", "skill://{library}/{path}"),
-        ("prompts://lib/ask.md", "prompts://{library}/{path}"),
-        ("agents://lib/scout.md", "agents://{library}/{path}"),
-        ("prompts://lib/_index.md", "prompts://{library}/{path}/_index.md"),
-        ("agents://lib/_index.json", "agents://{library}/{path}/_index.json"),
+        ("prompt://lib/ask.md", "prompt://{library}/{path}"),
+        ("agent://lib/scout.md", "agent://{library}/{path}"),
+        ("rule://lib/yaml.md", "rule://{library}/{path}"),
+        ("rule://lib/_index.md", "rule://{library}/{path}/_index.md"),
+        ("rule://lib/_index.json", "rule://{library}/{path}/_index.json"),
+        ("prompt://lib/_index.md", "prompt://{library}/{path}/_index.md"),
+        ("agent://lib/_index.json", "agent://{library}/{path}/_index.json"),
     ],
 )
 async def test_each_kind_of_read_has_its_pattern(tmp_path, uri, pattern):
@@ -69,7 +76,7 @@ async def test_the_library_is_the_namespaces_first_segment(tmp_path):
         "skill://lib/guide",
         "skill://lib/_index.md",
         "skill://other/x/SKILL.md",
-        "prompts://elsewhere/ask.md",
+        "prompt://elsewhere/ask.md",
         "data://items/1",
         "not a uri",
     ],
@@ -89,12 +96,12 @@ async def test_a_shared_folder_is_its_first_plugins(tmp_path):
         write(tmp_path / "second", {"commands/b.md": command_md()}),
         namespace="grafana",
     )
-    index = await labels(mcp, "prompts://grafana/_index.md")
+    index = await labels(mcp, "prompt://grafana/_index.md")
     assert index == _ReadLabels(
-        "prompts://{library}/{path}/_index.md", "grafana", "first"
+        "prompt://{library}/{path}/_index.md", "grafana", "first"
     )
-    assert await labels(mcp, "prompts://grafana/b.md") == _ReadLabels(
-        "prompts://{library}/{path}", "grafana", "second"
+    assert await labels(mcp, "prompt://grafana/b.md") == _ReadLabels(
+        "prompt://{library}/{path}", "grafana", "second"
     )
 
 
@@ -112,12 +119,12 @@ async def test_a_renamed_agent_is_its_own_plugins(tmp_path):
             namespace="lib",
         )
     files = (await mcp._plugins.pinned()).build.files
-    assert "agents://lib/lib_scout@two.md" in files, sorted(files)
-    pattern = "agents://{library}/{path}"
-    assert await labels(mcp, "agents://lib/scout.md") == _ReadLabels(
+    assert "agent://lib/lib_scout@two.md" in files, sorted(files)
+    pattern = "agent://{library}/{path}"
+    assert await labels(mcp, "agent://lib/scout.md") == _ReadLabels(
         pattern, "lib", "one"
     )
-    assert await labels(mcp, "agents://lib/lib_scout@two.md") == _ReadLabels(
+    assert await labels(mcp, "agent://lib/lib_scout@two.md") == _ReadLabels(
         pattern, "lib", "two"
     )
 
@@ -131,8 +138,8 @@ async def test_an_index_labels_the_same_rewritten_or_not(tmp_path, rewritten):
     assert await labels(mcp, "skill://lib/guide/_index.md") == _ReadLabels(
         "skill://{library}/{path}/_index.md", "lib", "kit"
     )
-    assert await labels(mcp, "prompts://lib/_index.md") == _ReadLabels(
-        "prompts://{library}/{path}/_index.md", "lib", "kit"
+    assert await labels(mcp, "prompt://lib/_index.md") == _ReadLabels(
+        "prompt://{library}/{path}/_index.md", "lib", "kit"
     )
 
 
@@ -148,8 +155,8 @@ async def test_a_skill_a_rewriter_fails_is_not_the_layers(tmp_path):
     build = (await mcp._plugins.pinned()).build
     assert "lib/guide" not in build.catalogue
     assert await labels(mcp, "skill://lib/guide/SKILL.md") is None
-    assert await labels(mcp, "prompts://lib/ask.md") == _ReadLabels(
-        "prompts://{library}/{path}", "lib", "kit"
+    assert await labels(mcp, "prompt://lib/ask.md") == _ReadLabels(
+        "prompt://{library}/{path}", "lib", "kit"
     )
 
 

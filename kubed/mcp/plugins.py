@@ -87,6 +87,9 @@ from .entrypoints import Group
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
+from .rules import EXTENSION_ID as RULES_ID
+from .rules import Rule, RulesExtension, parse_rule, rule_meta
+from .rules import entry as rule_entry
 
 __all__ = [
     "LOADERS",
@@ -199,13 +202,15 @@ class Components:
     ``skills`` are folders. ``commands`` are folders, whose ``*.md`` files are read at
     any depth, or ``.md`` files; ``agents`` likewise, a folder only by convention.
     ``notes`` name what the manifest or the layout got wrong without failing the
-    plugin.
+    plugin. ``rules`` is ``("rules",)`` when the root has a ``rules/`` folder, never
+    from the manifest (RUL-2).
     """
 
     skills: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     agents: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -228,7 +233,8 @@ class Plugin:
     the names served in its set (PLUG-64). ``skipped`` is each skill folder, command
     file and agent file not served, as its path from the root and the reason, in the
     order read, then the agents its set skips. ``agent_files`` is each agent served,
-    with its file, in path order.
+    with its file, in path order, and ``rules`` the ``rule://`` URI of each rule served
+    in its set, in name order (RUL-12).
     """
 
     name: str
@@ -243,6 +249,7 @@ class Plugin:
     agents: tuple[str, ...] = ()
     skipped: tuple[tuple[str, str], ...] = ()
     agent_files: tuple[AgentFile, ...] = ()
+    rules: tuple[str, ...] = ()
 
 
 def _inside(path: Path, base: Path) -> Path | None:
@@ -424,7 +431,15 @@ def read_plugin(
         description=_first(entry.get("description"), data.get("description")),
         version=_first(data.get("version"), entry.get("version")),
         root=root,
-        components=Components(**found, notes=tuple(notes)),
+        components=Components(
+            **found,
+            notes=tuple(notes),
+            rules=(
+                ("rules",)
+                if (base / "rules").is_dir() and _inside(base / "rules", base)
+                else ()
+            ),
+        ),
     )
 
 
@@ -509,6 +524,14 @@ def _md_files(
     return found
 
 
+def _rule_files(
+    base: Path, notes: list[str]
+) -> list[tuple[Path, tuple[str, ...], tuple[str, ...]]]:
+    """A plugin's rule files (RUL-2): the ``*.md`` at any depth in ``base/rules``, as
+    ``_md_files`` walks a commands folder, each with its folders and its place."""
+    return _md_files(base, "rules", ("rules",), notes)
+
+
 def _namespace(namespace: str | None, server: str) -> str:
     """``namespace`` as served: the server's name for None, else its ``/`` segments.
 
@@ -530,11 +553,11 @@ def _namespace(namespace: str | None, server: str) -> str:
 
 @dataclass(frozen=True)
 class _File:
-    """One command or agent file, as read: kept so a build can re-parse it from
+    """One command, agent or rule file, as read: kept so a build can re-parse it from
     memory.
 
-    ``path`` is root-relative, ``uri`` the ``prompts://`` or ``agents://`` address
-    (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
+    ``path`` is root-relative, ``uri`` the ``prompt://``, ``agent://`` or ``rule://``
+    address (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
     ``read_text`` gives them. ``stem`` and ``folders`` are what ``parse_agent`` names
     it by, and ``place`` the address's segments below the namespace: ``uri`` is
     always ``_file_uri`` of them. ``read_name`` is an agent's name as parsed, which
@@ -546,7 +569,7 @@ class _File:
     uri: str
     data: bytes
     text: str
-    item: Prompt | Agent
+    item: Prompt | Agent | Rule
     stem: str
     folders: tuple[str, ...]
     place: tuple[str, ...]
@@ -560,7 +583,7 @@ def _decoded(data: bytes) -> str:
 
 
 def _file_uri(scheme: str, namespace: str, place: Iterable[str]) -> str:
-    """The address of a command or agent file (PLUG-66): its ``place`` under the
+    """The address of a command, agent or rule file (PLUG-66): its ``place`` under the
     namespace, quoted as a skill's URI is with ``@`` kept too, so a renamed agent is
     ``<name>@<plugin>.md`` as a client copies it."""
     return f"{scheme}://{quote('/'.join((namespace, *place)), safe='/@')}"
@@ -590,6 +613,7 @@ class _Read:
     by_name: dict[str, str]
     prefix: str
     skipped: list[tuple[str, str]]
+    rules: list[_File]
 
 
 class _Skip:
@@ -627,6 +651,8 @@ class _Served:
     reader: CommandReader
     read: Plugin
     read_agents: tuple[_File, ...]
+    rules: tuple[_File, ...] = ()
+    read_rules: tuple[_File, ...] = ()
 
 
 def _room(own: int, cap: int | None) -> int | None:
@@ -748,10 +774,14 @@ class _Prompts(Provider):
 
 
 # The schemes of the plugins' files, reserved in a server that has a plugin (PLUG-72).
-_RESERVED = ("prompts", "agents")
-_FILE_SCHEMES = tuple(f"{scheme}://" for scheme in _RESERVED)
-# "prompts:// and agents://", as both of PLUG-72's messages name them.
-_RESERVED_TEXT = " and ".join(_FILE_SCHEMES)
+# Each scheme maps to its kind: the word X-MCP-Listed takes, and a folder's description
+# uses (PLUG-77). ``rule`` is reserved from the start.
+_FILE_KINDS: Mapping[str, str] = MappingProxyType(
+    {"prompt": "prompts", "agent": "agents", "rule": "rules"}
+)
+_FILE_SCHEMES = tuple(f"{scheme}://" for scheme in _FILE_KINDS)
+# "prompt://, agent:// and rule://", as both of PLUG-72's messages name them.
+_RESERVED_TEXT = f"{', '.join(_FILE_SCHEMES[:-1])} and {_FILE_SCHEMES[-1]}"
 
 
 def _reserved(uri: object) -> bool:
@@ -761,7 +791,7 @@ def _reserved(uri: object) -> bool:
     if not isinstance(uri, str):
         return False
     scheme, sep, _ = uri.strip().partition("://")
-    return bool(sep) and scheme.lower() in _RESERVED
+    return bool(sep) and scheme.lower() in _FILE_KINDS
 
 
 def _own_reserved(server: FastMCP) -> str | None:
@@ -816,12 +846,14 @@ def _serves_itself(name: str) -> str:
 
 
 class _Files(Provider):
-    """The server's one provider of prompt and agent files (PLUG-66 to PLUG-68): each
-    file of the request's build at its address, its folders' children and indexes.
+    """The server's one provider of the plugins' files (PLUG-66 to PLUG-68, RUL-8):
+    each prompt, agent and rule of the request's build at its address, its folders'
+    children and indexes.
 
-    A file is listed only as the request lists its kind (PLUG-67, DLV-8); an index and
-    a folder never are, and all of them read by URI alone. It answers ``prompts://``
-    and ``agents://`` only.
+    A file is listed only as the request lists its kind (PLUG-67, DLV-8, DLV-18),
+    which no request does for rules unless it names ``rules``; an index and a folder
+    never are, and all of them read by URI alone. It answers the schemes of
+    ``_FILE_KINDS`` only: ``prompt://``, ``agent://`` and ``rule://``.
     """
 
     def __init__(self, plugins: Plugins) -> None:
@@ -834,7 +866,7 @@ class _Files(Provider):
         return [
             material.resource
             for uri, material in build.files.items()
-            if uri.partition("://")[0] in listed
+            if _FILE_KINDS[uri.partition("://")[0]] in listed
         ]
 
     async def get_tasks(self) -> list:
@@ -898,6 +930,20 @@ class _Agents(AgentsExtension):
         return type(self)(self._plugins)
 
 
+class _Rules(RulesExtension):
+    """The server's one rules extension: the rules of the request's build (RUL-15)."""
+
+    def __init__(self, plugins: Plugins) -> None:
+        super().__init__()
+        self._plugins = plugins
+
+    async def _entries(self) -> Mapping[str, Mapping[str, Any]]:
+        return (await self._plugins.pinned()).build.rules
+
+    def clone(self) -> _Rules:
+        return type(self)(self._plugins)
+
+
 @dataclass(frozen=True)
 class _State:
     """What is served: its generation, and the plugins of the set, in order.
@@ -941,8 +987,8 @@ _Key = tuple[Hashable, ...]
 
 
 class _FileResource(TextResource):
-    """A prompt's or agent's file whose row is its ``_meta`` alone, wherever it is
-    listed: FastMCP's ``get_meta`` would add a ``fastmcp`` key to it (PLUG-68)."""
+    """A prompt's, agent's or rule's file whose row is its ``_meta`` alone, wherever
+    it is listed: FastMCP's ``get_meta`` would add a ``fastmcp`` key to it (PLUG-68)."""
 
     def to_mcp_resource(self, **overrides: Any):
         return super().to_mcp_resource(**{"_meta": self.meta, **overrides})
@@ -950,8 +996,8 @@ class _FileResource(TextResource):
 
 @dataclass(frozen=True)
 class _Material:
-    """One prompt or agent file as a build serves it (PLUG-66): ``text`` what it reads
-    as, ``resource`` what a read of its address gives, and ``row`` that resource's
+    """One prompt, agent or rule file as a build serves it (PLUG-66): ``text`` what it
+    reads as, ``resource`` what a read of its address gives, and ``row`` that resource's
     wire form, its row in its folder (PLUG-68)."""
 
     served: _Served
@@ -959,22 +1005,27 @@ class _Material:
     text: str
     resource: _FileResource
     row: Mapping[str, Any]
+    item: Prompt | Agent | Rule | None = None  # as built, which ``file.item`` is not
 
 
 def _material(
-    served: _Served, file: _File, item: Prompt | Agent, text: str
+    served: _Served, file: _File, item: Prompt | Agent | Rule, text: str
 ) -> _Material:
-    """``file`` as a build serves it, ``item`` its prompt or agent as built and
+    """``file`` as a build serves it, ``item`` its prompt, agent or rule as built and
     ``text`` what it reads as: the one place its resource, and so its row, is made.
 
-    The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70): a prompt's
-    ``io.kubed/prompt``, or everything ``agents/get`` gives as an agent's ``_meta``,
-    its served name added to ``io.kubed/agent``. The row is that alone:
+    The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70, RUL-10): a
+    prompt's ``io.kubed/prompt``, a rule's ``io.kubed/rule``, or everything
+    ``agents/get`` gives as an agent's ``_meta``, its served name added to
+    ``io.kubed/agent``. The row is that alone:
     ``to_mcp_resource(_meta=...)`` leaves out the ``fastmcp`` key FastMCP's
     ``get_meta`` always adds, and the tests that compare a row's whole ``_meta`` guard
     that override.
     """
-    if isinstance(item, Agent):
+    if isinstance(item, Rule):
+        description = item.description
+        meta = rule_meta(item)
+    elif isinstance(item, Agent):
         description = _text(item.card.get("description"))
         meta = copy.deepcopy(item.detail["_meta"])
         meta[META_KEY] = {"name": item.name, **meta[META_KEY]}
@@ -990,7 +1041,7 @@ def _material(
         meta=meta,
     )
     row = skills._wire(resource.to_mcp_resource())
-    return _Material(served, file, text, resource, row)
+    return _Material(served, file, text, resource, row, item)
 
 
 def _as_served(file: _File, text: str | None) -> str:
@@ -1038,7 +1089,7 @@ def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
                 continue
             children[uri] = {}
             name = _joined(namespace, *file.place[:depth])
-            about = f"A folder of {scheme} in {namespace}"
+            about = f"A folder of {_FILE_KINDS[scheme]} in {namespace}"
             rows[uri] = skills._folder(uri, name, about)
         parent = file.uri.rpartition("/")[0]
         children[parent].setdefault(file.uri, dict(material.row))
@@ -1057,11 +1108,12 @@ def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
 class _Build:
     """What one build key is served: the admitted plugins and what they serve.
 
-    ``files`` is each prompt and agent file served, by its address, and ``folders``
-    each of their folders' children (PLUG-66, PLUG-68), rewritten or not. ``entries`` is
-    each skill's ``SKILL.md`` row, as ``resources/list`` shows it (SKL-8), made with the
-    build. ``owners`` is the plugin that serves each skill's root and each prompt or
-    agent folder, by URI, made with the build: what a read's labels are looked up in.
+    ``files`` is each prompt, agent and rule file served, by its address, and
+    ``folders`` each of their folders' children (PLUG-66, PLUG-68), rewritten or not.
+    ``entries`` is each skill's ``SKILL.md`` row, as ``resources/list`` shows it
+    (SKL-8), made with the build. ``owners`` is the plugin that serves each skill's
+    root and each prompt, agent or rule folder, by URI, made with the build: what a
+    read's labels are looked up in.
     """
 
     admitted: tuple[Plugin, ...]
@@ -1076,6 +1128,22 @@ class _Build:
     )
     entries: tuple[skills.SkillFileResource, ...] = ()
     owners: Mapping[str, Plugin] = field(default_factory=lambda: MappingProxyType({}))
+    # Each rule's entry (RUL-16) by its address, made from the text served.
+    rules: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+def _rule_entries(materials: Iterable[_Material]) -> Mapping[str, Mapping[str, Any]]:
+    """The entry of each rule among ``materials``, by address, over the bytes a read of
+    it returns (RUL-16)."""
+    return MappingProxyType(
+        {
+            m.file.uri: rule_entry(m.item, m.file.uri, m.text.encode("utf-8"))
+            for m in materials
+            if isinstance(m.item, Rule)
+        }
+    )
 
 
 @dataclass(frozen=True)
@@ -1094,7 +1162,8 @@ def _owners(
     materials: Iterable[_Material],
 ) -> Mapping[str, Plugin]:
     """The plugin that owns each skill's root, of the skills ``catalogue`` holds, and
-    each prompt or agent folder of ``materials``: the first plugin with a file in it."""
+    each prompt, agent or rule folder of ``materials``: the first plugin with a file in
+    it."""
     owners: dict[str, Plugin] = {}
     for served in admitted:
         for key in served.catalogue:
@@ -1120,8 +1189,8 @@ def _pattern(scheme: str, rel: Sequence[str]) -> str:
 
 def _labels(build: _Build, uri: str) -> _ReadLabels | None:
     """The labels of a read of ``uri``, or None when it is not the build's: a served
-    prompt or agent file, or anything strictly below a skill's root or a served folder.
-    It reads ``build.files`` and ``build.owners`` only."""
+    prompt, agent or rule file, or anything strictly below a skill's root or a served
+    folder. It reads ``build.files`` and ``build.owners`` only."""
     scheme, sep, rest = uri.partition("://")
     if not sep:
         return None
@@ -1245,6 +1314,8 @@ def _owned(served: _Served) -> dict[str, str]:
         **{file.uri: name for file in served.prompts},
         **{f"agent:{agent}": name for agent in served.plugin.agents},
         **{file.uri: name for file in served.agents},
+        **{f"rule:{file.item.name}": name for file in served.rules},
+        **{file.uri: name for file in served.rules},
     }
 
 
@@ -1296,7 +1367,7 @@ def _enter(
             clashes[file.path] = owner
             entry = AgentFile(renamed, file.path, renamed=True)
             place = (f"{renamed}.md",)
-            uri = _file_uri("agents", read.namespace, place)
+            uri = _file_uri("agent", read.namespace, place)
             file = replace(file, uri=uri, place=place)
         # Its address, as its name gives it: another plugin's, or a file of this one
         # entered before it, named as a clash within one plugin is (PLUG-18, PLUG-66).
@@ -1315,12 +1386,32 @@ def _enter(
         addresses[file.uri] = file.path
         named.append((file, entry))
 
+    # A rule's name, then its address: the first plugin in the set to serve either
+    # keeps it, and the plugin is never refused for it (RUL-9).
+    rules: list[_File] = []
+    for file in served.read_rules:
+        name = file.item.name
+        # Either claim holds it: nested namespaces (``a``, ``a/b``) give one address two
+        # names, as only a namespace's first segment goes into a name (PLUG-63).
+        holder = owners.get(f"rule:{name}")
+        if holder is not None:
+            reason = f"rule {name} is already served by plugin {holder}"
+        elif (holder := owners.get(file.uri)) is not None:
+            reason = f"{file.uri} is already served by plugin {holder}"
+        if holder is not None:
+            changed = True
+            _skip_rule(read, last, skipped, file.path, reason)
+            continue
+        rules.append(file)
+    rule_uris = _by_name(rules)
+
     entering = read
     if changed:
         entering = replace(
             read,
             agents=tuple(entry.name for _, entry in named),
             agent_files=tuple(entry for _, entry in named),
+            rules=rule_uris,
             skipped=tuple(skipped),
         )
     agents: list[_File] = []
@@ -1363,20 +1454,27 @@ def _enter(
     if not changed:
         if last is read:
             return served
-        return replace(served, plugin=read, agents=served.read_agents)
+        return replace(
+            served,
+            plugin=read,
+            agents=served.read_agents,
+            rules=served.read_rules,
+        )
     plugin = replace(
         read,
         agents=tuple(file.item.name for file in agents),
         agent_files=tuple(files),
+        rules=rule_uris,
         skipped=tuple(skipped),
     )
     entered = tuple(agents)
+    kept = tuple(rules)
     if plugin == last:
-        if entered == served.agents:
+        if entered == served.agents and kept == served.rules:
             return served
         # Only the agents' keys differ: the Plugin a server holds stays the one served.
         plugin = last
-    return replace(served, plugin=plugin, agents=entered)
+    return replace(served, plugin=plugin, agents=entered, rules=kept)
 
 
 def _skip_agent(
@@ -1386,6 +1484,21 @@ def _skip_agent(
     last served did not skip it so."""
     if (path, reason) not in last.skipped:
         log.warning("plugin %s: agent file %s is skipped: %s", read.name, path, reason)
+    skipped.append((path, reason))
+
+
+def _by_name(rules: Iterable[_File]) -> tuple[str, ...]:
+    """The ``rule://`` URIs of ``rules``, in name order (RUL-12)."""
+    return tuple(file.uri for file in sorted(rules, key=lambda f: f.item.name))
+
+
+def _skip_rule(
+    read: Plugin, last: Plugin, skipped: list[tuple[str, str]], path: str, reason: str
+) -> None:
+    """Adds the rule file at ``path`` to ``skipped``, warned of when the plugin as
+    last served did not skip it so."""
+    if (path, reason) not in last.skipped:
+        log.warning("plugin %s: rule %s is skipped: %s", read.name, path, reason)
     skipped.append((path, reason))
 
 
@@ -1582,13 +1695,35 @@ class _Rewrite:
             return None
         return served_as(agent, item.name, file.meta), new
 
+    def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
+        """A rule, rewritten, and its text when that changed (else None): the one read
+        when its text is unchanged, else re-parsed under its name, and failed when it no
+        longer reads as a rule or its trigger is another (RUL-13)."""
+        item = file.item
+        what = f"rule {item.name}"
+        site = self._site(served, "rule", file.path, file.uri)
+        new = self._run(served, site, file.text, what)
+        if new is None:
+            return None
+        if new == file.text:
+            return item, None
+        rule = parse_rule(new, item.name)
+        if isinstance(rule, str):
+            self._failed(served, None, file.path, what, rule)
+            return None
+        if rule.trigger != item.trigger:
+            reason = f"its trigger is now {rule.trigger!r}, not {item.trigger!r}"
+            self._failed(served, None, file.path, what, reason)
+            return None
+        return rule, new
+
     def file_indexes(
         self,
         folders: Mapping[str, tuple[dict, ...]],
         files: Mapping[str, _Material],
     ) -> dict[str, TextResource | None]:
-        """Each prompt and agent folder's ``_index.md`` and ``_index.json``, rendered
-        from ``folders`` and rewritten; None for one that failed (PLUG-68).
+        """Each prompt, agent and rule folder's ``_index.md`` and ``_index.json``,
+        rendered from ``folders`` and rewritten; None for one that failed (PLUG-68).
 
         Its site is the first plugin of ``files`` with a file in the folder, at the
         folder's path in it: the file's folder, less one segment for each folder
@@ -1740,7 +1875,7 @@ class PluginSet:
         its namespace and a skill of the set nest (PLUG-76), its agents named and
         addressed by the set (PLUG-64, PLUG-66)."""
         for key in _owned(served):
-            if key.startswith(("agent:", "agents://")):
+            if key.startswith(("agent:", "rule:")):
                 continue
             owner = self._owners.get(key)
             if owner is not None:
@@ -1775,6 +1910,7 @@ class Plugins:
         self._prompts: _Prompts | None = None
         self._files: _Files | None = None
         self._agents: _Agents | None = None
+        self._rules: _Rules | None = None
         self._tools: _ResourceTools | None = None
         self._pointer: BinaryPointer | None = None
         self._state = _State(0, ())
@@ -2160,7 +2296,7 @@ class Plugins:
         """A build of what ``view`` admits of ``state``, from what was read: it never
         reads the disk. With no rewriter it serves the objects read; with any, the
         rewritten text, and each folder's indexes, rendered now. Either way it holds
-        each prompt and agent file and their folders (PLUG-66, PLUG-68)."""
+        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68)."""
         chain = self._chain(key)
         prefix = self._prefix_of(key)
         admitted = tuple(s for s in state.current if view.admits(s.plugin))
@@ -2169,7 +2305,7 @@ class Plugins:
             read = [
                 _material(s, f, f.item, _as_served(f, None))
                 for s in admitted
-                for f in (*s.prompts, *s.agents)
+                for f in (*s.prompts, *s.agents, *s.rules)
             ]
             plain = MappingProxyType(
                 {k: skill for s in admitted for k, skill in s.catalogue.items()}
@@ -2185,6 +2321,7 @@ class Plugins:
                 folders=MappingProxyType(_folder_rows(read)),
                 entries=self._rows(plain),
                 owners=_owners(admitted, plain, read),
+                rules=_rule_entries(read),
             )
         rewrite = _Rewrite(chain, view.key, plugins)
         catalogue: dict[str, skills.Skill] = {}
@@ -2224,6 +2361,13 @@ class Plugins:
                 agent, text = rewritten
                 agents.append(agent)
                 materials.append(_material(served, file, agent, _as_served(file, text)))
+            for file in served.rules:
+                rewritten = rewrite.rule(served, file)
+                await anyio.lowlevel.checkpoint()
+                if rewritten is None:
+                    continue
+                rule, text = rewritten
+                materials.append(_material(served, file, rule, _as_served(file, text)))
         files = {m.file.uri: m for m in materials}
         folders = _folder_rows(materials)
         indexes: dict[str, TextResource | None] = {}
@@ -2248,6 +2392,7 @@ class Plugins:
             folders=MappingProxyType(folders),
             entries=self._rows(catalogue),
             owners=_owners(admitted, catalogue, materials),
+            rules=_rule_entries(materials),
         )
 
     def _rows(
@@ -2319,8 +2464,10 @@ class Plugins:
             agents=tuple(file.item.name for file in read.agents),
             skipped=tuple(read.skipped),
             agent_files=tuple(AgentFile(f.item.name, f.path) for f in read.agents),
+            rules=_by_name(read.rules),
         )
         agents = tuple(read.agents)
+        rules = tuple(read.rules)
         return _Served(
             plugin=plugin,
             catalogue=dict(read.catalogue),
@@ -2332,6 +2479,8 @@ class Plugins:
             reader=reader,
             read=plugin,
             read_agents=agents,
+            rules=rules,
+            read_rules=rules,
         )
 
     def _claim(
@@ -2401,7 +2550,7 @@ class Plugins:
                 where = location.relative_to(base).as_posix()
                 skill_dirs[key] = "" if where == "." else where
                 by_name.setdefault(skill.name, uri)
-        # The server is already a scope for prompts and agents: only an explicit
+        # The server is already a scope for prompts, agents and rules: only an explicit
         # namespace other than its own is a prefix, and only its first segment
         # (PLUG-63).
         own = prefix == self._server.name
@@ -2410,7 +2559,7 @@ class Plugins:
         for path, folders_in, place in _md_files(
             base, "commands", parts.commands, notes
         ):
-            uri = _file_uri("prompts", prefix, place)
+            uri = _file_uri("prompt", prefix, place)
             if reason := _at_index(place, uri):
                 log.warning("prompt %s is skipped: %s", path, reason)
                 skip(path, reason)
@@ -2453,7 +2602,7 @@ class Plugins:
 
         agents: list[_File] = []
         for path, segments, place in _md_files(base, "agents", parts.agents, notes):
-            uri = _file_uri("agents", prefix, place)
+            uri = _file_uri("agent", prefix, place)
             if reason := _at_index(place, uri):
                 log.warning("agent file %s is skipped: %s", path, reason)
                 skip(path, reason)
@@ -2490,15 +2639,60 @@ class Plugins:
                         read_name=agent.name,
                     )
                 )
+        rules: list[_File] = []
+        for path, segments, place in _rule_files(base, notes) if parts.rules else ():
+            uri = _file_uri("rule", prefix, place)
+            if reason := _at_index(place, uri):
+                log.warning("rule %s is skipped: %s", path, reason)
+                skip(path, reason)
+                continue
+            names = (*segments, path.stem)
+            name = named + "_".join(names)
+            if not all(_usable(part) for part in (*names, name)):
+                reason = f"rule name {name!r} is not a usable name"
+                log.warning("rule %s is skipped: %s", path, reason)
+                skip(path, reason)
+                continue
+            try:
+                data = path.read_bytes()
+                text = _decoded(data)
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("rule %s is skipped: %s", path, exc)
+                skip(path, str(exc))
+                continue
+            rule = parse_rule(text, name)
+            if isinstance(rule, str):
+                log.warning("rule %s is skipped: %s", path, rule)
+                skip(path, rule)
+            elif self._claim(
+                ((f"rule:{name}", f"rule {name}"), (uri, uri)),
+                plugin,
+                seen,
+                path,
+                skip,
+                {},  # across plugins, the set names and addresses rules (RUL-9)
+            ):
+                rules.append(
+                    _File(
+                        path=skip.relative(path),
+                        uri=uri,
+                        data=data,
+                        text=text,
+                        item=rule,
+                        stem=path.stem,
+                        folders=tuple(segments),
+                        place=place,
+                    )
+                )
         return _Read(
-            catalogue, skill_dirs, prompts, agents, by_name, named, skip.skipped
+            catalogue, skill_dirs, prompts, agents, by_name, named, skip.skipped, rules
         )
 
     def _providers(self, served: tuple[_Served, ...]) -> None:
         # The first plugin with a skill brings the Skills extension (PLUG-20), the
         # first plugin the prompts provider, the files provider (PLUG-66), the agents
         # extension (PLUG-27), which binds resources/directory/read, NameTheIndex
-        # (PLUG-68), and the resource tools (DLV-6).
+        # (PLUG-68), the resource tools (DLV-6), and the rules extension (RUL-15).
         if self._skills is None and any(each.catalogue for each in served):
             self._skills = _Skills(self)
             skills.serve(self._server, self._skills)
@@ -2520,3 +2714,10 @@ class Plugins:
                 AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS})
             )
             skills._name_the_index(self._server)
+        # Its own guard: the rules extension does not depend on the agents one.
+        if self._rules is None:
+            self._rules = _Rules(self)
+            self._server.add_extension(self._rules)
+            self._server.add_middleware(
+                AdvertiseLegacyExtensions({RULES_ID: self._rules.settings()})
+            )
