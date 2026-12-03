@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import math
@@ -277,7 +278,8 @@ class Store:
         remove the key, or ``Store.KEEP`` to write nothing. When another writer changes
         the key between the read and the write, ``fn`` is called again on the new value,
         up to ten times, then ``StoreConflict``. Returns what ``fn`` returned, the value
-        kept, or None for a missing key without ``create``.
+        kept, or None for a missing key without ``create``. With ``create`` and a stored
+        value that doesn't parse, ``Store.KEEP`` returns None.
         """
         full = self._full(_key(key))
         ex = _ex(ttl)
@@ -288,7 +290,7 @@ class Store:
             if value is None and not create:
                 return None
             result = fn(value)
-            if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
+            if inspect.isawaitable(result):
                 result = await result
             if result is self.KEEP:
                 return value
