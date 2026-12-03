@@ -232,10 +232,11 @@ class _DeliveryComponent(Component):
 
 
 class _StoreComponent(Component):
-    """Takes ``store``: registers the ``Store`` singleton, opened at start on Redis.
+    """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
 
-    Nothing is opened for ``memory://`` until a tool asks. The engine's module is
-    imported when the ``Store`` is built, inside the factory.
+    Both take the section's URL and prefix. The ``Store`` is opened at start on Redis;
+    the ``Bus`` is built on first use. Nothing is opened for ``memory://`` until a tool
+    asks. The engine's module is imported when either is built, inside the factory.
     """
 
     section = StoreSettings
@@ -246,6 +247,7 @@ class _StoreComponent(Component):
         self._store: type | None = None
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from .bus import Bus
         from .store import Store
 
         settings = cast("StoreSettings", section)
@@ -254,6 +256,7 @@ class _StoreComponent(Component):
         self._container = mcp._container
         self._store = Store
         mcp.singleton(Store, lambda: Store(url, prefix=prefix))
+        mcp.singleton(Bus, lambda: Bus(url, prefix=prefix))
 
     async def start(self, section: BaseModel | None) -> None:
         from .store import _masked

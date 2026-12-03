@@ -154,6 +154,11 @@ def _glob(text: str) -> str:
     return re.sub(r"([\\*?\[\]])", r"\\\1", text)
 
 
+def _channel(prefix: str, topic: str) -> str:
+    """The pub/sub channel of ``topic`` under ``prefix``."""
+    return f"{prefix}:bus:{topic}"
+
+
 def _key(key: Any) -> str:
     if not isinstance(key, str):
         raise TypeError(f"store key must be a str; got {key!r}")
@@ -164,7 +169,7 @@ def _key(key: Any) -> str:
     return key
 
 
-def _dump(key: str, value: Any) -> bytes:
+def _dump(key: str, value: Any, noun: str = "value") -> bytes:
     """``value`` as compact UTF-8 JSON, if it reads back equal and isn't None."""
     try:
         text = json.dumps(
@@ -175,7 +180,7 @@ def _dump(key: str, value: Any) -> bytes:
         ok = False
     if not ok:
         raise TypeError(
-            f"the value for {key!r} is not a JSON value that reads back equal"
+            f"the {noun} for {key!r} is not a JSON value that reads back equal"
         )
     return text.encode()
 
@@ -233,8 +238,17 @@ class Store:
             yield
         except Exception as error:
             if self._scheme != "memory":
-                from redis.exceptions import ConnectionError, TimeoutError
+                from redis.exceptions import (
+                    ConnectionError,
+                    MaxConnectionsError,
+                    TimeoutError,
+                )
 
+                if isinstance(error, MaxConnectionsError):
+                    raise StoreUnavailable(
+                        f"the store at {_masked(self._url)} has no free connection: "
+                        "the pool is full; raise it with ?max_connections=N on the URL"
+                    ) from None
                 if isinstance(error, ConnectionError | TimeoutError):
                     raise StoreUnavailable(
                         f"the store at {_masked(self._url)} can't be reached: "
@@ -274,10 +288,26 @@ class Store:
             raws = await self._client.mget(*(self._full(key) for key in keys))
         return [self._read(key, raw) for key, raw in zip(keys, raws, strict=True)]
 
-    async def put(self, key: str, value: Any, *, ttl: float | None = None) -> None:
+    async def _notify(self, key: str) -> None:
+        """Publish ``{"key": key}`` on ``changed:<key>``, as ``Bus.publish`` does.
+        A failure is logged by its type, never raised: the write already stood."""
+        try:
+            async with self._guard():
+                await self._client.publish(
+                    _channel(self._prefix, f"changed:{key}"),
+                    _dump(key, {"key": key}, "message"),
+                )
+        except Exception as error:  # noqa: BLE001 - the write stood; never raise
+            _log.warning("store: notify for %r failed: %s", key, type(error).__name__)
+
+    async def put(
+        self, key: str, value: Any, *, ttl: float | None = None, notify: bool = False
+    ) -> None:
         """Write ``value`` at ``key``, replacing what was there, expiring after ``ttl``
         seconds when given. A value that JSON doesn't read back equal is a
-        ``TypeError``."""
+        ``TypeError``. With ``notify``, publish ``{"key": key}`` on ``changed:<key>``
+        after the write; a failed notify is logged, never raised, and the write
+        stands."""
         full = self._full(_key(key))
         ex = _ex(ttl)
         data = _dump(key, value)
@@ -286,12 +316,19 @@ class Store:
                 await self._client.set(full, data)
             else:
                 await self._client.set(full, data, ex=ex)
+        if notify:
+            await self._notify(key)
 
-    async def delete(self, key: str) -> bool:
-        """Remove ``key``; True when there was one."""
+    async def delete(self, key: str, *, notify: bool = False) -> bool:
+        """Remove ``key``; True when there was one. With ``notify`` and a key removed,
+        publish on ``changed:<key>``; a failed notify is logged, never raised, and
+        the delete stands."""
         full = self._full(_key(key))
         async with self._guard():
-            return bool(await self._client.delete(full))
+            removed = bool(await self._client.delete(full))
+        if removed and notify:
+            await self._notify(key)
+        return removed
 
     async def update(
         self,
@@ -300,6 +337,7 @@ class Store:
         *,
         ttl: float | None = None,
         create: bool = False,
+        notify: bool = False,
     ) -> Any:
         """Replace the value at ``key`` with what ``fn`` makes of it, atomically.
 
@@ -309,7 +347,10 @@ class Store:
         the key between the read and the write, ``fn`` is called again on the new value,
         up to ten times, then ``StoreConflict``. Returns what ``fn`` returned, the value
         kept, or None for a missing key without ``create``. With ``create`` and a stored
-        value that doesn't parse, ``Store.KEEP`` returns None.
+        value that doesn't parse, ``Store.KEEP`` returns None. With ``notify``, publish
+        on ``changed:<key>`` once, after the write or delete that won (never for
+        ``KEEP``, a missing key or a conflict); a failed notify is logged, never
+        raised, and the write stands.
         """
         full = self._full(_key(key))
         ex = _ex(ttl)
@@ -338,6 +379,8 @@ class Store:
             async with self._guard():
                 done = await self._client.eval(_CAS, 1, full, *argv)
             if done == 1:
+                if notify:
+                    await self._notify(key)
                 return result
         raise StoreConflict(
             f"the store's update of {key!r} lost to another writer {_TRIES} times"
