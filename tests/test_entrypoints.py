@@ -473,6 +473,8 @@ def test_the_union_is_fixed_when_taken(tmp_path, monkeypatch):  # ENT-7
     group.add("late", Late)
     assert group.union("config", discriminator="kind") is first
     assert "late" in group.names
+    with pytest.raises(ValueError, match="kind"):
+        TypeAdapter(first).validate_python({"kind": "late"})
 
 
 def test_add_shows_in_names_get_and_discover():  # ENT-7
@@ -537,3 +539,78 @@ def test_remove_twice_is_harmless():  # ENT-7
     group.add("fake", Fake)
     first.remove()  # does not take the second addition away
     assert group.names == ("fake",)
+
+
+def _classes(same):
+    """Three implementations: one class three times, or three distinct classes."""
+    if same:
+        return Fake, Fake, Fake
+    return Fake, type("Two", (Backend,), {}), type("Three", (Backend,), {})
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_removing_the_older_of_two_leaves_the_newer(same):  # ENT-7
+    one, two, _ = _classes(same)
+    group = Group(GROUP)
+    a = group.add("fake", one)
+    b = group.add("fake", two, replace=True)
+    a.remove()
+    assert group.names == ("fake",) and group.get("fake") is two
+    b.remove()
+    assert group.names == ()
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_removing_in_either_order_never_brings_back_a_removed_one(same):  # ENT-7
+    one, two, _ = _classes(same)
+    group = Group(GROUP)
+    a = group.add("fake", one)
+    b = group.add("fake", two, replace=True)
+    a.remove()
+    b.remove()
+    assert group.names == ()
+    with pytest.raises(LookupError):
+        group.get("fake")
+
+
+@pytest.mark.parametrize("same", [True, False])
+@pytest.mark.parametrize(
+    "order", [(0, 1, 2), (2, 1, 0), (1, 0, 2), (1, 2, 0), (0, 2, 1)]
+)
+def test_three_deep_resolves_to_the_newest_left(same, order):  # ENT-7
+    classes = _classes(same)
+    group = Group(GROUP)
+    handles = [group.add("fake", classes[0])]
+    handles += [group.add("fake", c, replace=True) for c in classes[1:]]
+    live = [0, 1, 2]
+    for i in order:
+        handles[i].remove()
+        handles[i].remove()  # idempotent
+        live.remove(i)
+        if live:
+            assert group.get("fake") is classes[max(live)]
+        else:
+            assert group.names == ()
+
+
+def test_a_replaced_installed_entry_returns_when_the_stack_empties(
+    tmp_path, monkeypatch
+):
+    group = _configs(tmp_path, monkeypatch)
+    a = group.add("echo", Fake, replace=True)
+    b = group.add("echo", Echo, replace=True)
+    a.remove()
+    assert group.get("echo") is Echo
+    b.remove()
+    assert group.get("echo").__name__ == "Echo" and group.get("echo") is not Echo
+
+
+def test_an_added_name_is_found_by_for_url_and_listed_in_errors(tmp_path, monkeypatch):
+    group = _configs(tmp_path, monkeypatch)
+    with group.add("fake", Fake):
+        assert group.for_url("fake://x") is Fake
+        with pytest.raises(LookupError, match="echo, fake, shout"):
+            group.get("nope")
+    with pytest.raises(LookupError, match="echo, shout") as e:
+        group.for_url("fake://x")
+    assert "fake," not in str(e.value)

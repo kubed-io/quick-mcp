@@ -44,7 +44,7 @@ class Group:
         self.lifetime = lifetime
         self.required = required
         self._points: dict[str, metadata.EntryPoint] | None = None
-        self._added: dict[str, Any] = {}
+        self._added: dict[str, list[Addition]] = {}  # per name, the live stack
         self._loaded: dict[str, Any] = {}
         self._unions: dict[tuple[str, str], Any] = {}
 
@@ -80,7 +80,7 @@ class Group:
     def get(self, name: str) -> Any:
         """Imports, checks and returns one implementation; each is imported once."""
         if name in self._added:
-            return self._added[name]
+            return self._added[name][-1].implementation
         if name in self._loaded:
             return self._loaded[name]
         point = self._read().get(name)
@@ -142,7 +142,9 @@ class Group:
                 )
             models.append(model)
         if not models:
-            self._fail(TypeError, "union", None, "has no implementations to type")
+            raise TypeError(
+                f"{self.name}: no implementations to type a union of {attr!r}"
+            )
         if len(models) == 1:
             return models[0]
         from pydantic import Field
@@ -154,10 +156,9 @@ class Group:
         self._check(name, implementation, "an addition")
         if name in self.names and not replace:
             self._fail(ValueError, name, None, "is already installed or added")
-        previous = self._added.get(name)
-        self._added[name] = implementation
-        self._loaded.pop(name, None)
-        return Addition(self, name, implementation, previous)
+        addition = Addition(self, name, implementation)
+        self._added.setdefault(name, []).append(addition)
+        return addition
 
     def _check(self, name: str, obj: Any, source: str) -> Any:
         if self.base is not None and not (
@@ -197,26 +198,19 @@ class Group:
 class Addition:
     """What ``Group.add`` returns: ``remove()`` or leaving a ``with`` takes it away."""
 
-    def __init__(self, group: Group, name: str, implementation: Any, previous: Any):
+    def __init__(self, group: Group, name: str, implementation: Any) -> None:
         self._group = group
         self._name = name
-        self._implementation = implementation
-        self._previous = previous
-        self._done = False
+        self.implementation = implementation
 
     def remove(self) -> None:
-        """Restores what it shadowed: an earlier addition, else the installed one."""
-        if self._done:
-            return
-        self._done = True
-        added = self._group._added
-        if added.get(self._name) is not self._implementation:
-            return  # shadowed since
-        if self._previous is None:
-            del added[self._name]
-        else:
-            added[self._name] = self._previous
-        self._group._loaded.pop(self._name, None)
+        """Takes this addition out; the name then reads as the newest one left, else the
+        installed entry. Removing twice does nothing."""
+        stack = self._group._added.get(self._name, [])
+        if self in stack:
+            stack.remove(self)
+            if not stack:
+                del self._group._added[self._name]
 
     def __enter__(self) -> Addition:
         return self
