@@ -308,14 +308,14 @@ class Implementations(Generic[B]):
 
         Only names in the group are answered; any other is a ``LookupError``.
         """
-        return await self._build(name, self._group.get(name))
+        return await self._build(self._group.get(name))
 
     async def load_url(self, url: str) -> B:
         """The implementation the URL's scheme names (``Group.for_url``), built."""
         cls = self._group.for_url(url)
-        return await self._build(getattr(cls, "__name__", repr(cls)), cls)
+        return await self._build(cls)
 
-    async def _build(self, name: str, cls: Any) -> B:
+    async def _build(self, cls: Any) -> B:
         from .container import SINGLETON, TRANSIENT, Recipe
 
         if not self._container.knows(cls):

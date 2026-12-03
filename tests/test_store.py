@@ -727,10 +727,8 @@ async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
     )
     try:
         mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
-        from kubed.mcp.store import Store as S
-
         with pytest.raises(TypeError) as caught:
-            await mcp.resolve(S) if False else await mcp._container.resolve(S)
+            await mcp._container.resolve(Store)
         text = str(caught.value)
         assert "stores.mcp.kubed.io" in text and "kubed-memcache" in text
         assert "'needs'" in text
