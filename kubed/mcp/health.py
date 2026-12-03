@@ -7,6 +7,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
+import anyio
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from ._config import _STAMP
@@ -85,6 +86,9 @@ class _Health:
     def __init__(self, mcp: QuickMCP, settings: HealthSettings) -> None:
         self._mcp = mcp
         self.settings = settings
+        self._lock = anyio.Lock()
+        self._cached: tuple[int, dict[str, Any]] | None = None
+        self._ended = 0.0
 
     def report(self) -> dict[str, Any]:
         from .openapi import _about
@@ -116,6 +120,61 @@ class _Health:
             "components": components,
         }
 
+    async def readiness(self) -> tuple[int, dict[str, Any]]:
+        """The ``/ready`` code and body: each ``ready()`` run at once, cached."""
+        if self._mcp._live <= 0:
+            return 503, {"status": "failed", "components": {}}
+        async with self._lock:
+            ttl = self.settings.ready_ttl
+            if self._cached is not None and ttl > 0 and clock() - self._ended < ttl:
+                return self._cached
+            answer = await self._run()
+            self._cached = answer
+            self._ended = clock()
+            return answer
+
+    async def _run(self) -> tuple[int, dict[str, Any]]:
+        timeout = self.settings.ready_timeout
+        results: dict[str, Readiness] = {}
+
+        async def one(key: str, component: Component, section: Any) -> None:
+            try:
+                with anyio.move_on_after(timeout) as scope:
+                    got = await component.ready(section)
+                    if got is not None:
+                        results[key] = got
+                if scope.cancelled_caught:
+                    log.error("%s ready() timed out", type(component).__name__)
+                    results[key] = Readiness(
+                        status="failed", detail=f"timed out after {timeout:g}s"
+                    )
+            except Exception as error:  # noqa: BLE001  # logged by type only, never its text
+                log.error(
+                    "%s ready() raised %s",
+                    type(component).__name__,
+                    type(error).__name__,
+                )
+                results[key] = Readiness(
+                    status="failed", detail=f"raised {type(error).__name__}"
+                )
+
+        async with anyio.create_task_group() as tg:
+            for key, component, section in _keys(self._mcp._parts):
+                tg.start_soon(one, key, component, section)
+        order = ("ok", "degraded", "failed")
+        status = max(
+            (r.status for r in results.values()), key=order.index, default="ok"
+        )
+        body = {
+            "status": status,
+            "components": {
+                key: results[key].model_dump(mode="json")
+                for key, _, _ in _keys(self._mcp._parts)
+                if key in results
+            },
+        }
+        return (503 if status == "failed" else 200), body
+
 
 class _ProbeFilter(logging.Filter):
     """Drops uvicorn's access line for a probe's path."""
@@ -132,5 +191,3 @@ def _quiet_probes() -> None:
     access = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, _ProbeFilter) for f in access.filters):
         access.addFilter(_ProbeFilter())
-
-

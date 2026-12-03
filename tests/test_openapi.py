@@ -289,7 +289,7 @@ async def test_paths_are_sorted_and_head_is_not_described():
     mcp.route("GET", "/b")(handler)
     mcp.route("GET", "/a")(_third)
     doc = await built(mcp)
-    assert [p for p in doc["paths"] if p not in ("/health", "/started")] == ["/a", "/b"]
+    assert [p for p in doc["paths"] if p not in ("/health", "/ready", "/started")] == ["/a", "/b"]
     assert list(doc["paths"]["/a"]) == ["get"]
 
 

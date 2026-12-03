@@ -335,7 +335,7 @@ class _OpenAPIComponent(Component):
 
 
 class _HealthComponent(Component):
-    """Takes ``health``: the public ``/started`` and ``/health`` probes."""
+    """Takes ``health``: the public ``/started``, ``/health`` and ``/ready`` probes."""
 
     section = HealthSettings
 
@@ -362,7 +362,7 @@ class _HealthComponent(Component):
         from starlette.responses import JSONResponse, Response
 
         self._mcp = mcp
-        from .health import Started, _Health, _health_model, _keys, _quiet_probes
+        from .health import Ready, Started, _Health, _health_model, _keys, _quiet_probes
         from .openapi import _declare
 
         probes = _Health(mcp, cast(HealthSettings, section))
@@ -382,7 +382,12 @@ class _HealthComponent(Component):
             """What each component reports; 200 for as long as the server serves."""
             return JSONResponse(probes.report())
 
-        self._owned = [started, health]
+        async def ready(request: Any) -> Response:
+            """Whether every component can serve now: 503 when one has failed."""
+            code, body = await probes.readiness()
+            return JSONResponse(body, status_code=code)
+
+        self._owned = [started, health, ready]
         _declare(
             mcp,
             "GET",
@@ -399,6 +404,16 @@ class _HealthComponent(Component):
             "/health",
             health,
             response=shape,
+            public=True,
+            tags=("probes",),
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/ready",
+            ready,
+            response=Ready,
+            responses={503: ("Not ready", Ready)},
             public=True,
             tags=("probes",),
         )
