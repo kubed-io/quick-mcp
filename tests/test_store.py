@@ -303,18 +303,22 @@ async def test_a_key_deleted_between_tries_ends_with_none_without_create(store):
 
 
 async def test_two_creates_leave_one_holder(store):
+    claimers = 20
     reads = []
+    everyone_read = asyncio.Event()
 
     async def claim(who):
         async def fn(v):
             reads.append(v)
-            await asyncio.sleep(0)
+            if len(reads) >= claimers:
+                everyone_read.set()
+            await asyncio.wait_for(everyone_read.wait(), 5)
             return Store.KEEP if v else {"holder": who}
 
         return await store.update("name", fn, create=True)
 
-    results = await asyncio.gather(*(claim(f"c{i}") for i in range(20)))
-    assert reads.count(None) > 1
+    results = await asyncio.gather(*(claim(f"c{i}") for i in range(claimers)))
+    assert reads.count(None) == claimers
     assert len({r["holder"] for r in results}) == 1
     assert await store.get("name") == results[0]
 
