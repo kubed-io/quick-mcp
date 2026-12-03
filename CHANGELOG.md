@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `Redis`: one `redis` section (`REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_SSL`) and an injectable `Redis` that gives async, subscriber and sync clients.
+- `mcp.store_prefix` is the one base prefix everything a server keeps starts from.
+
+### Changed
+
+- **BREAKING:** `store.url` and `STORE_URL` are replaced by `store.engine` (`STORE_ENGINE`, `memory` or `redis`) and the `redis` section; the `rediss` engine is gone, TLS is `redis.ssl`.
+- **BREAKING:** `Store(...)` and `Bus(...)` take an `Engine`, not a URL, and `Engine` is now built by the container with `client()` and `subscriber()` in place of `schemes`, `closes` and `open(url)`, with `remote` (a redis-py engine, guarded and pinged at start) and `where` new: a distribution's `stores.mcp.kubed.io` entry changes with it.
 
 ## [0.9.0] - 2026-12-03
 

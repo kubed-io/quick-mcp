@@ -117,7 +117,10 @@ class Engine:
 
     async def client(self) -> Any:
         """The running event loop's client."""
-        raise NotImplementedError
+        raise NotImplementedError(
+            f"{type(self).__qualname__} has no client(): "
+            "a stores.mcp.kubed.io engine implements client()"
+        )
 
     async def subscriber(self) -> Any:
         """The running event loop's client for subscriptions; ``client()`` unless the
@@ -144,8 +147,7 @@ class MemoryEngine(Engine):
         import burner_redis
 
         for key, (loop, client) in list(_engines.items()):
-            if loop.is_closed():
-                del _engines[key]
+            if loop.is_closed() and _engines.pop(key, None) is not None:
                 with contextlib.suppress(Exception):
                     await client.aclose()
         running = asyncio.get_running_loop()

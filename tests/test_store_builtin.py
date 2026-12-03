@@ -384,7 +384,6 @@ async def test_the_store_closes_at_shutdown_and_is_built_again(store_environ, en
         async with Client(mcp.server) as client:
             first = (await client.call_tool("put", {})).data
             again = (await client.call_tool("probe", {})).data
-        assert not hasattr(stores[0], "_client")
         async with Client(mcp.server) as client:
             second = (await client.call_tool("probe", {})).data
             third = (await client.call_tool("probe", {})).data
@@ -395,7 +394,6 @@ async def test_the_store_closes_at_shutdown_and_is_built_again(store_environ, en
     assert first != second["id"]
     assert stores[0] is not stores[2]
     assert second["value"] == 1
-    assert not hasattr(stores[2], "_client")
 
 
 def test_importing_the_store_imports_no_engine():

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sys
 from typing import ClassVar
 from uuid import uuid4
@@ -789,3 +790,14 @@ async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
     finally:
         for name in [n for n in sys.modules if n.startswith(prefix)]:
             del sys.modules[name]
+
+
+class _NoClient(Engine):
+    """A 0.9-style engine: it never implements ``client()``."""
+
+
+async def test_an_engine_without_client_names_the_contract():
+    message = f"{_NoClient.__qualname__} has no client(): a stores.mcp.kubed.io engine implements client()"
+    with pytest.raises(NotImplementedError, match=re.escape(message)):
+        async with Store(_NoClient(), prefix="p") as store:
+            await store.put("k", 1)

@@ -900,9 +900,11 @@ class QuickMCP:
         override or a config section. Inside a call it shares the call's transients.
 
         A ``Store`` resolved before ``run()`` or on another loop is bound to no loop:
-        it asks its engine for the running loop's client on each operation. A task
-        spawned inside a tool inherits the call, so ``resolve`` there sees that call's
-        transients: spawn work through Docket, or resolve singletons only.
+        it asks its engine for the running loop's client on each operation. On the
+        ``memory`` engine each event loop has its own records, so what a loop wrote is
+        gone with that loop. A task spawned inside a tool inherits the call, so
+        ``resolve`` there sees that call's transients: spawn work through Docket, or
+        resolve singletons only.
         """
         call = _CALL.get()
         if call is None or call.container is not self._container:
