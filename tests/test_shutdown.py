@@ -347,7 +347,9 @@ async def test_a_listen_stopped_before_it_answered_gets_an_empty_event_stream() 
     assert wire.sent == [START, END]
 
 
-async def test_a_listen_stopped_mid_stream_gets_only_the_final_body(caplog) -> None:
+async def test_a_listen_stopped_mid_stream_gets_only_the_final_body(
+    caplog, records_of
+) -> None:
     stop = _stop()
 
     async def app(scope, receive, send) -> None:
@@ -364,7 +366,7 @@ async def test_a_listen_stopped_mid_stream_gets_only_the_final_body(caplog) -> N
     with caplog.at_level("DEBUG", logger="kubed.mcp._shutdown"):
         await _ender(app, stop)(_scope(), wire.receive, wire.send)
     assert wire.sent[2:] == [END] and len(wire.sent) == 3
-    assert [(r.levelname, r.name) for r in caplog.records] == [
+    assert [(r.levelname, r.name) for r in records_of("kubed.mcp._shutdown")] == [
         ("DEBUG", "kubed.mcp._shutdown")
     ]
 

@@ -1,6 +1,7 @@
 """Heartbeats (TSK-10 to TSK-12)."""
 
 import itertools
+import logging
 
 import anyio
 import pytest
@@ -35,7 +36,9 @@ async def test_reports_at_once_then_every_interval() -> None:
 async def test_progress_strictly_rises_with_a_stuck_function() -> None:
     ctx = Ctx()
     with anyio.fail_after(5):
-        async with heartbeat(ctx, every=0.02, message=lambda: "m", progress=lambda: 1.0):
+        async with heartbeat(
+            ctx, every=0.02, message=lambda: "m", progress=lambda: 1.0
+        ):
             await anyio.sleep(0.15)
     values = [c[0] for c in ctx.calls]
     assert len(values) >= 3
@@ -49,7 +52,9 @@ async def test_now_reports_at_once_and_restarts_the_timer() -> None:
             await anyio.sleep(0.15)
             await beat.now("step 2")
             assert [c[2] for c in ctx.calls] == ["a", "step 2"]
-            await anyio.sleep(0.12)  # 0.27 s in: past the first timer, before the new one
+            await anyio.sleep(
+                0.12
+            )  # 0.27 s in: past the first timer, before the new one
             assert len(ctx.calls) == 2
             await anyio.sleep(0.2)
             assert len(ctx.calls) >= 3
@@ -134,15 +139,31 @@ async def test_no_report_after_the_block() -> None:
     assert len(ctx.calls) == n
 
 
-async def test_failed_report_is_swallowed_and_logged_once(caplog) -> None:
+async def test_failed_report_is_swallowed_and_logged_once(records_of) -> None:
     ctx = Ctx(fail=True)
     with anyio.fail_after(5):
         async with heartbeat(ctx, every=0.02, message="m"):
             await anyio.sleep(0.12)
-    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    warnings = [r for r in records_of("kubed.mcp.tasks") if r.levelname == "WARNING"]
     assert len(warnings) == 1
     assert len(ctx.calls) < 10
     assert "secret detail" not in warnings[0].getMessage()
+
+
+async def test_a_gc_pause_warning_is_not_a_heartbeat_warning(
+    caplog, records_of
+) -> None:
+    """A real pause on a slow runner lands in caplog mid-test; the count ignores it."""
+    ctx = Ctx(fail=True)
+    with anyio.fail_after(5):
+        async with heartbeat(ctx, every=0.02, message="m"):
+            logging.getLogger("kubed.mcp.telemetry").warning(
+                "gc: a generation 2 collection paused the process for 0.60 s"
+            )
+            await anyio.sleep(0.12)
+    assert any("generation 2" in r.getMessage() for r in caplog.records)
+    warnings = [r for r in records_of("kubed.mcp.tasks") if r.levelname == "WARNING"]
+    assert len(warnings) == 1
 
 
 async def test_block_exception_propagates_as_itself() -> None:
