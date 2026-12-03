@@ -23,6 +23,8 @@ from kubed.mcp.store import (
 
 pytestmark = pytest.mark.unit
 
+HOST = "127.0.0.1"
+
 
 async def _heard_by(bus, n):
     """True when a publish on ``t`` reaches at least ``n`` listeners."""
@@ -117,7 +119,7 @@ async def test_two_buses_on_one_engine_and_prefix_hear_each_other(engine, bounde
 
 
 async def test_the_channel_is_under_the_prefix_and_the_bus_infix(bus):
-    assert bus._channel("changed:k") == f"{bus._store._prefix}:bus:changed:k"
+    assert bus._channel("changed:k") == f"{bus._prefix}:bus:changed:k"
     assert _channel("p", "t") == "p:bus:t"
 
 
@@ -171,7 +173,7 @@ async def test_wait_returns_the_next_message_or_none(bus, bounded, within):
 
 async def test_a_payload_that_is_not_json_is_skipped_and_logged_once(bus, bounded, caplog):
     async with bus.listen("t") as messages:
-        raw = (await bus._subscriber()).publish
+        raw = (await bus._engine.client()).publish
         assert await raw(bus._channel("t"), b"{nope") == 1
         assert await raw(bus._channel("t"), b"{nope") == 1
         await bus.publish("t", "ok")
@@ -209,15 +211,40 @@ async def test_an_iterator_after_its_block_has_exited_ends(bus):
         await anext(messages)
 
 
-async def test_the_bus_never_uses_the_stores_client(engine, store):  # Review Focus 9
-    async with Bus(engine, prefix="p") as bus:
-        mine, theirs = await bus._subscriber(), await store._conn()
-        if not engine.remote:
-            # one burner-redis per loop, so a Store's notify reaches a Bus
-            assert mine is theirs
-        else:
-            assert mine is not theirs
-            assert mine.connection_pool is not theirs.connection_pool
+async def test_the_waits_never_use_the_stores_pool(engine, store, bounded, monkeypatch):  # Review Focus 9
+    asked: list[tuple[str, object]] = []
+
+    inside: list[int] = []  # a default subscriber() calls client(): not the bus's ask
+
+    def recorded(name, original):
+        async def ask():
+            nested = bool(inside)
+            inside.append(1)
+            try:
+                result = await original()
+            finally:
+                inside.pop()
+            if not nested:
+                asked.append((name, result))
+            return result
+
+        return ask
+
+    theirs = await store._conn()  # outside the recorded window
+    monkeypatch.setattr(engine, "client", recorded("client", engine.client))
+    monkeypatch.setattr(engine, "subscriber", recorded("subscriber", engine.subscriber))
+    async with Bus(engine, prefix="p") as bus, bus.listen("t") as messages:
+        assert await bus.publish("t", 1) == 1
+        assert await bounded(anext(messages)) == 1
+    assert [name for name, _ in asked] == ["subscriber", "client"]
+    (_, waiting), (_, commanding) = asked
+    assert commanding is theirs
+    if not engine.remote:
+        # one burner-redis per loop, so a Store's notify reaches a Bus
+        assert waiting is theirs
+    else:
+        assert waiting is not theirs
+        assert waiting.connection_pool is not theirs.connection_pool
 
 
 class _Fake:
@@ -256,8 +283,8 @@ async def test_a_subscription_the_server_never_confirms_is_store_unavailable(bus
     async def subscriber():
         return _Fake(mute)
 
-    monkeypatch.setattr(bus._store._engine, "subscriber", subscriber)
-    with pytest.raises(StoreUnavailable, match=r"^the store at .* can't be reached: TimeoutError$"):
+    monkeypatch.setattr(bus._engine, "subscriber", subscriber)
+    with pytest.raises(StoreUnavailable, match=r"^the bus at .* can't be reached: TimeoutError$"):
         async with bus.listen("t"):
             pass
     assert mute.closed
@@ -282,17 +309,18 @@ async def test_a_lost_connection_is_store_unavailable(bus, engine, monkeypatch, 
     async def subscriber():
         return _Fake(lost)
 
-    monkeypatch.setattr(bus._store._engine, "subscriber", subscriber)
+    monkeypatch.setattr(bus._engine, "subscriber", subscriber)
     with pytest.raises(StoreUnavailable) as raised:
         async with bus.listen("t") as messages:
             await anext(messages)
+    assert str(raised.value).startswith("the bus at ")
     assert str(raised.value).endswith("can't be reached: ConnectionError")
     assert "pw" not in str(raised.value) and "pw" not in caplog.text
     assert lost.closed
 
 
 class _Remote(Engine):
-    """A remote engine that is never asked for a client: for the guard alone."""
+    """A remote engine with no client of its own: for the guard, or with `subscriber` patched."""
 
     remote = True
 
@@ -301,47 +329,107 @@ class _Remote(Engine):
         return "h:1"
 
 
-class _Pinged:
-    """The loop's burner-redis, answering ``ping`` too, as a redis-py client does."""
-
-    def __init__(self, inner, pings: list[int]) -> None:
-        self._inner = inner
-        self._pings = pings
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-    async def ping(self) -> bool:
-        self._pings.append(1)
-        return True
-
-
-class _OnlySubscriber(MemoryEngine):
-    """A remote engine whose store client must never be asked for."""
+class _Asked(MemoryEngine):
+    """A remote-looking engine that records which client each call asked for."""
 
     remote = True
 
     def __init__(self) -> None:
-        self.pings: list[int] = []
+        self.asked: list[str] = []
 
     async def client(self):
-        raise AssertionError("the bus asked for the store's client")
+        self.asked.append("client")
+        return await MemoryEngine.client(self)
 
     async def subscriber(self):
-        return _Pinged(await MemoryEngine.client(self), self.pings)
+        self.asked.append("subscriber")
+        return await MemoryEngine.client(self)
 
     @property
     def where(self) -> str:
         return "h:1"
 
 
-async def test_the_bus_takes_every_client_from_the_subscriber(bounded):  # BUS ruling
-    engine = _OnlySubscriber()
+async def test_a_bus_on_the_redis_engine_asks_the_resources_clients(bounded):  # BUS-8, BUS-9
+    engine = _Asked()
     async with Bus(engine, prefix=f"t{uuid4().hex[:12]}") as bus:
-        assert engine.pings == [1]  # a remote engine is pinged on entry, on its subscriber
+        assert engine.asked == []  # entering asks for no client
+        assert await bus.publish("t", 1) == 0
+        assert engine.asked == ["client"]
+        engine.asked.clear()
         async with bus.listen("t") as messages:
-            assert await bus.publish("t", {"n": 1}) == 1
-            assert await bounded(anext(messages)) == {"n": 1}
+            assert engine.asked == ["subscriber"]
+            assert await bus.publish("t", 2) == 1
+            assert engine.asked == ["subscriber", "client"]
+            assert await bounded(anext(messages)) == 2
+        engine.asked.clear()
+        assert await bus.wait("t", timeout=0.1) is None
+        assert engine.asked == ["subscriber"]
+        engine.asked.clear()
+        assert await bus.wait_for("t", lambda: None, timeout=0.1) is None
+        assert engine.asked == ["subscriber"]
+
+
+async def test_a_full_subscriber_pool_says_the_bus_has_no_free_connection(monkeypatch):  # Review Focus 2
+    from redis.exceptions import MaxConnectionsError
+
+    class _Full(_Mute):
+        async def subscribe(self, *_):
+            raise MaxConnectionsError("Too many connections")
+
+    full = _Full()
+    engine = _Remote()
+
+    async def subscriber():
+        return _Fake(full)
+
+    monkeypatch.setattr(engine, "subscriber", subscriber)
+    with pytest.raises(StoreUnavailable) as raised:
+        async with Bus(engine, prefix="p") as bus, bus.listen("t"):
+            pass
+    assert str(raised.value) == "the bus at h:1 has no free connection: the pool is full"
+    assert raised.value.__cause__ is None
+    assert full.closed
+    assert not bus._listeners
+
+
+async def test_an_unreachable_redis_fails_the_bus_at_its_first_call_not_its_entry(caplog):  # Review Focus 1
+    redis = Redis(RedisSettings(host=HOST, port=1, username="u", password="s3cret"))
+    text = f"the bus at {HOST}:1 can't be reached: ConnectionError"
+    try:
+        async with Bus(RedisEngine(redis), prefix="p") as bus:
+            with pytest.raises(StoreUnavailable) as published:
+                await bus.publish("t", 1)
+            with pytest.raises(StoreUnavailable) as listened:
+                async with bus.listen("t"):
+                    pass
+        for raised in (published, listened):
+            assert str(raised.value) == text
+            assert raised.value.__cause__ is None
+            assert "s3cret" not in str(raised.value)
+        assert "s3cret" not in caplog.text
+    finally:
+        await redis.aclose()
+
+
+async def test_open_waits_cannot_starve_the_store(engine, store):  # BUS-9, Review Focus 2 (CI only)
+    if not engine.remote:
+        pytest.skip("only redis has a pool of its own")
+    (await engine.subscriber()).connection_pool.max_connections = 2
+    async with (
+        Bus(engine, prefix=store._prefix) as bus,
+        bus.listen("a"),
+        bus.listen("b"),
+    ):
+        with pytest.raises(
+            StoreUnavailable,
+            match=r"^the bus at .* has no free connection: the pool is full$",
+        ):
+            async with bus.listen("c"):
+                pass
+        await store.put("k", 1)
+        assert await store.get("k") == 1
+        assert await bus.publish("a", 1) == 1
 
 
 async def test_a_full_pool_says_no_free_connection():
