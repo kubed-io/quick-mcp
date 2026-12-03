@@ -7,10 +7,11 @@ Protocol plumbing is in ``kubed.mcp.protocol``, auth in ``kubed.mcp.auth`` and t
 request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``DeliverySettings``, ``Field``,
-``LoadedConfig``, ``NoDecode``, ``ServingSettings``, ``Source``, ``TelemetrySettings``,
-``config``, ``config_schema`` and ``load_config`` resolves on first use, so importing
-``kubed.mcp`` loads no FastMCP until one of them is used, and a config module can
-declare its sections and components and write their schema without loading FastMCP.
+``LoadedConfig``, ``NoDecode``, ``ServingSettings``, ``Source``, ``StoreSettings``,
+``TelemetrySettings``, ``config``, ``config_schema`` and ``load_config`` resolves on
+first use, so importing ``kubed.mcp`` loads no FastMCP until one of them is used, and a
+config module can declare its sections and components and write their schema without
+loading FastMCP.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from importlib import import_module
 from importlib.metadata import version
 from typing import TYPE_CHECKING
 
-from ._builtins import DeliverySettings, ServingSettings
+from ._builtins import DeliverySettings, ServingSettings, StoreSettings
 from ._config import (
     Config,
     Field,
@@ -89,6 +90,7 @@ __all__ = [
     "ResourceTemplate",
     "ServingSettings",
     "Source",
+    "StoreSettings",
     "TelemetrySettings",
     "TextContent",
     "TextResource",

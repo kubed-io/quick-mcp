@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Store:** Inject[Store] keeps a server's state by key, in memory or in Redis (STORE_URL), with compare-and-set updates and sliding expiry; install kubed-mcp[store].
+- **Container:** await mcp.resolve(T) hands a route handler, a component's start or a worker the server's singletons.
+
+### Fixed
+
+- **Container:** a factory's return annotation is never evaluated, so a factory defined inside a function may name a type imported there.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

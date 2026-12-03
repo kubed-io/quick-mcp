@@ -41,6 +41,7 @@ from .container import (
     Container,
     Recipe,
     _Call,
+    name_of,
 )
 from .delivery import (
     _RESOLVERS,
@@ -230,8 +231,8 @@ class QuickMCP:
     raises ``ValueError``.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry`` and ``delivery`` sections every
-    server has: a subclass under one of their keys replaces it. ``components`` are
+    beside the built-in ``serving``, ``telemetry``, ``delivery`` and ``store`` sections
+    every server has: a subclass under one of their keys replaces it. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -700,6 +701,29 @@ class QuickMCP:
     def override(self, key: type[T], value: T) -> None:
         """What ``key`` resolves to from now on, whatever its recipe: for tests."""
         self._container.overrides[key] = value
+
+    async def resolve(self, key: type[T]) -> T:
+        """``key`` for code the server runs outside an MCP call.
+
+        It is for the edges: a custom route's handler, a component's ``start``, a
+        worker's entry point. Tools and factories take ``Inject[T]`` instead. Outside a
+        call only what lives until shutdown resolves: a singleton, an instance, an
+        override or a config section. Inside a call it shares the call's transients.
+
+        Resolve while the server serves, on its loop: a ``Store`` resolved before
+        ``run()`` or on another loop is bound to that loop. A task spawned inside a
+        tool inherits the call, so ``resolve`` there sees that call's transients: spawn
+        work through Docket, or resolve singletons only.
+        """
+        call = _CALL.get()
+        if call is None or call.container is not self._container:
+            lifetime = self._container.lifetime_of(key)
+            if lifetime in (TRANSIENT, SESSION):
+                raise LookupError(
+                    f"{name_of(key)} is a {lifetime}: mcp.resolve() outside a call "
+                    "resolves only what lives until shutdown"
+                )
+        return cast(T, await self._container.resolve(key))
 
     async def end_session(self, value: Any) -> None:
         """Ends every session built for ``value``, in reverse creation order."""

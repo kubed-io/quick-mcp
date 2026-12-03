@@ -17,8 +17,10 @@ session or a transient is refused when it is built.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import math
+import sys
 import typing
 import weakref
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
@@ -79,11 +81,63 @@ def _key_of(annotation: Any) -> Any:
     return annotation
 
 
+def _globals_of(factory: Any) -> dict[str, Any]:
+    """The globals of the function the signature is read from.
+
+    A class reads, as ``inspect.signature`` does, the first of ``__new__`` and
+    ``__init__`` its MRO defines in Python; any other callable that is not a function
+    reads its class's ``__call__``.
+    """
+    seen = set()
+    while id(factory) not in seen:
+        seen.add(id(factory))
+        if isinstance(factory, functools.partial):
+            factory = factory.func
+        elif hasattr(factory, "__wrapped__"):
+            factory = factory.__wrapped__
+        else:
+            break
+    else:
+        raise ValueError(f"wrapper loop when unwrapping {name_of(factory)}")
+    if inspect.isclass(factory):
+        for base in factory.__mro__:
+            for method in ("__new__", "__init__"):
+                found = base.__dict__.get(method)
+                found = inspect.unwrap(getattr(found, "__func__", found))
+                if hasattr(found, "__globals__"):
+                    return found.__globals__
+        return {}
+    if not (inspect.isroutine(factory) or hasattr(factory, "__globals__")):
+        factory = type(factory).__call__
+    return getattr(factory, "__globals__", {})
+
+
 def _parameters(factory: Any) -> list[inspect.Parameter]:
+    """A factory's parameters, string annotations evaluated; never its return."""
+    options: dict[str, Any] = {}
+    if sys.version_info >= (3, 14):
+        # PEP 649 defers annotations; evaluating them whole would read the return,
+        # which may name a type that is gone. FORWARDREF leaves an unresolved name as
+        # a ForwardRef.
+        import annotationlib
+
+        options["annotation_format"] = annotationlib.Format.FORWARDREF
     try:
-        return list(inspect.signature(factory, eval_str=True).parameters.values())
+        parameters = list(inspect.signature(factory, **options).parameters.values())
     except ValueError:  # a builtin with no signature takes nothing from us
         return []
+    namespace = _globals_of(factory)
+    return [
+        p.replace(annotation=_evaluated(p.annotation, namespace)) for p in parameters
+    ]
+
+
+def _evaluated(annotation: Any, namespace: dict[str, Any]) -> Any:
+    """``annotation`` with a string, or a 3.14 ``ForwardRef``, evaluated in
+    ``namespace``; an unknown name is a ``NameError``."""
+    if isinstance(annotation, typing.ForwardRef):
+        annotation = annotation.__forward_arg__
+    return eval(annotation, namespace) if isinstance(annotation, str) else annotation
 
 
 class Container:
@@ -110,6 +164,13 @@ class Container:
             return key in self.overrides or key in self.values or key in self.recipes
         except TypeError:  # an unhashable annotation is never a key
             return False
+
+    def lifetime_of(self, key: Any) -> str | None:
+        """The lifetime ``key`` is built with, or None for a value or an override."""
+        if key in self.overrides or key in self.values:
+            return None
+        recipe = self.recipes.get(key)
+        return recipe.lifetime if recipe else None
 
     async def resolve(self, key: Any, path: tuple[Any, ...] = ()) -> Any:
         if key in self.overrides:
