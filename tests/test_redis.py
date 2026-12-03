@@ -305,3 +305,40 @@ async def test_an_unreachable_server_fails_on_use_not_on_build():
     with pytest.raises(Exception, match=r"127\.0\.0\.1"):
         await client.ping()
     await r.aclose()
+
+
+# -- the container's lifecycle (DI-10)
+
+
+async def test_the_container_closes_the_clients_when_the_server_shuts_down():
+    import redis.asyncio
+    from fastmcp import Client
+
+    made: list = []
+
+    def spy(**kwargs):
+        client = mock.AsyncMock()
+        made.append(client)
+        return client
+
+    mcp = QuickMCP("t", environ={})
+    with mock.patch.object(redis.asyncio, "Redis", side_effect=spy):
+        async with Client(mcp.server):
+            r = await mcp.resolve(Redis)
+            await r.client()
+            await r.subscriber()
+            assert len(made) == 2
+            for client in made:
+                client.aclose.assert_not_awaited()
+    for client in made:
+        client.aclose.assert_awaited_once()
+
+
+async def test_the_container_will_not_build_redis_without_the_loop():
+    mcp = QuickMCP("t", environ={})
+
+    def wants(redis: Redis) -> Redis:
+        return redis
+
+    with pytest.raises(LookupError, match="needs the event loop to build"):
+        mcp._container.build_now(wants)
