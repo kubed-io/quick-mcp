@@ -735,3 +735,80 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
     assert seen == [([], True)]
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True
+
+
+# -- mcp.resolve ---------------------------------------------------------------
+
+
+class Counter:
+    """Something a route, a tool and a worker may all ask the server for."""
+
+
+async def test_resolve_in_a_route_returns_the_singleton() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Counter)
+
+    @mcp.custom_route("/counter", methods=["GET"], name="counter")
+    async def counter(request: Request) -> JSONResponse:
+        return JSONResponse({"id": id(await mcp.resolve(Counter))})
+
+    @mcp.tool
+    def which(counter: Inject[Counter]) -> int:
+        """The singleton's id."""
+        return id(counter)
+
+    async with asgi_server(mcp.server) as running:
+        async with running.http_client() as http:
+            routed = (await http.get("/counter")).json()["id"]
+        async with running.client() as client:
+            tooled = (await client.call_tool("which", {})).data
+    assert routed == tooled
+
+
+async def test_resolve_outside_a_call_refuses_a_transient() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+    with pytest.raises(
+        LookupError, match=r"Counter is a transient: mcp.resolve\(\) outside a call"
+    ):
+        await mcp.resolve(Counter)
+
+
+async def test_resolve_outside_a_call_refuses_a_session() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Workspace, workspace)
+    mcp.session(Counter, by=Workspace, ttl=60)
+    with pytest.raises(
+        LookupError,
+        match=r"Counter is a session: mcp.resolve\(\) outside a call resolves only "
+        r"what lives until shutdown",
+    ):
+        await mcp.resolve(Counter)
+
+
+async def test_resolve_returns_an_override_and_a_section() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+    mine = Counter()
+    mcp.override(Counter, mine)
+    assert await mcp.resolve(Counter) is mine
+    assert await mcp.resolve(ServingSettings) is mcp.config.serving
+
+
+async def test_resolve_inside_a_tool_shares_the_calls_transient() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.transient(Counter)
+
+    @mcp.tool
+    async def same(counter: Inject[Counter]) -> bool:
+        """Whether resolve() hands this call's transient back."""
+        return await mcp.resolve(Counter) is counter
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("same", {})).data is True
+
+
+async def test_resolve_of_an_unknown_key_names_it() -> None:
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(LookupError, match="Counter is not registered with this QuickMCP"):
+        await mcp.resolve(Counter)

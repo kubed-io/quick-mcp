@@ -41,6 +41,7 @@ from .container import (
     Container,
     Recipe,
     _Call,
+    name_of,
 )
 from .delivery import (
     _RESOLVERS,
@@ -700,6 +701,24 @@ class QuickMCP:
     def override(self, key: type[T], value: T) -> None:
         """What ``key`` resolves to from now on, whatever its recipe: for tests."""
         self._container.overrides[key] = value
+
+    async def resolve(self, key: type[T]) -> T:
+        """``key`` for code the server runs outside an MCP call.
+
+        It is for the edges: a custom route's handler, a component's ``start``, a
+        worker's entry point. Tools and factories take ``Inject[T]`` instead. Outside a
+        call only what lives until shutdown resolves: a singleton, an instance, an
+        override or a config section. Inside a call it shares the call's transients.
+        """
+        call = _CALL.get()
+        if call is None or call.container is not self._container:
+            lifetime = self._container.lifetime_of(key)
+            if lifetime in (TRANSIENT, SESSION):
+                raise LookupError(
+                    f"{name_of(key)} is a {lifetime}: mcp.resolve() outside a call "
+                    "resolves only what lives until shutdown"
+                )
+        return cast(T, await self._container.resolve(key))
 
     async def end_session(self, value: Any) -> None:
         """Ends every session built for ``value``, in reverse creation order."""

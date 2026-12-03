@@ -151,6 +151,13 @@ class Container:
         except TypeError:  # an unhashable annotation is never a key
             return False
 
+    def lifetime_of(self, key: Any) -> str | None:
+        """The lifetime ``key`` is built with, or None for a value or an override."""
+        if key in self.overrides or key in self.values:
+            return None
+        recipe = self.recipes.get(key)
+        return recipe.lifetime if recipe else None
+
     async def resolve(self, key: Any, path: tuple[Any, ...] = ()) -> Any:
         if key in self.overrides:
             return self.overrides[key]
