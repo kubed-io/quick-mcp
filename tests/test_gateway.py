@@ -24,6 +24,7 @@ pytestmark = pytest.mark.unit
             "prompts://a/x.md prompt://a/x.md agent://a/y.md",
             "prompts://a/x.md kb+prompt://a/x.md kb+agent://a/y.md",
         ),  # a plural address is not prefixed
+        ("rule://a/x.md", "kb+rule://a/x.md"),
         ("(skill://a) /skill://a", "(kb+skill://a) /kb+skill://a"),
         (
             "kb+skill://a xx+skill://a myskill://a my.skill://a my-skill://a 9skill://a",

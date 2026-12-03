@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A plugin's rules/*.md are served at rule://<namespace>/<file>, with folders and indexes.
+
 ### Changed
 
 - **BREAKING:** a plugin's prompt and agent files are at `prompt://` and `agent://`; `prompts://` and `agents://` no longer read.

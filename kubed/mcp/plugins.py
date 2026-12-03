@@ -974,8 +974,8 @@ class _FileResource(TextResource):
 
 @dataclass(frozen=True)
 class _Material:
-    """One prompt or agent file as a build serves it (PLUG-66): ``text`` what it reads
-    as, ``resource`` what a read of its address gives, and ``row`` that resource's
+    """One prompt, agent or rule file as a build serves it (PLUG-66): ``text`` what it
+    reads as, ``resource`` what a read of its address gives, and ``row`` that resource's
     wire form, its row in its folder (PLUG-68)."""
 
     served: _Served
@@ -1085,11 +1085,12 @@ def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
 class _Build:
     """What one build key is served: the admitted plugins and what they serve.
 
-    ``files`` is each prompt and agent file served, by its address, and ``folders``
-    each of their folders' children (PLUG-66, PLUG-68), rewritten or not. ``entries`` is
-    each skill's ``SKILL.md`` row, as ``resources/list`` shows it (SKL-8), made with the
-    build. ``owners`` is the plugin that serves each skill's root and each prompt or
-    agent folder, by URI, made with the build: what a read's labels are looked up in.
+    ``files`` is each prompt, agent and rule file served, by its address, and
+    ``folders`` each of their folders' children (PLUG-66, PLUG-68), rewritten or not.
+    ``entries`` is each skill's ``SKILL.md`` row, as ``resources/list`` shows it
+    (SKL-8), made with the build. ``owners`` is the plugin that serves each skill's
+    root and each prompt, agent or rule folder, by URI, made with the build: what a
+    read's labels are looked up in.
     """
 
     admitted: tuple[Plugin, ...]
@@ -1122,7 +1123,8 @@ def _owners(
     materials: Iterable[_Material],
 ) -> Mapping[str, Plugin]:
     """The plugin that owns each skill's root, of the skills ``catalogue`` holds, and
-    each prompt or agent folder of ``materials``: the first plugin with a file in it."""
+    each prompt, agent or rule folder of ``materials``: the first plugin with a file in
+    it."""
     owners: dict[str, Plugin] = {}
     for served in admitted:
         for key in served.catalogue:
@@ -1148,8 +1150,8 @@ def _pattern(scheme: str, rel: Sequence[str]) -> str:
 
 def _labels(build: _Build, uri: str) -> _ReadLabels | None:
     """The labels of a read of ``uri``, or None when it is not the build's: a served
-    prompt or agent file, or anything strictly below a skill's root or a served folder.
-    It reads ``build.files`` and ``build.owners`` only."""
+    prompt, agent or rule file, or anything strictly below a skill's root or a served
+    folder. It reads ``build.files`` and ``build.owners`` only."""
     scheme, sep, rest = uri.partition("://")
     if not sep:
         return None
@@ -1678,8 +1680,8 @@ class _Rewrite:
         folders: Mapping[str, tuple[dict, ...]],
         files: Mapping[str, _Material],
     ) -> dict[str, TextResource | None]:
-        """Each prompt and agent folder's ``_index.md`` and ``_index.json``, rendered
-        from ``folders`` and rewritten; None for one that failed (PLUG-68).
+        """Each prompt, agent and rule folder's ``_index.md`` and ``_index.json``,
+        rendered from ``folders`` and rewritten; None for one that failed (PLUG-68).
 
         Its site is the first plugin of ``files`` with a file in the folder, at the
         folder's path in it: the file's folder, less one segment for each folder
@@ -2223,7 +2225,7 @@ class Plugins:
         """A build of what ``view`` admits of ``state``, from what was read: it never
         reads the disk. With no rewriter it serves the objects read; with any, the
         rewritten text, and each folder's indexes, rendered now. Either way it holds
-        each prompt and agent file and their folders (PLUG-66, PLUG-68)."""
+        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68)."""
         chain = self._chain(key)
         prefix = self._prefix_of(key)
         admitted = tuple(s for s in state.current if view.admits(s.plugin))
@@ -2475,7 +2477,7 @@ class Plugins:
                 where = location.relative_to(base).as_posix()
                 skill_dirs[key] = "" if where == "." else where
                 by_name.setdefault(skill.name, uri)
-        # The server is already a scope for prompts and agents: only an explicit
+        # The server is already a scope for prompts, agents and rules: only an explicit
         # namespace other than its own is a prefix, and only its first segment
         # (PLUG-63).
         own = prefix == self._server.name

@@ -13,9 +13,11 @@ import re
 import pytest
 from fastmcp import Context
 from fastmcp.exceptions import NotFoundError
-from gateway_server import kit, over_http
+from gateway_server import KIT_TREE, kit, over_http
+from plugin_server import write
 from skill_server import DIRECTORY, request
 
+from kubed.mcp import QuickMCP
 from kubed.mcp.gateway import _as_sent, _plain, _TakeThePrefix, prefixed, unprefixed
 from kubed.mcp.protocol import MCPError, Middleware
 from kubed.mcp.skills import FolderNotFound
@@ -29,6 +31,7 @@ pytestmark = pytest.mark.unit
         ("kb+skill://lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
         ("kb+prompt://lib/ask.md", "kb+", "prompt://lib/ask.md"),
         ("kb+agent://lib/scout.md", "kb+", "agent://lib/scout.md"),
+        ("kb+rule://lib/yaml.md", "kb+", "rule://lib/yaml.md"),
         ("xx+skill://lib/guide/SKILL.md", "kb+", "xx+skill://lib/guide/SKILL.md"),
         ("kb+skill://lib/guide/SKILL.md", None, "kb+skill://lib/guide/SKILL.md"),
         (
@@ -202,11 +205,37 @@ async def test_the_providers_are_asked_the_plain_address(
 
 # An address in served text: up to whitespace or a closing bracket or quote, less the
 # punctuation that ends a sentence.
+RULE_TREE = {
+    **KIT_TREE,
+    "rules/yaml.md": (
+        "---\ndescription: See skill://lib/guide/SKILL.md.\n---\n"
+        "Read rule://lib/yaml.md.\n"
+    ),
+}
+
+
+def _with_a_rule(tmp_path):
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(write(tmp_path / "kit", RULE_TREE), namespace="lib")
+    return mcp
+
+
 _KB_ADDRESS = re.compile(r"kb\+skill://[^\s\"'<>()\[\]`]+")
 
 
 def _addresses(text: str) -> set[str]:
     return {found.rstrip(".,;:") for found in _KB_ADDRESS.findall(text)}
+
+
+async def test_a_prefixed_rule_reads(tmp_path):  # Review Focus 5
+    async with over_http(_with_a_rule(tmp_path), header="kb+") as client:
+        plain = await request(client, "resources/read", uri="rule://lib/yaml.md")
+        for sent in ("kb+rule://lib/yaml.md", "kb+rule://lib/x/../yaml.md"):
+            got = await request(client, "resources/read", uri=sent)
+            assert got["contents"][0]["text"] == plain["contents"][0]["text"], sent
+            assert got["contents"][0]["uri"] == sent
+        with pytest.raises(MCPError):
+            await request(client, "resources/read", uri="kb+rule://lib/%2Fyaml.md")
 
 
 async def test_every_address_in_the_served_text_reads(tmp_path):
@@ -360,6 +389,7 @@ def test_any_other_error_names_the_address_as_sent():
         ("kb+skill://lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
         ("kb+prompt://lib/ask.md", "kb+", "prompt://lib/ask.md"),
         ("kb+agent://lib/scout.md", "kb+", "agent://lib/scout.md"),
+        ("kb+rule://lib/yaml.md", "kb+", "rule://lib/yaml.md"),
         ("a.b-c+skill://x", "a.b-c+", "skill://x"),
         ("xx+skill://lib/guide/SKILL.md", "kb+", "xx+skill://lib/guide/SKILL.md"),
         ("kb+skill://lib/guide/SKILL.md", None, "kb+skill://lib/guide/SKILL.md"),

@@ -2314,6 +2314,21 @@ async def test_a_plugin_file_read_under_a_prefix_is_labelled_without_it(
     ]
 
 
+async def test_a_rule_read_is_labelled_by_its_template(metered, tmp_path) -> None:
+    mcp = QuickMCP(
+        "kit-rules",
+        header_prefix="Kb",
+        config={"telemetry": TelemetrySettings(otel=True)},
+    )
+    tree = {**KIT_TREE, "rules/yaml.md": "---\ndescription: Y.\n---\nYaml.\n"}
+    mcp.add_plugin(write(tmp_path / "kit", tree), namespace="lib")
+    async with over_http(mcp, headers={"Kb-Resource-Prefix": "kb+"}) as client:
+        await client.read_resource("kb+rule://lib/yaml.md")
+    assert labelled(duration_points(metered, "kit-rules")) == [
+        (("rule://{library}/{path}", "lib", "kit"), 1)
+    ]
+
+
 async def test_a_read_through_the_tool_is_a_call_and_a_read(metered, tmp_path) -> None:
     from kubed.mcp import DeliverySettings
 
