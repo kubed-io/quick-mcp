@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
@@ -12,7 +13,7 @@ from starlette.routing import Route
 if TYPE_CHECKING:
     from .app import QuickMCP
 
-__all__ = ["tool"]
+__all__ = ["Param", "tool"]
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -35,6 +36,21 @@ Shape = type | dict[str, Any] | _ToolSchema
 
 
 @dataclass(frozen=True)
+class Param:
+    """A query or header parameter of a route.
+
+    ``schema`` is what a ``body`` takes: a model class, a type pydantic can describe or
+    a JSON Schema dict.
+    """
+
+    name: str
+    in_: str = "query"
+    schema: Shape = str
+    required: bool = False
+    description: str | None = None
+
+
+@dataclass(frozen=True)
 class _Route:
     """One declared route."""
 
@@ -45,6 +61,7 @@ class _Route:
     response: Shape | None = None
     responses: Mapping[int, tuple[str, Shape | None]] = field(default_factory=dict)
     errors: Mapping[int, str] = field(default_factory=dict)
+    parameters: tuple[Param, ...] = ()
     tags: tuple[str, ...] = ()
     public: bool = False
     include_in_schema: bool = True
@@ -80,10 +97,29 @@ def _declare(
 ) -> F:
     """Serves ``fn`` at ``path`` through ``custom_route`` and records it."""
     given = [method] if isinstance(method, str) else list(method)
+    if not given:
+        raise ValueError("route needs at least one method")
     methods = tuple(m.upper() for m in given)
     for m in methods:
         if m not in _METHODS:
             raise ValueError(f"route method '{m}' is not one of {', '.join(_METHODS)}")
+    seen: set[str] = set()
+    for m in methods:
+        if m in seen:
+            raise ValueError(f"route {m} {path} is declared twice")
+        seen.add(m)
+    in_path = set(re.findall(r"{(\w+)(?::\w+)?}", path))
+    named: set[tuple[str, str]] = set()
+    for param in fields.get("parameters", ()):
+        if param.in_ not in ("query", "header"):
+            raise ValueError(
+                f"parameter '{param.name}' is in '{param.in_}', not query or header"
+            )
+        if (param.in_, param.name) in named:
+            raise ValueError(f"parameter {param.in_} '{param.name}' is declared twice")
+        named.add((param.in_, param.name))
+        if param.name in in_path:
+            raise ValueError(f"parameter '{param.name}' is also a path parameter")
     held = {(m, r.path) for r in mcp._routes.routes for m in r.methods}
     for m in methods:
         if (m, path) in held:

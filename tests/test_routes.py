@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.websockets import WebSocket
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.openapi import _ToolSchema, _unlisted, tool
+from kubed.mcp.openapi import Param, _ToolSchema, _unlisted, tool
 
 pytestmark = pytest.mark.unit
 
@@ -124,3 +124,59 @@ def test_a_distribution_is_read_only_and_defaults_to_none():
     assert mcp.distribution == "kubed-mcp"
     with pytest.raises(AttributeError):
         mcp.distribution = "x"  # type: ignore[misc]
+
+
+def test_parameters_and_a_media_type_are_recorded():
+    mcp = QuickMCP("t", environ={})
+    params = [Param("page", schema=int), Param("X-Id", "header", required=True)]
+    mcp.route("POST", "/up", parameters=params, media_type="multipart/form-data")(
+        handler
+    )
+    (route,) = mcp._routes.routes
+    assert route.parameters == tuple(params)
+    assert route.media_type == "multipart/form-data"
+    assert route.parameters[0].in_ == "query"
+
+
+@pytest.mark.parametrize(
+    ("params", "path", "message"),
+    [
+        ([Param("a", "cookie")], "/x", "not query or header"),
+        ([Param("a"), Param("a")], "/x", "declared twice"),
+        ([Param("id")], "/x/{id}", "also a path parameter"),
+        ([Param("id")], "/x/{id:int}", "also a path parameter"),
+    ],
+)
+def test_a_bad_parameter_is_refused(params, path, message):
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(ValueError, match=message):
+        mcp.route("GET", path, parameters=params)(handler)
+    assert mcp._routes.routes == []
+
+
+def test_the_same_name_in_query_and_header_is_allowed():
+    mcp = QuickMCP("t", environ={})
+    mcp.route("GET", "/x", parameters=[Param("a"), Param("a", "header")])(handler)
+    assert len(mcp._routes.routes) == 1
+
+
+def test_a_method_repeated_in_one_call_is_refused():
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(ValueError, match="route GET /x is declared twice"):
+        mcp.route(["GET", "get"], "/x")(handler)
+    assert mcp._routes.routes == []
+
+
+def test_an_empty_method_list_is_refused():
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(ValueError, match="at least one method"):
+        mcp.route([], "/x")(handler)
+    assert mcp._routes.routes == []
+
+
+async def test_a_route_left_out_of_the_schema_is_still_served():
+    mcp = QuickMCP("t", environ={})
+    mcp.route("GET", "/admin", include_in_schema=False)(handler)
+    assert mcp._routes.routes[0].include_in_schema is False
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        assert (await http.get("/admin")).status_code == 200

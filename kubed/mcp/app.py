@@ -52,7 +52,7 @@ from .delivery import (
     _ResolveScope,
 )
 from .gateway import _TakeThePrefix
-from .openapi import Shape, _declare, _Routes
+from .openapi import Param, Shape, _declare, _Routes
 from .plugins import (
     AgentMeta,
     CommandReader,
@@ -419,6 +419,8 @@ class QuickMCP:
         response: Shape | None = None,
         responses: Mapping[int, tuple[str, Shape | None]] | None = None,
         errors: Mapping[int, str] | None = None,
+        parameters: Sequence[Param] = (),
+        media_type: str = "application/json",
         tags: Sequence[str] = (),
         public: bool = False,
         include_in_schema: bool = True,
@@ -429,9 +431,13 @@ class QuickMCP:
 
         ``method`` is one HTTP method or a list, upper-cased. One that isn't GET, POST,
         PUT, PATCH, DELETE or OPTIONS raises ``ValueError``, as does a method and path
-        declared twice. ``body`` and ``response`` are a pydantic type, a JSON schema
-        dict or ``tool(name)``; ``responses`` maps a status to ``(description, shape)``
-        and ``errors`` a status to its description. The decorator returns the handler.
+        declared twice (within one call too) or no method at all. ``body`` and
+        ``response`` are a pydantic type, a JSON schema dict or ``tool(name)``;
+        ``responses`` maps a status to ``(description, shape)`` and ``errors`` a status
+        to its description. ``parameters`` are the query and header ``Param`` s beside
+        the path's own: an ``in_`` that isn't query or header, a name repeated within
+        one ``in_`` or one that is also a path parameter raises ``ValueError``.
+        ``media_type`` is the body's. The decorator returns the handler.
         """
 
         def decorator(fn: F) -> F:
@@ -444,6 +450,8 @@ class QuickMCP:
                 response=response,
                 responses={} if responses is None else dict(responses),
                 errors={} if errors is None else dict(errors),
+                parameters=tuple(parameters),
+                media_type=media_type,
                 tags=tuple(tags),
                 public=public,
                 include_in_schema=include_in_schema,
