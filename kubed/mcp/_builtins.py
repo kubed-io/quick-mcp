@@ -32,11 +32,17 @@ if TYPE_CHECKING:
 
 
 def _scheme(url: str) -> str:
-    """The store URL's scheme, ``memory``, ``redis`` or ``rediss``; anything else is a
-    ``ValueError`` naming it."""
+    """The store URL's scheme, one of the group ``stores.mcp.kubed.io``'s names; any
+    other is a ``ValueError`` listing the installed ones."""
+    from .store import STORES
+
     scheme = url.partition("://")[0] if "://" in url else ""
-    if scheme not in ("memory", "redis", "rediss"):
-        raise ValueError(f"unknown scheme {scheme!r}; use memory:// or redis://")
+    names = [f"{name}://" for name in STORES.names]
+    if scheme not in STORES.names:
+        listed = (
+            ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
+        )
+        raise ValueError(f"unknown scheme {scheme!r}; use {listed}")
     return scheme
 
 
@@ -511,14 +517,14 @@ class _StoreComponent(Component):
         mcp.singleton(Bus, lambda: Bus(url, prefix=prefix))
 
     async def start(self, section: BaseModel | None) -> None:
-        from .store import _masked
+        from .store import STORES, _masked
 
         settings = cast("StoreSettings", section)
         url = settings.url.get_secret_value()
         logging.getLogger("kubed.mcp.store").info(
             "store: %s, prefix %s", _masked(url), settings.prefix or self._name
         )
-        if _scheme(url) != "memory":
+        if STORES.for_url(url).closes:
             # Entered here, so an unreachable server fails the boot.
             await self._container.resolve(self._store)
 

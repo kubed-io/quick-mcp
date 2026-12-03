@@ -142,7 +142,15 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
-    "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
+    "kubed.mcp.store": {
+        "Engine",
+        "MemoryEngine",
+        "RedisEngine",
+        "STORES",
+        "Store",
+        "StoreConflict",
+        "StoreUnavailable",
+    },
     "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
 }
 
@@ -288,7 +296,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
-        ("kubed.mcp.store", set(), {"_builtins"}),
+        ("kubed.mcp.store", set(), {"_builtins", "entrypoints"}),
         ("kubed.mcp.bus", set(), {"_builtins", "store"}),
     ],
 )

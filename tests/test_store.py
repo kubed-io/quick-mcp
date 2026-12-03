@@ -146,7 +146,7 @@ async def test_a_value_that_does_not_parse_reads_as_missing(store, caplog):
     "url", ["http://example.com", "redis+sentinel://example.com", "memory", ""]
 )
 def test_an_unknown_scheme_is_refused(url):
-    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory:// or redis://"):
+    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"):
         Store(url, prefix="p")
 
 
@@ -452,3 +452,84 @@ async def test_keys_yields_each_once(store):
 async def test_keys_refuses_a_prefix_that_is_not_a_string(store):
     with pytest.raises(TypeError):
         await _listed(store, 1)
+
+
+# --- the engines are the group stores.mcp.kubed.io (ENT-11) ---
+
+
+def test_the_three_builtin_schemes_are_the_groups_names():  # ENT-11
+    from kubed.mcp.store import STORES
+
+    assert STORES.names == ("memory", "redis", "rediss")
+
+
+def test_the_builtin_entries_are_in_the_distributions_metadata():  # ENT-11
+    from importlib import metadata
+
+    points = metadata.entry_points(group="stores.mcp.kubed.io")
+    assert {p.name for p in points} == {"memory", "redis", "rediss"}
+    assert {p.dist.name for p in points} == {"kubed-mcp"}
+
+
+def test_an_unknown_scheme_lists_the_installed_schemes():  # STO-2, ENT-11
+    from kubed.mcp import StoreSettings
+
+    with pytest.raises(
+        ValueError, match=r"unknown scheme 'amqp'; use memory://, redis:// or rediss://"
+    ):
+        StoreSettings(url="amqp://x")
+
+
+def test_the_engines_name_their_schemes():  # ENT-11
+    from kubed.mcp.store import STORES, Engine, MemoryEngine, RedisEngine
+
+    assert issubclass(MemoryEngine, Engine) and issubclass(RedisEngine, Engine)
+    assert STORES.for_url("memory://") is MemoryEngine
+    assert STORES.for_url("redis://h") is RedisEngine
+    assert STORES.for_url("rediss://h") is RedisEngine
+    assert not MemoryEngine.closes and RedisEngine.closes
+
+
+async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-memcache",
+        "stores.mcp.kubed.io",
+        {"memcache": "@eng:CacheEngine"},
+        eng="""
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("memcache",)
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    group = Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+    monkeypatch.setattr(module, "STORES", group)
+    assert "memcache" in group.names
+    async with Store("memcache://x", prefix="p") as store:
+        await store.put("k", 1)
+        assert await store.get("k") == 1
+    for name in [n for n in sys.modules if n.startswith(prefix)]:
+        del sys.modules[name]
+
+
+def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "from kubed.mcp.store import StoreSettings, STORES\n"
+        "StoreSettings(url='redis://x'); STORES.names\n"
+        "bad = [m for m in ('redis', 'burner_redis') if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr

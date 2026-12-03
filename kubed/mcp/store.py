@@ -21,8 +21,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from ._builtins import StoreSettings, _scheme
+from .entrypoints import Group
 
-__all__ = ["Store", "StoreConflict", "StoreSettings", "StoreUnavailable"]
+__all__ = [
+    "STORES",
+    "Engine",
+    "MemoryEngine",
+    "RedisEngine",
+    "Store",
+    "StoreConflict",
+    "StoreSettings",
+    "StoreUnavailable",
+]
 
 _log = logging.getLogger("kubed.mcp.store")
 
@@ -107,29 +117,79 @@ def _masked(url: str) -> str:
     return f"{scheme}://{authority}{path}{mark}{query}"
 
 
-async def _engine(url: str) -> Any:
-    """The client for ``url``: the shared burner-redis of this event loop on
-    ``memory://``, a new ``redis.asyncio`` client on ``redis://``, which the caller
-    closes."""
-    if _scheme(url) != "memory":
+class Engine:
+    """What a store engine is: the client a ``Store`` and ``Bus`` talk to.
+
+    A distribution registers a subclass in the entry-point group
+    ``stores.mcp.kubed.io``, named by each of its ``schemes``.
+    """
+
+    schemes: tuple[str, ...] = ()
+    # True when each ``Store`` owns its client and closes it on exit.
+    closes: bool = False
+
+    @classmethod
+    def check(cls) -> None:
+        """Import what the engine needs, or raise ``ImportError``."""
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
+        """The client for ``url``."""
+        raise NotImplementedError
+
+
+class MemoryEngine(Engine):
+    """The shared burner-redis of this event loop, one per URL."""
+
+    schemes = ("memory",)
+
+    @classmethod
+    def check(cls) -> None:
+        import burner_redis  # noqa: F401
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
+        import burner_redis
+
+        for key, (loop, client) in list(_engines.items()):
+            if loop.is_closed():
+                del _engines[key]
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+        running = asyncio.get_running_loop()
+        entry = _engines.get((url, id(running)))
+        if entry is None or entry[0] is not running:
+            entry = _engines[(url, id(running))] = (running, burner_redis.BurnerRedis())
+        return entry[1]
+
+
+class RedisEngine(Engine):
+    """A new ``redis.asyncio`` client, which the caller closes."""
+
+    schemes = ("redis", "rediss")
+    closes = True
+
+    @classmethod
+    def check(cls) -> None:
+        import redis.asyncio  # noqa: F401
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
         import redis.asyncio
 
         try:
             return redis.asyncio.Redis.from_url(url)
         except ValueError:  # redis-py's text can quote part of the password
             raise ValueError(f"the store URL {_masked(url)} can't be read") from None
-    import burner_redis
 
-    for key, (loop, client) in list(_engines.items()):
-        if loop.is_closed():
-            del _engines[key]
-            with contextlib.suppress(Exception):
-                await client.aclose()
-    running = asyncio.get_running_loop()
-    entry = _engines.get((url, id(running)))
-    if entry is None or entry[0] is not running:
-        entry = _engines[(url, id(running))] = (running, burner_redis.BurnerRedis())
-    return entry[1]
+
+STORES = Group("stores.mcp.kubed.io", base=Engine, scheme_attr="schemes", required=True)
+
+
+async def _engine(url: str) -> Any:
+    """The client for ``url``, from the engine its scheme names in ``STORES``."""
+    _scheme(url)
+    return await STORES.for_url(url).open(url)
 
 
 def _ex(ttl: float | None) -> int | None:
@@ -196,24 +256,22 @@ class Store:
     KEEP: Any = _Sentinel("Store.KEEP")
 
     def __init__(self, url: str, *, prefix: str) -> None:
-        scheme = _scheme(url)
+        _scheme(url)
+        engine = STORES.for_url(url)
         try:
-            if scheme == "memory":
-                import burner_redis  # noqa: F401
-            else:
-                import redis.asyncio  # noqa: F401
+            engine.check()
         except ImportError:
             raise ImportError("the store needs kubed-mcp[store]") from None
         self._url = url
         self._prefix = prefix
-        self._scheme = scheme
+        self._closes = engine.closes
         self._client: Any = None
         self._reported: set[str] = set()
 
     async def __aenter__(self) -> Store:
         async with self._guard():
             self._client = await _engine(self._url)
-            if self._scheme != "memory":
+            if self._closes:
                 try:
                     await self._client.ping()
                 except BaseException:
@@ -226,7 +284,7 @@ class Store:
 
     async def _close(self) -> None:
         client, self._client = self._client, None
-        if client is not None and self._scheme != "memory":
+        if client is not None and self._closes:
             with contextlib.suppress(Exception):
                 await client.aclose()
 
@@ -237,7 +295,7 @@ class Store:
         try:
             yield
         except Exception as error:
-            if self._scheme != "memory":
+            if self._closes:
                 from redis.exceptions import (
                     ConnectionError,
                     MaxConnectionsError,

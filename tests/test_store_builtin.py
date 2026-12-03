@@ -46,7 +46,7 @@ def test_an_unknown_scheme_is_a_load_error():
         QuickMCP("t", environ={"STORE_URL": "http://example.com"})
     text = str(raised.value)
     assert "store.url (env STORE_URL)" in text
-    assert "unknown scheme 'http'; use memory:// or redis://" in text
+    assert "unknown scheme 'http'; use memory://, redis:// or rediss://" in text
     assert "example.com" not in text
 
 
