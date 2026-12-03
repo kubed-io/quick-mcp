@@ -241,6 +241,42 @@ async def test_a_class_factorys_string_annotations_use_its_init_globals() -> Non
     assert caller.grid is await mcp._container.resolve(Grid)
 
 
+class _CallableCaller:
+    def __call__(self, grid: Grid) -> Caller:
+        return Caller(grid)
+
+
+class _NewOnlyCaller:
+    def __new__(cls, grid: Grid) -> _NewOnlyCaller:
+        self = super().__new__(cls)
+        self.grid = grid
+        return self
+
+
+async def test_a_callable_instance_reads_its_classs_module() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, _CallableCaller())
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
+async def test_a_new_only_class_reads_its_new() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(_NewOnlyCaller, _NewOnlyCaller)
+    built = await mcp._container.resolve(_NewOnlyCaller)
+    assert built.grid is await mcp._container.resolve(Grid)
+
+
+async def test_a_partial_over_a_callable_instance_builds() -> None:
+    import functools
+
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, functools.partial(_CallableCaller()))
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
 async def test_a_parameter_annotation_that_names_nothing_is_a_name_error() -> None:
     mcp = QuickMCP("t", environ={})
 

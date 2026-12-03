@@ -81,13 +81,26 @@ def _key_of(annotation: Any) -> Any:
 
 
 def _globals_of(factory: Any) -> dict[str, Any]:
-    """The globals of the function defining ``factory``: its own, or ``__init__``'s."""
-    while isinstance(factory, functools.partial):
-        factory = factory.func
-    factory = inspect.unwrap(factory)
+    """The globals of the function the signature is read from.
+
+    A class reads ``__init__``, or ``__new__`` when only that is its own; any other
+    callable that is not a function reads its class's ``__call__``.
+    """
+    while True:
+        if isinstance(factory, functools.partial):
+            factory = factory.func
+        elif hasattr(factory, "__wrapped__"):
+            factory = inspect.unwrap(factory)
+        else:
+            break
     if inspect.isclass(factory):
-        factory = factory.__init__
-    return getattr(inspect.unwrap(factory), "__globals__", {})
+        if factory.__init__ is not object.__init__:
+            factory = factory.__init__
+        elif factory.__new__ is not object.__new__:
+            factory = factory.__new__
+    elif not (inspect.isroutine(factory) or hasattr(factory, "__globals__")):
+        factory = type(factory).__call__
+    return getattr(factory, "__globals__", {})
 
 
 def _parameters(factory: Any) -> list[inspect.Parameter]:
