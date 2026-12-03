@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 
@@ -167,3 +168,163 @@ async def test_a_refused_redis_is_unavailable_without_its_password():
     text = str(raised.value)
     assert "127.0.0.1:1" in text and "secret" not in text
     assert raised.value.__cause__ is None
+
+
+async def test_update_writes_what_fn_returns(store):
+    await store.put("k", {"n": 1})
+    assert await store.update("k", lambda v: {"n": v["n"] + 1}) == {"n": 2}
+    assert await store.get("k") == {"n": 2}
+
+
+async def test_fn_may_be_a_coroutine_function(store):
+    await store.put("k", 1)
+
+    async def fn(v):
+        await asyncio.sleep(0)
+        return v + 1
+
+    assert await store.update("k", fn) == 2
+    assert await store.get("k") == 2
+
+
+async def test_a_missing_key_is_not_passed_to_fn_without_create(store):
+    calls = []
+    assert await store.update("k", lambda v: calls.append(v) or 1) is None
+    assert calls == []
+    assert await store.get("k") is None
+
+
+async def test_create_passes_none_and_writes(store):
+    seen = []
+
+    def fn(v):
+        seen.append(v)
+        return {"by": "a"}
+
+    assert await store.update("k", fn, create=True) == {"by": "a"}
+    assert seen == [None]
+    assert await store.get("k") == {"by": "a"}
+
+
+async def test_delete_removes_the_key_and_returns_none(store):
+    await store.put("k", 1)
+    assert await store.update("k", lambda v: Store.DELETE) is None
+    assert await store.get("k") is None
+    assert await store.delete("k") is False
+
+
+async def test_keep_writes_nothing_and_returns_the_value(store):
+    await store.put("k", [1], ttl=100)
+    assert await store.update("k", lambda v: Store.KEEP, ttl=5) == [1]
+    assert await store._client.ttl(store._full("k")) > 50
+
+
+def test_the_sentinels_are_distinct_and_named():
+    assert Store.DELETE is not Store.KEEP
+    assert repr(Store.DELETE) == "Store.DELETE"
+    assert repr(Store.KEEP) == "Store.KEEP"
+
+
+async def test_fn_returning_none_is_a_type_error(store):
+    await store.put("k", 1)
+    with pytest.raises(TypeError, match=r"'k'.*Store\.DELETE.*Store\.KEEP"):
+        await store.update("k", lambda v: None)
+    assert await store.get("k") == 1
+
+
+async def test_fn_returning_what_json_refuses_writes_nothing(store):
+    await store.put("k", 1)
+    with pytest.raises(TypeError, match="'k'"):
+        await store.update("k", lambda v: (1, 2))
+    assert await store.get("k") == 1
+
+
+async def test_a_write_between_the_read_and_the_write_calls_fn_again(store):
+    await store.put("k", {"n": 1})
+    seen = []
+
+    async def fn(v):
+        seen.append(v)
+        if len(seen) == 1:
+            await store.put("k", {"n": 10})
+        return {"n": v["n"] + 1}
+
+    assert await store.update("k", fn) == {"n": 11}
+    assert seen == [{"n": 1}, {"n": 10}]
+
+
+async def test_ten_lost_races_raise_store_conflict(store):
+    await store.put("k", 0)
+    calls = []
+
+    async def fn(v):
+        calls.append(v)
+        await store.put("k", len(calls) * 100)
+        return v + 1
+
+    with pytest.raises(
+        RuntimeError, match="the store's update of 'k' lost to another writer 10 times"
+    ):
+        await store.update("k", fn)
+    assert len(calls) == 10
+
+
+async def test_a_key_deleted_between_tries_ends_with_none_without_create(store):
+    await store.put("k", 1)
+    calls = []
+
+    async def fn(v):
+        calls.append(v)
+        await store.put("k", 2)
+        await store.delete("k")
+        return v + 1
+
+    assert await store.update("k", fn) is None
+    assert calls == [1]
+
+
+async def test_two_creates_leave_one_holder(store):
+    async def claim(who):
+        return await store.update(
+            "name", lambda v: Store.KEEP if v else {"holder": who}, create=True
+        )
+
+    results = await asyncio.gather(*(claim(f"c{i}") for i in range(20)))
+    assert len({r["holder"] for r in results}) == 1
+    assert await store.get("name") == results[0]
+
+
+async def test_update_compares_the_bytes_it_read(store):
+    await store._client.set(store._full("k"), b'{"b": 1,  "a": 2}')
+    calls = []
+    assert await store.update("k", lambda v: calls.append(v) or {**v, "c": 3}) == {
+        "a": 2,
+        "b": 1,
+        "c": 3,
+    }
+    assert len(calls) == 1
+
+
+async def test_a_value_that_does_not_parse_is_replaced_only_with_create(store):
+    full = store._full("k")
+    await store._client.set(full, b"{nope")
+    calls = []
+
+    def fn(v):
+        calls.append(v)
+        return {"ok": 1}
+
+    assert await store.update("k", fn) is None
+    assert calls == []
+    assert await store._client.get(full) == b"{nope"
+    assert await store.update("k", fn, create=True) == {"ok": 1}
+    assert calls == [None]
+    assert await store.get("k") == {"ok": 1}
+
+
+async def test_update_sets_the_expiry_from_ttl(store):
+    await store.put("k", 1)
+    await store.update("k", lambda v: v + 1, ttl=100)
+    assert 0 < await store._client.ttl(store._full("k")) <= 100
+    await store.update("k", lambda v: v + 1)
+    assert await store._client.ttl(store._full("k")) == -1

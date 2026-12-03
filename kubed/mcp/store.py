@@ -15,7 +15,7 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -28,6 +28,40 @@ _log = logging.getLogger("kubed.mcp.store")
 # One memory engine per URL and event loop: burner-redis is loop-affine, so an engine
 # is never handed to a loop it was not made on.
 _engines: dict[tuple[str, int], tuple[asyncio.AbstractEventLoop, Any]] = {}
+
+_TRIES = 10
+
+# KEYS[1]  <prefix>:<key>
+# ARGV[1]  '0': expect no key; '1': expect the key to hold exactly ARGV[2]
+# ARGV[2]  the bytes read, as read ('' with '0')
+# ARGV[3]  'set' or 'del'
+# ARGV[4]  the bytes to write ('' with 'del')
+# ARGV[5]  whole seconds to EX, or '' for no expiry
+# returns  1 when written or deleted; 0 when the key no longer matches, nothing changed
+_CAS = """
+local cur = redis.call('GET', KEYS[1])
+if ARGV[1] == '0' then
+  if cur then return 0 end
+elseif cur ~= ARGV[2] then
+  return 0
+end
+if ARGV[3] == 'del' then
+  redis.call('DEL', KEYS[1])
+elseif ARGV[5] == '' then
+  redis.call('SET', KEYS[1], ARGV[4])
+else
+  redis.call('SET', KEYS[1], ARGV[4], 'EX', ARGV[5])
+end
+return 1
+"""
+
+
+class _Sentinel:
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __repr__(self) -> str:
+        return self._name
 
 
 class StoreUnavailable(RuntimeError):
@@ -121,6 +155,9 @@ class Store:
     Enter it with ``async with`` to open the client. Two stores on one ``memory://`` URL
     share records; on ``redis://`` each owns its connection.
     """
+
+    DELETE: Any = _Sentinel("Store.DELETE")
+    KEEP: Any = _Sentinel("Store.KEEP")
 
     def __init__(self, url: str, *, prefix: str) -> None:
         scheme = _scheme(url)
@@ -224,3 +261,52 @@ class Store:
         full = self._full(_key(key))
         async with self._guard():
             return bool(await self._client.delete(full))
+
+    async def update(
+        self,
+        key: str,
+        fn: Callable[[Any], Any | Awaitable[Any]],
+        *,
+        ttl: float | None = None,
+        create: bool = False,
+    ) -> Any:
+        """Replace the value at ``key`` with what ``fn`` makes of it, atomically.
+
+        ``fn`` gets the value, or None when there is none (only with ``create``), and
+        may be a coroutine function. It returns the new value, ``Store.DELETE`` to
+        remove the key, or ``Store.KEEP`` to write nothing. When another writer changes
+        the key between the read and the write, ``fn`` is called again on the new value,
+        up to ten times, then ``StoreConflict``. Returns what ``fn`` returned, the value
+        kept, or None for a missing key without ``create``.
+        """
+        full = self._full(_key(key))
+        ex = _ex(ttl)
+        for _ in range(_TRIES):
+            async with self._guard():
+                raw = await self._client.get(full)
+            value = self._read(key, raw)
+            if value is None and not create:
+                return None
+            result = fn(value)
+            if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
+                result = await result
+            if result is self.KEEP:
+                return value
+            if result is self.DELETE:
+                op, data, result = "del", b"", None
+            elif result is None:
+                raise TypeError(
+                    f"the update of {key!r} returned None; return Store.DELETE to "
+                    "remove the key or Store.KEEP to leave it"
+                )
+            else:
+                op, data = "set", _dump(key, result)
+            expect = (b"0", b"") if raw is None else (b"1", raw)
+            argv = (*expect, op, data, "" if ex is None else str(ex))
+            async with self._guard():
+                done = await self._client.eval(_CAS, 1, full, *argv)
+            if done == 1:
+                return result
+        raise StoreConflict(
+            f"the store's update of {key!r} lost to another writer {_TRIES} times"
+        )
