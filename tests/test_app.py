@@ -576,7 +576,7 @@ def test_run_hands_fastmcps_logging_to_the_server(ran) -> None:
 
 
 def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
-    monkeypatch, root_logging
+    monkeypatch, root_logging, logs_kept
 ) -> None:
     """FastMCP's own run, not a stand-in: given a log level it would put its handlers
     back on its logger for the rest of the process. The config has one; run() never

@@ -1368,11 +1368,54 @@ class Urls(Config):
         ("redis://u:p/ss@h", "redis://***@h"),
         ("redis://u:p?w#x@cache.example.com", "redis://***@cache.example.com"),
         ("redis://u:p@h1:1,h2:2/0?token=t", "redis://***@h1:1,h2:2/0?token=***"),
+        (
+            "rediss://h/0?ssl_password=x&db=1",
+            "rediss://h/0?ssl_password=***&db=1",
+        ),
+        ("https://h/?Username=bob&a=b", "https://h/?Username=***&a=b"),
+        ("https://h/?user=bob&tokens=1", "https://h/?user=bob&tokens=1"),
     ],
 )
 def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:
     line = _load([[Urls]], None, environ={"URLS_ONE": value}).boot_line
     assert line == f"config: urls.one={json.dumps(shown)} (env URLS_ONE)"
+
+
+@config("anys")
+class Anys(Config):
+    m: dict[Any, Any] = Field(default_factory=dict, env="ANYS_M")
+    b: Any = Field(None, env="ANYS_B")
+
+
+def test_a_urls_userinfo_in_a_mapping_key_is_masked() -> None:
+    environ = {"ANYS_M": '{"https://u:p@h.example.com": "x"}'}
+    line = _load([[Anys]], None, environ=environ).boot_line
+    assert "https://***@h.example.com" in line
+    assert "u:p" not in line
+
+
+@pytest.mark.parametrize("kind", [bytes, bytearray])
+def test_a_urls_userinfo_in_bytes_is_masked(kind) -> None:
+    loaded = _load([[Anys]], {"anys": {"b": kind(b"redis://u:p@h")}})
+    assert "u:p" not in loaded.boot_line
+    assert "redis://***@h" in loaded.boot_line
+
+
+def test_bytes_that_are_not_text_are_left_alone() -> None:
+    from kubed.mcp._config import _masked
+
+    assert _masked(b"\xff\xfe") == b"\xff\xfe"
+
+
+@pytest.mark.parametrize("text", ["a" * 200_000, "http://" + "a" * 200_000])
+def test_masking_a_long_string_is_linear(text) -> None:
+    import time
+
+    from kubed.mcp._config import _userinfo_masked
+
+    started = time.perf_counter()
+    assert _userinfo_masked(text) == text
+    assert time.perf_counter() - started < 1.0
 
 
 def test_a_url_at_any_depth_is_masked() -> None:

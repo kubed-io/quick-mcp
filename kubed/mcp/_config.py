@@ -13,6 +13,7 @@ import json
 import keyword
 import os
 import re
+import string
 import types
 import typing
 import warnings
@@ -1428,27 +1429,53 @@ _MASK = "**********"
 # A URL inside a string: its scheme and what follows to whitespace or the next scheme.
 # Everything from "://" to the segment's last "@" is userinfo, so a "/", "?" or "#" in a
 # password can't end it early, and an "@" in a path masks the host too: over-masked is
-# safe, leaked is not.
-_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*://"
-_URL = re.compile(rf"({_SCHEME})((?:(?!{_SCHEME})\S)*)")
-_SECRET_QUERY = re.compile(r"(?i)([?&](?:password|token)=)[^&#]*")
+# safe, leaked is not. The scan walks the "://" marks with str.find, so it is linear in
+# the string; a regex over a long run of scheme characters is quadratic.
+_SCHEME_CHARS = frozenset(string.ascii_letters + string.digits + "+.-")
+_SPACE = re.compile(r"\s")
+# A query value named username, token, or ending in password: the store's rule.
+_SECRET_QUERY = re.compile(r"(?i)([?&](?:[^&=#]*password|token|username)=)[^&#]*")
 
 
-def _url_masked(match: re.Match[str]) -> str:
-    rest = match.group(2)
-    if "@" in rest:
-        rest = "***@" + rest.rpartition("@")[2]
-    return match.group(1) + _SECRET_QUERY.sub(r"\1***", rest)
+def _schemes(text: str) -> list[tuple[int, int]]:
+    """Where each ``scheme://`` starts and where its ``://`` sits, in one pass."""
+    found, sep = [], text.find("://")
+    while sep != -1:
+        start = sep
+        while start and text[start - 1] in _SCHEME_CHARS:
+            start -= 1
+        while start < sep and text[start] not in string.ascii_letters:
+            start += 1
+        if start < sep:
+            found.append((start, sep))
+        sep = text.find("://", sep + 3)
+    return found
 
 
 def _userinfo_masked(text: str) -> str:
-    """``text`` with each URL's userinfo, and its ``password`` and ``token`` query
-    values, written as ``***``, and nothing else changed.
+    """``text`` with each URL's userinfo, and its secret query values (``username``,
+    ``token`` and any name ending in ``password``), written as ``***``, and nothing
+    else changed.
 
     Each string is searched on its own: a URL may sit anywhere in it, as in
     ``--proxy-server=http://u:p@proxy:3128``.
     """
-    return _URL.sub(_url_masked, text)
+    schemes = _schemes(text)
+    out, at = [], 0
+    for i, (start, sep) in enumerate(schemes):
+        limit = schemes[i + 1][0] if i + 1 < len(schemes) else len(text)
+        space = _SPACE.search(text, sep + 3, limit)
+        end = space.start() if space else limit
+        rest = text[sep + 3 : end]
+        if "@" in rest:
+            rest = "***@" + rest.rpartition("@")[2]
+        out += [
+            text[at:start],
+            text[start : sep + 3],
+            _SECRET_QUERY.sub(r"\1***", rest),
+        ]
+        at = end
+    return "".join([*out, text[at:]])
 
 
 def _url_like(value: object) -> bool:
@@ -1470,7 +1497,15 @@ def _mask(value: object) -> object:
             f.name: _mask(getattr(value, f.name)) for f in dataclasses.fields(value)
         }
     if isinstance(value, Mapping):
-        return {k: _mask(v) for k, v in value.items()}
+        return {
+            (_userinfo_masked(k) if isinstance(k, str) else k): _mask(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (bytes, bytearray)):
+        try:
+            return _userinfo_masked(bytes(value).decode())
+        except UnicodeDecodeError:
+            return value
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_mask(v) for v in value]
     if isinstance(value, str) or _url_like(value):

@@ -221,6 +221,13 @@ def test_a_hold_follows_a_higher_level(logs_kept) -> None:
     assert logging.getLogger(HELD).level == logging.WARNING
 
 
+def test_a_held_ancestor_floors_a_held_child(logs_kept) -> None:
+    LOGS.hold("fastmcp", "WARNING")
+    LOGS._setup(LoggingSettings(level="DEBUG"), replace_root=True)
+    assert logging.getLogger(HELD).level == logging.WARNING
+    assert logging.getLogger("fastmcp").level == logging.WARNING
+
+
 def test_a_hold_after_the_setup_applies_at_once(logs_kept) -> None:
     LOGS._setup(LoggingSettings(level="DEBUG"), replace_root=True)
     LOGS.hold("selenium.webdriver.remote.remote_connection")

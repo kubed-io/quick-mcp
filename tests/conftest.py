@@ -88,6 +88,15 @@ def logs_kept():
     from kubed.mcp.logs import HELD_LOGGERS, LIBRARY_LOGGERS, LOGS, TRAFFIC_LOGGERS
 
     saved: dict[str, tuple] = {}
+    # every logger there already is, the libraries' own levels and filters included
+    for name, existing in list(logging.root.manager.loggerDict.items()):
+        if isinstance(existing, logging.Logger):
+            saved[name] = (
+                list(existing.handlers),
+                existing.level,
+                list(existing.filters),
+                existing.propagate,
+            )
 
     def watch(name: str) -> None:
         if name in saved:

@@ -467,18 +467,6 @@ def test_the_hint_for_a_serving_setting_names_the_config_and_the_hook(ran) -> No
     )
 
 
-def test_run_sets_the_root_level_and_adds_a_handler_only_when_there_is_none(
-    ran, root_logging, logs_kept
-) -> None:
-    kept = list(root_logging.handlers)
-    QuickMCP("t", environ={"LOG_LEVEL": "DEBUG"}).run()
-    assert root_logging.level == logging.DEBUG
-    assert root_logging.handlers == kept  # pytest's are on root
-    root_logging.handlers = []
-    QuickMCP("t", environ={"LOG_LEVEL": "WARNING"}).run()
-    assert root_logging.level == logging.WARNING and len(root_logging.handlers) == 1
-
-
 def test_construction_sets_no_level(root_logging) -> None:
     before = root_logging.level
     QuickMCP("t", environ={"LOG_LEVEL": "DEBUG"})

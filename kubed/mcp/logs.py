@@ -272,7 +272,9 @@ class Logs:
         holds: dict[str, Any] = {**HELD_LOGGERS}
         for name, at in self._holds.items():
             holds[name] = max(holds.get(name, 0), at)
-        for name, at in holds.items():
+        for name, held in holds.items():
+            # a held ancestor's floor covers its children, so the child takes the max
+            at = max([held, *(a for k, a in holds.items() if name.startswith(k + "."))])
             logger = logging.getLogger(name)
             own = settings.levels.get(name, logging.NOTSET)
             logger.setLevel(logging.NOTSET)  # its own old level isn't one to follow
