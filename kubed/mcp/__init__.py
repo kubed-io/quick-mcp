@@ -7,9 +7,9 @@ Protocol plumbing is in ``kubed.mcp.protocol``, auth in ``kubed.mcp.auth`` and t
 request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``DeliverySettings``, ``Field``,
-``LoadedConfig``, ``LoggingSettings``, ``NoDecode``, ``ServingSettings``, ``Source``,
-``TelemetrySettings``, ``config``, ``config_schema`` and ``load_config`` resolves on
-first use, so importing
+``LoadedConfig``, ``LoggingSettings``, ``Logs``, ``NoDecode``, ``ServingSettings``,
+``Source``, ``TelemetrySettings``, ``config``, ``config_schema`` and ``load_config``
+resolves on first use, so importing
 ``kubed.mcp`` loads no FastMCP until one of them is used, and a config module can
 declare its sections and components and write their schema without loading FastMCP.
 """
@@ -32,7 +32,7 @@ from ._config import (
     load_config,
 )
 from .components import Component
-from .logs import LoggingSettings
+from .logs import LoggingSettings, Logs
 from .telemetry import TelemetrySettings
 
 if TYPE_CHECKING:
@@ -78,6 +78,7 @@ __all__ = [
     "Inject",
     "LoadedConfig",
     "LoggingSettings",
+    "Logs",
     "Middleware",
     "NoDecode",
     "NotFoundError",

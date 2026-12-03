@@ -16,7 +16,7 @@ from pydantic import BaseModel, field_validator
 
 from ._config import Config, Field, config
 from .components import Component
-from .logs import LoggingSettings
+from .logs import LOGS, LoggingSettings, Logs
 from .telemetry import (
     TelemetrySettings,
     _call_metrics,
@@ -183,6 +183,10 @@ class _LoggingComponent(Component):
     """Takes ``logging``, which ``QuickMCP`` and ``run()`` read: nothing else."""
 
     section = LoggingSettings
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        # One per process: two servers share it, and Inject[Logs] is it.
+        mcp.singleton(Logs, instance=LOGS)
 
 
 def _builtin_components(

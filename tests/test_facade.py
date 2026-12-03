@@ -100,6 +100,7 @@ OWN = {
         "Inject",
         "LoadedConfig",
         "LoggingSettings",
+        "Logs",
         "NoDecode",
         "QuickMCP",
         "ServingSettings",

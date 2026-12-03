@@ -73,3 +73,48 @@ def root_logging(monkeypatch):
     level = root.level
     yield root
     root.setLevel(level)
+
+
+@pytest.fixture
+def logs_kept():
+    """A test that runs the logging setup: root's and the libraries' handlers, levels,
+    filters and ``propagate`` come back after it, and ``LOGS`` forgets everything.
+
+    Take it before the loggers the test names are touched: ``logs_kept.watch(name)``
+    adds one the fixture doesn't know.
+    """
+    import fastmcp  # noqa: F401  (its handler exists before the snapshot)
+
+    from kubed.mcp.logs import HELD_LOGGERS, LIBRARY_LOGGERS, LOGS, TRAFFIC_LOGGERS
+
+    saved: dict[str, tuple] = {}
+
+    def watch(name: str) -> None:
+        if name in saved:
+            return
+        lg = logging.getLogger(name)
+        saved[name] = (list(lg.handlers), lg.level, list(lg.filters), lg.propagate)
+
+    class Kept:
+        pass
+
+    Kept.watch = staticmethod(watch)  # type: ignore[attr-defined]
+    root = logging.getLogger()
+    root_state = (list(root.handlers), root.level)
+    for name in (*LIBRARY_LOGGERS, *TRAFFIC_LOGGERS, *HELD_LOGGERS):
+        watch(name)
+    LOGS._reset()
+    yield Kept
+    LOGS._reset()
+    root.handlers[:] = root_state[0]
+    root.setLevel(root_state[1])
+    for name, lg in list(logging.root.manager.loggerDict.items()):
+        if name not in saved and isinstance(lg, logging.Logger):
+            lg.setLevel(logging.NOTSET)  # the test's own: a level and filters it set
+            lg.filters[:] = []
+    for name, (handlers, level, filters, propagate) in saved.items():
+        lg = logging.getLogger(name)
+        lg.handlers[:] = handlers
+        lg.setLevel(level)
+        lg.filters[:] = filters
+        lg.propagate = propagate

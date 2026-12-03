@@ -52,7 +52,7 @@ from .delivery import (
     _ResolveScope,
 )
 from .gateway import _TakeThePrefix
-from .logs import LoggingSettings
+from .logs import LOGS, LoggingSettings, Logs
 from .plugins import (
     AgentMeta,
     CommandReader,
@@ -172,18 +172,6 @@ def _with_teardown(
             await container.aclose()
 
     return run
-
-
-def quiet_fastmcp_logging() -> None:
-    """FastMCP's own handlers go, and its records reach the server's handlers instead.
-
-    FastMCP puts a Rich handler on its logger at import and stops it propagating, so
-    whatever logging a server configures never sees it.
-    """
-    logger = logging.getLogger("fastmcp")
-    for handler in list(logger.handlers):
-        logger.removeHandler(handler)
-    logger.propagate = True
 
 
 def _refuse_serving_options(
@@ -436,6 +424,11 @@ class QuickMCP:
         if self._serving:
             raise RuntimeError(_AUTH_FIXED)
         self.server.auth = provider
+
+    @property
+    def logs(self) -> Logs:
+        """The process's logging, ``kubed.mcp.Logs``: every server shares it."""
+        return LOGS
 
     @property
     def config(self) -> Config:
@@ -731,8 +724,8 @@ class QuickMCP:
 
         Its ``transport``, ``host`` and ``port`` come from the loaded config, so from
         ``config=``, or the file, env vars and flags the server was built with. Its
-        ``logging.level`` is set on the root logger, which gets
-        ``logging.basicConfig()``'s handler first only when it has none.
+        ``logging`` section is set up as ``Logs`` does: root's level, and
+        the stderr handler and format only when root has no handler.
 
         ``http_options`` go to FastMCP's HTTP transport (``path``, ``middleware``,
         ``uvicorn_config``) and are not used on stdio. On HTTP, ``uvicorn_config``
@@ -755,11 +748,7 @@ class QuickMCP:
         logs = cast(LoggingSettings, self._provided[LoggingSettings])
         _refuse_serving_options(serving, logs, http_options)
         self._serving_starts()
-        root = logging.getLogger()
-        if not root.handlers:
-            logging.basicConfig()
-        root.setLevel(logs.level)
-        quiet_fastmcp_logging()
+        LOGS._setup(logs, replace_root=False)
         if serving.transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
