@@ -32,17 +32,20 @@ if TYPE_CHECKING:
 
 
 def _scheme(url: str) -> str:
-    """The store URL's scheme, one of the group ``stores.mcp.kubed.io``'s names; any
-    other is a ``ValueError`` listing the installed ones."""
+    """The store URL's scheme, one the group ``stores.mcp.kubed.io`` answers: an entry
+    name, else a scheme an engine lists. Any other is a ``ValueError`` listing the
+    installed names."""
     from .store import STORES
 
     scheme = url.partition("://")[0] if "://" in url else ""
-    names = [f"{name}://" for name in STORES.names]
-    if scheme not in STORES.names:
+    try:
+        STORES.for_url(url)
+    except LookupError:
+        names = [f"{name}://" for name in STORES.names]
         listed = (
             ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
         )
-        raise ValueError(f"unknown scheme {scheme!r}; use {listed}")
+        raise ValueError(f"unknown scheme {scheme!r}; use {listed}") from None
     return scheme
 
 

@@ -505,18 +505,80 @@ async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
         from kubed.mcp.store import MemoryEngine
 
         class CacheEngine(MemoryEngine):
-            schemes = ("memcache",)
+            schemes = ("mc", "memcached")
         """,
     )
     installed(monkeypatch, tmp_path)
-    group = Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+    group = Group(
+        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
+    )
     monkeypatch.setattr(module, "STORES", group)
-    assert "memcache" in group.names
-    async with Store("memcache://x", prefix="p") as store:
-        await store.put("k", 1)
-        assert await store.get("k") == 1
-    for name in [n for n in sys.modules if n.startswith(prefix)]:
-        del sys.modules[name]
+    try:
+        assert "memcache" in group.names
+        # entry name and a scheme the engine lists, neither imported to validate memory
+        for url in ("memcache://x", "mc://x"):
+            async with Store(url, prefix="p") as store:
+                await store.put("k", 1)
+                assert await store.get("k") == 1
+        with pytest.raises(ValueError, match=r"unknown scheme 'amqp'; use .*memcache://"):
+            Store("amqp://x", prefix="p")
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+def test_a_missing_dependency_names_a_third_party_engine(tmp_path, monkeypatch):
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-needy",
+        "stores.mcp.kubed.io",
+        {"needy": "@eng:NeedyEngine"},
+        eng="""
+        from kubed.mcp.store import MemoryEngine
+
+        class NeedyEngine(MemoryEngine):
+            @classmethod
+            def check(cls):
+                import not_installed_anywhere  # noqa: F401
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        module, "STORES", Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+    )
+    try:
+        with pytest.raises(ImportError) as raised:
+            Store("needy://x", prefix="p")
+        text = str(raised.value)
+        assert "NeedyEngine" in text and "kubed-needy" in text
+        assert "not_installed_anywhere" in text and "kubed-mcp[store]" not in text
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+def test_the_store_group_is_required(monkeypatch):  # ENT-2, ENT-11
+    from importlib import metadata
+
+    from kubed.mcp import StoreSettings
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    monkeypatch.setattr(metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(
+        module, "STORES", Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+    )
+    for build in (
+        lambda: Store("memory://", prefix="p"),
+        lambda: StoreSettings(url="memory://"),
+    ):
+        with pytest.raises(RuntimeError, match="install this server's distribution"):
+            build()
 
 
 def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3

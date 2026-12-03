@@ -183,6 +183,16 @@ class RedisEngine(Engine):
             raise ValueError(f"the store URL {_masked(url)} can't be read") from None
 
 
+def _dist_of(engine: type) -> str:
+    """The distribution that registers ``engine`` in ``STORES``, for a message."""
+    from importlib import metadata
+
+    for point in metadata.entry_points(group=STORES.name):
+        if point.value.partition(":")[0] == engine.__module__ and point.dist:
+            return point.dist.name
+    return "an added engine"
+
+
 STORES = Group("stores.mcp.kubed.io", base=Engine, scheme_attr="schemes", required=True)
 
 
@@ -260,8 +270,13 @@ class Store:
         engine = STORES.for_url(url)
         try:
             engine.check()
-        except ImportError:
-            raise ImportError("the store needs kubed-mcp[store]") from None
+        except ImportError as error:
+            if engine.__module__ == __name__:
+                raise ImportError("the store needs kubed-mcp[store]") from None
+            raise ImportError(
+                f"the store engine {engine.__qualname__} ({_dist_of(engine)}) "
+                f"can't import {error.name or 'a dependency'}"
+            ) from None
         self._url = url
         self._prefix = prefix
         self._closes = engine.closes
