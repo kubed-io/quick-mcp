@@ -64,6 +64,8 @@ test = [
   "pytest",
   "pytest-asyncio",
   "ruff",
+  # The suite validates every OpenAPI document it builds.
+  "openapi-spec-validator",
   # The suite checks the keywords it passes against the real pyroscope configure.
   "kubed-mcp[telemetry]",
 ]
