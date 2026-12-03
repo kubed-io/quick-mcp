@@ -13,7 +13,7 @@ import copy
 import functools
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, nullcontext, suppress
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -26,7 +26,7 @@ from mcp.shared.exceptions import MCPError
 from ._builtins import StoreSettings, _scheme
 from ._config import Config, Field, config
 from .components import Component
-from .container import TRANSIENT, WORKER, Recipe, name_of
+from .container import SINGLETON, WORKER, Recipe, name_of
 from .protocol import INTERNAL_ERROR
 
 if TYPE_CHECKING:
@@ -39,10 +39,17 @@ __all__ = ["Docket", "TasksComponent", "TasksSettings"]
 
 _log = logging.getLogger("kubed.mcp.tasks")
 
-# The FastMCP this module reaches into where FastMCP has no argument: the encryption
-# key (``fastmcp_tasks.settings.tasks_settings.encryption_key``, process-wide) and the
-# worker's scheduling resolution (``server._worker.scheduling_resolution``). A test for
-# each fails when FastMCP moves it.
+# The FastMCP and Starlette this module reaches into where they have no argument; a test
+# for each fails when one moves:
+# - the encryption key (``fastmcp_tasks.settings.tasks_settings.encryption_key``,
+#   process-wide);
+# - the worker's scheduling resolution (``server._worker.scheduling_resolution``);
+# - ``docket_lifespan`` awaiting nothing between ``create_task(worker.run_forever())``
+#   and its yield, which puts ``work``'s registration before the worker's first step;
+# - ``_own_docket`` writing ``server._docket`` and ``server._worker``, which
+#   FastMCP's handlers read;
+# - Starlette's ``Request`` caching its headers in ``_headers`` over
+#   ``scope["headers"]`` (``_Carry`` edits the list, then drops that cache).
 _FASTMCP_CHECKED = "fastmcp 4.2.6, fastmcp-tasks 4.2.6, pydocket 0.33.2"
 
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
@@ -121,7 +128,7 @@ def _extension_class() -> type:
         def __init__(
             self,
             *,
-            encryption_key: str | None,
+            encryption_key: SecretStr | None,
             container: Any,
             before_drain: Sequence[Callable[[], Awaitable[None]]],
             work: Sequence[Callable[..., Any]],
@@ -135,10 +142,8 @@ def _extension_class() -> type:
 
         def clone(self):
             # Mirrors fastmcp_tasks.extension.TasksExtension.clone (deepcopy, provider
-            # shared, server unbound), adding what must stay by reference: a change
-            # there is to be noticed here.
-            # The base deep-copies everything but its credential provider; the
-            # container and a bound method's instance must stay the same objects.
+            # shared, server unbound), plus what must stay by reference, the container
+            # and a bound method's instance: a change there is to be noticed here.
             kept = {id(self._container): self._container}
             for each in (*self._before_drain, *self._work):
                 kept[id(each)] = each
@@ -154,34 +159,35 @@ def _extension_class() -> type:
             # setting on every snapshot. None included, so FASTMCP_TASKS_ENCRYPTION_KEY
             # is never read.
             earlier = tasks_settings.encryption_key
-            tasks_settings.encryption_key = (
-                None
-                if self._encryption_key is None
-                else SecretStr(self._encryption_key)
-            )
-            # A work function runs outside any request: its worker's tasks, created
-            # inside the lifespan below, inherit the container to resolve from.
-            # (Set, not reset: a lifespan may exit in another context than it entered.)
-            before = WORKER.get()
-            WORKER.set(self._container)
+            tasks_settings.encryption_key = self._encryption_key
             try:
-                async with super().lifespan():
-                    # No await before the worker's first step reads its resolution
-                    # and its Docket's tasks.
-                    self._set_resolution()
-                    docket = self.server._docket  # type: ignore[attr-defined]
-                    if docket is not None:
-                        for fn in self._work:
-                            docket.register(fn)
-                    own = (
-                        _own_docket(self.server, self.docket_settings, self._work)
-                        if docket is None and self._work
-                        else nullcontext()
-                    )
-                    async with own, self._serving_docket():
-                        yield
+                async with AsyncExitStack() as stack:
+                    # A work function (or a task=True tool's body) runs on the worker,
+                    # outside any request: the worker's task, created while the
+                    # lifespans below are entered, inherits the container to resolve
+                    # from. Reset before serving, so a request handler (which under
+                    # run() inherits this context) never sees it.
+                    token = WORKER.set(self._container)
+                    try:
+                        await stack.enter_async_context(super().lifespan())
+                        # No await before the worker's first step reads its resolution
+                        # and its Docket's tasks.
+                        self._set_resolution()
+                        docket = self.server._docket  # type: ignore[attr-defined]
+                        if docket is not None:
+                            for fn in self._work:
+                                docket.register(fn)
+                        elif self._work:
+                            await stack.enter_async_context(
+                                _own_docket(
+                                    self.server, self.docket_settings, self._work
+                                )
+                            )
+                    finally:
+                        WORKER.reset(token)
+                    await stack.enter_async_context(self._serving_docket())
+                    yield
             finally:
-                WORKER.set(before)
                 tasks_settings.encryption_key = earlier
 
         @asynccontextmanager
@@ -189,7 +195,7 @@ def _extension_class() -> type:
             container = self._container
             docket = self.server._docket  # type: ignore[attr-defined]
             if docket is None:
-                container.register(docket_class, Recipe(_no_docket, TRANSIENT))
+                container.register(docket_class, Recipe(_no_docket, SINGLETON))
             else:
                 container.provide(docket_class, docket)
             try:
@@ -200,7 +206,7 @@ def _extension_class() -> type:
                 try:
                     await self._run_before_drain()
                 finally:
-                    container.register(docket_class, Recipe(_not_serving, TRANSIENT))
+                    container.register(docket_class, Recipe(_not_serving, SINGLETON))
 
         async def _run_before_drain(self) -> None:
             for fn in self._before_drain:
@@ -216,7 +222,7 @@ def _extension_class() -> type:
 
         def _set_resolution(self) -> None:
             server = self.server
-            interval = self._settings.minimum_check_interval
+            interval = self.docket_settings.minimum_check_interval
             try:
                 worker = server._worker  # type: ignore[attr-defined]
             except AttributeError:
@@ -340,6 +346,10 @@ class _Carry(Middleware):
         headers = request.scope["headers"]
         headers[:] = [(k, v) for k, v in headers if k.lower() not in values]
         headers.extend((k, v) for k, v in values.items() if v is not None)
+        # Starlette's Request caches its Headers; a middleware ahead of this one that
+        # built its own Request over the scope rebinds the list above. FastMCP's
+        # snapshot reads this request's cache, so rebuild it from the scope.
+        request.__dict__.pop("_headers", None)
 
 
 def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:
@@ -377,9 +387,16 @@ class TasksComponent(Component):
         url = (settings.url or store.url).get_secret_value()
         name = settings.name or f"{store.prefix or mcp.server.name}-tasks"
         key = settings.encryption_key
+        if name == (store.prefix or mcp.server.name):
+            raise ValueError(
+                "TASKS_NAME and STORE_PREFIX name the same prefix: Docket's keys "
+                "would sit under the store's"
+            )
         from docket import Docket as docket_class
 
-        mcp._container.register(docket_class, Recipe(_not_serving, TRANSIENT))
+        # A singleton recipe, so resolve() runs it and its reason reaches the caller
+        # (a factory that raises is never cached).
+        mcp._container.register(docket_class, Recipe(_not_serving, SINGLETON))
         if self._carry is not None:
             mcp.add_middleware(_Carry(self._carry))
         mcp.add_extension(
@@ -392,7 +409,7 @@ class TasksComponent(Component):
                 container=mcp._container,
                 before_drain=self._before_drain,
                 work=self._work,
-                encryption_key=None if key is None else key.get_secret_value(),
+                encryption_key=key,
             )
         )
 

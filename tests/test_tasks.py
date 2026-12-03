@@ -147,6 +147,7 @@ def test_a_non_callable_is_refused(name):
 
 
 async def test_the_encryption_key_is_the_sections(monkeypatch):
+    from fastmcp_tasks.encryption import snapshot_codec
     from fastmcp_tasks.settings import tasks_settings
 
     monkeypatch.setattr(tasks_settings, "encryption_key", SecretStr("from-the-env"))
@@ -158,6 +159,8 @@ async def test_the_encryption_key_is_the_sections(monkeypatch):
     )
     async with asgi_server(mcp.server) as running:
         assert tasks_settings.encryption_key.get_secret_value() == key
+        # the reach itself: fastmcp-tasks encrypts its snapshots with this key
+        assert snapshot_codec().protected is True
         async with Client(running.transport()) as client:
             task = await call_tool_task(client, "answer")
             assert (await task.result()).data == 42
@@ -777,3 +780,131 @@ async def test_two_servers_workers_each_see_their_own_container():
     assert container_module.WORKER.get() is before
     with pytest.raises(RuntimeError):
         await lookup(Name)()
+
+
+# --- final review ---
+
+
+class Single:
+    pass
+
+
+class Fresh:
+    pass
+
+
+async def test_resolving_docket_gives_the_reason_outside_serving():  # I1, QUE-3
+    holder: dict = {}
+    seen: list[str] = []
+
+    class Early(Component):
+        async def start(self, section):
+            try:
+                await holder["mcp"].resolve(Docket)
+            except LookupError as error:
+                seen.append(str(error))
+
+    mcp = QuickMCP("t", components=[Early(), TasksComponent()], environ={})
+    holder["mcp"] = mcp
+    async with Client(mcp.server):
+        with pytest.raises(LookupError, match="no task=True tool"):
+            await mcp.resolve(Docket)
+    with pytest.raises(LookupError, match="only while the server serves"):
+        await mcp.resolve(Docket)
+    assert len(seen) == 1
+    assert "only while the server serves" in seen[0]
+    assert "transient" not in seen[0]
+
+
+async def test_resolving_docket_works_while_a_task_tool_serves():
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    async with Client(mcp.server):
+        assert await mcp.resolve(Docket) is mcp.server._docket
+
+
+async def test_worker_is_set_only_for_the_worker_not_the_serving_context():
+    # I2: run_http_async enters the lifespan in the main task and serves from it.
+    ran: list[Single] = []
+    done = asyncio.Event()
+
+    async def work(one: Inject[Single]) -> None:
+        ran.append(one)
+        done.set()
+
+    mcp = QuickMCP("t", components=[TasksComponent(work=[work])], environ={})
+    mcp.singleton(Single, Single)
+
+    async def elsewhere():
+        return await lookup(Single)()
+
+    with anyio.fail_after(20):
+        async with mcp.server._lifespan_manager():
+            with pytest.raises(RuntimeError):
+                await lookup(Single)()
+            with pytest.raises(RuntimeError):
+                await asyncio.create_task(elsewhere())
+            await mcp.server._docket.add(work)()
+            await asyncio.wait_for(done.wait(), 5)
+    assert len(ran) == 1
+
+
+async def test_a_task_tools_inject_resolves_a_singleton_on_the_worker():  # M6
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={})
+    mcp.singleton(Single, Single)
+    mcp.transient(Fresh, Fresh)
+
+    @mcp.tool(task=True)
+    async def one(x: Inject[Single]) -> str:
+        return type(x).__name__
+
+    @mcp.tool(task=True)
+    async def two(x: Inject[Fresh]) -> str:
+        return type(x).__name__
+
+    with anyio.fail_after(20):
+        async with asgi_server(mcp.server) as running, Client(
+            running.transport()
+        ) as client:
+            task = await call_tool_task(client, "one")
+            assert (await task.result()).data == "Single"
+            # a transient has no call to live in on the worker: refused
+            bad = await call_tool_task(client, "two")
+            with pytest.raises(Exception) as failed:
+                await asyncio.wait_for(bad.result(), 5)
+            assert "parameter(s): x" in str(failed.value)
+
+
+async def test_a_middleware_that_built_its_own_request_cannot_spoof_carry():  # I3
+    from fastmcp.server.dependencies import get_http_request
+    from fastmcp.server.middleware import Middleware
+    from starlette.requests import Request
+
+    class Peek(Middleware):
+        async def on_call_tool(self, context, call_next):
+            r = get_http_request()
+            cached = (r.headers, Request(r.scope).headers)  # as a middleware might
+            assert cached
+            return await call_next(context)
+
+    mcp = carried_tool(
+        QuickMCP("t", components=[TasksComponent(carry=who_of_request)], environ={})
+    )
+    mcp.add_middleware(Peek())
+    mcp.server.middleware.insert(0, mcp.server.middleware.pop())
+    with anyio.fail_after(20):
+        async with over_http(
+            mcp,
+            params={"who": "ann"},
+            headers={"X-Who": "mallory", "X-Pin": "evil"},
+        ) as client:
+            task = await call_tool_task(client, "who")
+            assert (await task.result()).data == {"who": ["ann"], "pin": None}
+
+
+def test_a_tasks_name_equal_to_the_store_prefix_is_refused():  # M7
+    with pytest.raises(ValueError, match=r"TASKS_NAME.*STORE_PREFIX|tasks\.name.*prefix"):
+        QuickMCP(
+            "t",
+            components=[TasksComponent()],
+            environ={"TASKS_NAME": "same", "STORE_PREFIX": "same"},
+        )
