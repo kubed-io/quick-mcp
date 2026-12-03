@@ -33,7 +33,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The store (kubed.mcp.store): redis for redis://, burner-redis for memory://. The range is
+# The store and the bus (kubed.mcp.store, kubed.mcp.bus): redis for redis://, burner-redis for memory://. The range is
 # the one pydocket and fastmcp-tasks take, so the two share one install.
 store = [
   "redis>=6.2,!=8.1.0,<9",
