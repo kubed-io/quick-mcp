@@ -16,6 +16,12 @@ pytestmark = pytest.mark.unit
 
 # These tests count the routes a server declared, so the built-in routes are off.
 OFF = {"OPENAPI_ENABLED": "false"}
+_PROBES = {"/started", "/health", "/ready"}
+
+
+def _declared(mcp):
+    """The routes the test declared: the health probes are always on."""
+    return [r for r in mcp._routes.routes if r.path not in _PROBES]
 
 
 class Flow(BaseModel):
@@ -52,7 +58,7 @@ async def test_a_declared_route_is_served_and_recorded():
         return JSONResponse({"name": request.path_params["name"]})
 
     assert save_flow.__name__ == "save_flow"
-    (route,) = mcp._routes.routes
+    (route,) = _declared(mcp)
     assert (route.methods, route.path, route.body, route.response) == (
         ("PUT",),
         "/flows/{name}",
@@ -68,14 +74,14 @@ def test_two_servers_never_share_routes():
     one = QuickMCP("a", environ=OFF)
     two = QuickMCP("b", environ=OFF)
     one.route("GET", "/x")(handler)
-    assert len(one._routes.routes) == 1
-    assert two._routes.routes == []
+    assert len(_declared(one)) == 1
+    assert _declared(two) == []
 
 
 def test_a_method_list_is_upper_cased():
     mcp = QuickMCP("t", environ=OFF)
     mcp.route(["get", "post"], "/x")(handler)
-    assert mcp._routes.routes[0].methods == ("GET", "POST")
+    assert _declared(mcp)[0].methods == ("GET", "POST")
 
 
 def test_an_unknown_method_is_refused():
@@ -85,7 +91,7 @@ def test_an_unknown_method_is_refused():
         match="route method 'FETCH' is not one of GET, POST, PUT, PATCH, DELETE, OPTIONS",
     ):
         mcp.route("FETCH", "/x")(handler)
-    assert mcp._routes.routes == []
+    assert _declared(mcp) == []
 
 
 def test_a_route_declared_twice_is_refused():
@@ -135,7 +141,7 @@ def test_parameters_and_a_media_type_are_recorded():
     mcp.route("POST", "/up", parameters=params, media_type="multipart/form-data")(
         handler
     )
-    (route,) = mcp._routes.routes
+    (route,) = _declared(mcp)
     assert route.parameters == tuple(params)
     assert route.media_type == "multipart/form-data"
     assert route.parameters[0].in_ == "query"
@@ -154,32 +160,32 @@ def test_a_bad_parameter_is_refused(params, path, message):
     mcp = QuickMCP("t", environ=OFF)
     with pytest.raises(ValueError, match=message):
         mcp.route("GET", path, parameters=params)(handler)
-    assert mcp._routes.routes == []
+    assert _declared(mcp) == []
 
 
 def test_the_same_name_in_query_and_header_is_allowed():
     mcp = QuickMCP("t", environ=OFF)
     mcp.route("GET", "/x", parameters=[Param("a"), Param("a", "header")])(handler)
-    assert len(mcp._routes.routes) == 1
+    assert len(_declared(mcp)) == 1
 
 
 def test_a_method_repeated_in_one_call_is_refused():
     mcp = QuickMCP("t", environ=OFF)
     with pytest.raises(ValueError, match="route GET /x is declared twice"):
         mcp.route(["GET", "get"], "/x")(handler)
-    assert mcp._routes.routes == []
+    assert _declared(mcp) == []
 
 
 def test_an_empty_method_list_is_refused():
     mcp = QuickMCP("t", environ=OFF)
     with pytest.raises(ValueError, match="at least one method"):
         mcp.route([], "/x")(handler)
-    assert mcp._routes.routes == []
+    assert _declared(mcp) == []
 
 
 async def test_a_route_left_out_of_the_schema_is_still_served():
     mcp = QuickMCP("t", environ=OFF)
     mcp.route("GET", "/admin", include_in_schema=False)(handler)
-    assert mcp._routes.routes[0].include_in_schema is False
+    assert _declared(mcp)[0].include_in_schema is False
     async with asgi_server(mcp.server) as running, running.http_client() as http:
         assert (await http.get("/admin")).status_code == 200

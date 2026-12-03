@@ -62,6 +62,7 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "openapi",
+        "health",
     }
     s = mcp.config.serving
     assert (s.transport, s.host, s.port, s.log_level) == (
@@ -78,6 +79,7 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "openapi",
+        "health",
     }
 
 
@@ -975,7 +977,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'openapi'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'openapi', 'health'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1083,7 +1085,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery', 'openapi'; got 'recording'",
+            r"'delivery', 'openapi', 'health'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],

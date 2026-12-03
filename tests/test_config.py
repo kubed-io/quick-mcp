@@ -924,6 +924,7 @@ def test_a_server_with_no_sections_has_only_the_built_ins() -> None:
         "telemetry",
         "delivery",
         "openapi",
+        "health",
     }
 
 

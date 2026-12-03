@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from pydantic import BaseModel
 
@@ -22,6 +22,13 @@ if TYPE_CHECKING:
     from .app import QuickMCP
 
 log = logging.getLogger(__name__)
+
+
+class Readiness(BaseModel):
+    """Whether a component can serve now: ``ok``, ``degraded`` or ``failed``."""
+
+    status: Literal["ok", "degraded", "failed"]
+    detail: str | None = None
 
 
 class Component:
@@ -39,6 +46,9 @@ class Component:
     - ``start(section)`` runs each time serving starts, in that order, before the
       server's own ``lifespan``. One that raises stops the components already started,
       in reverse, and fails the boot;
+    - ``health(section)`` and ``ready(section)`` are what the component reports on
+      ``/health`` and ``/ready``; ``health_model`` is the model ``health()`` returns,
+      and ``name`` the key it is reported under, ahead of its section's;
     - ``stop()`` runs when serving ends, in reverse, after the server's ``lifespan``.
       Every stop runs: one that raises an ``Exception`` is logged at error by its
       type, never raised. Anything else, a cancellation, is raised once every stop
@@ -51,6 +61,10 @@ class Component:
     """
 
     section: ClassVar[type[BaseModel] | None] = None
+    # What ``/health`` and ``/ready`` key the component by, ahead of its section's key.
+    name: str | None = None
+    # The model ``health()`` returns, so the OpenAPI document types the component.
+    health_model: ClassVar[type[BaseModel] | None] = None
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         """Registers with ``mcp``: its tools, middleware, routes or auth."""
@@ -60,6 +74,14 @@ class Component:
 
     async def stop(self) -> None:
         """Stops what ``start`` began."""
+
+    def health(self, section: BaseModel | None) -> BaseModel | dict[str, Any] | None:
+        """What the component reports on ``/health``: cheap, no I/O, or None."""
+        return None
+
+    async def ready(self, section: BaseModel | None) -> Readiness | None:
+        """Whether the component can serve now; it may do I/O. None reports nothing."""
+        return None
 
 
 def _components(components: Iterable[Component]) -> tuple[Component, ...]:

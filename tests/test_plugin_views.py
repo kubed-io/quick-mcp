@@ -676,7 +676,7 @@ async def test_a_slow_async_view_stalls_no_other_request():  # #86
 
     mcp.plugin_view(revalidates)
 
-    @mcp.custom_route("/health", methods=["GET"], name="health")
+    @mcp.custom_route("/ping", methods=["GET"], name="health")
     async def health(request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
