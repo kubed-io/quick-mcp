@@ -851,3 +851,159 @@ async def test_a_dot_folder_under_commands_is_not_read(tmp_path):
         {"commands/.drafts/x.md": command_md(), "commands/y.md": command_md()},
     )
     assert served((root, None)).plugins[0].prompts == ("y",)
+
+
+# ---- loaders are the group loaders.mcp.kubed.io (ENT-11, ENT-12) -------------------
+
+
+def _git_dist(tmp_path, monkeypatch):
+    from entrypoint_dists import dist, installed
+
+    prefix = dist(
+        tmp_path,
+        "kubed-git",
+        "loaders.mcp.kubed.io",
+        {"git": "@git:GitLoader"},
+        git=f"""
+        from pathlib import Path
+
+        class GitLoader:
+            schemes = ("git+https",)
+            asked = []
+
+            def materialise(self, address):
+                self.asked.append(address)
+                return Path({str(tmp_path / "demo")!r})
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    return prefix
+
+
+@pytest.fixture
+def loaders(monkeypatch):
+    """A fresh loader group, so an installed fake is read and none is kept."""
+    import sys
+
+    from entrypoint_dists import _FAKE
+
+    from kubed.mcp import plugins
+    from kubed.mcp.entrypoints import Group
+
+    group = Group("loaders.mcp.kubed.io", scheme_attr="schemes")
+    monkeypatch.setattr(plugins, "LOADERS", group)
+    yield group
+    for name in [n for n in sys.modules if _FAKE.match(n)]:
+        del sys.modules[name]
+
+
+async def test_a_distribution_adds_a_loader_for_its_scheme(
+    tmp_path, monkeypatch, loaders
+):  # ENT-11
+    copy(tmp_path)
+    _git_dist(tmp_path, monkeypatch)
+    mcp = QuickMCP("t")
+    plugin = mcp.add_plugin("git+https://x/y")
+    assert plugin.root == tmp_path / "demo"
+    assert plugin.address == "git+https://x/y"
+    assert await skill_uris(mcp) == [ENTRY]
+
+
+def test_add_loader_still_wins_over_an_installed_one(tmp_path, monkeypatch, loaders):
+    copy(tmp_path)  # PLUG-9
+    _git_dist(tmp_path, monkeypatch)
+    mcp = QuickMCP("t")
+
+    class Mine(Folders):
+        schemes = ("git+https",)
+
+        def materialise(self, address):
+            self.asked.append(address)
+            return self.base / "demo"
+
+    mine = Mine(tmp_path)
+    mcp.add_loader(mine)
+    mcp.add_plugin("git+https://demo")
+    assert mine.asked == ["git+https://demo"]
+
+
+def test_a_second_add_loader_for_an_installed_scheme_is_still_a_value_error(
+    tmp_path, monkeypatch, loaders
+):
+    copy(tmp_path)
+    _git_dist(tmp_path, monkeypatch)
+    mcp = QuickMCP("t")
+    mcp.add_plugin("git+https://x/y")  # the installed one is now in use
+
+    class Again(Folders):
+        schemes = ("git+https",)
+
+    with pytest.raises(ValueError, match=r"git\+https:// is already registered"):
+        mcp.add_loader(Again(tmp_path))
+
+
+def test_the_unknown_scheme_error_lists_the_installed_loaders(
+    tmp_path, monkeypatch, loaders
+):
+    _git_dist(tmp_path, monkeypatch)
+    with pytest.raises(PluginError) as caught:
+        QuickMCP("t").add_plugin("svn://example.com/plugin")
+    text = str(caught.value)
+    assert "no loader for svn:// addresses: register one with mcp.add_loader()" in text
+    assert (
+        "or install a distribution that registers one in loaders.mcp.kubed.io" in text
+    )
+    assert "(installed: file, git)" in text
+
+
+def test_file_needs_no_group_read(tmp_path, monkeypatch):
+    from kubed.mcp import plugins
+
+    def boom(*_):
+        raise AssertionError("the group was read")
+
+    monkeypatch.setattr(plugins.LOADERS, "_read", boom)
+    root = copy(tmp_path)
+    mcp = QuickMCP("t")
+    assert mcp.add_plugin(root).root == root
+    assert QuickMCP("u").add_plugin(root.as_uri()).root == root
+
+
+def test_the_builtin_loader_is_in_the_distributions_metadata():  # ENT-11
+    from importlib import metadata
+
+    from kubed.mcp.plugins import LOADERS
+
+    points = metadata.entry_points(group="loaders.mcp.kubed.io")
+    assert {p.name for p in points} == {"file"}
+    assert LOADERS.get("file") is LocalLoader
+
+
+async def test_installing_a_distribution_adds_no_component_tool_or_route(
+    tmp_path, monkeypatch
+):  # ENT-12
+    from entrypoint_dists import dist, installed
+
+    async def surface(mcp):
+        async with Client(mcp.server) as client:
+            tools = sorted(t.name for t in await client.list_tools())
+        return tools, sorted(
+            getattr(r, "path", "") for r in mcp.server.http_app().routes
+        )
+
+    before = await surface(QuickMCP("t"))
+    for group in (
+        "components.mcp.kubed.io",
+        "tools.mcp.kubed.io",
+        "routes.mcp.kubed.io",
+    ):
+        dist(tmp_path, "kubed-extra", group, {"x": "os:getcwd"})
+    installed(monkeypatch, tmp_path)
+    assert await surface(QuickMCP("t")) == before
+
+
+def test_kubed_mcp_defines_no_filesystem_interface_and_no_exporter_group():  # ENT-12
+    from importlib import metadata
+
+    groups = {p.group for p in metadata.distribution("kubed-mcp").entry_points}
+    assert groups == {"stores.mcp.kubed.io", "loaders.mcp.kubed.io"}

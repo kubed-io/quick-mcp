@@ -93,6 +93,9 @@ memory = "kubed.mcp.store:MemoryEngine"
 redis = "kubed.mcp.store:RedisEngine"
 rediss = "kubed.mcp.store:RedisEngine"
 
+[project.entry-points."loaders.mcp.kubed.io"]
+file = "kubed.mcp.plugins:LocalLoader"
+
 [tool.setuptools_scm]
 
 [tool.setuptools]

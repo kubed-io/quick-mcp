@@ -83,11 +83,13 @@ from .agents import (
 )
 from .agents import usable_name as _usable
 from .delivery import BinaryPointer, SkillCount, _resolved
+from .entrypoints import Group
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
 
 __all__ = [
+    "LOADERS",
     "AgentFile",
     "AgentMeta",
     "CommandReader",
@@ -164,6 +166,10 @@ class PluginLoader(Protocol):
     schemes: tuple[str, ...]
 
     def materialise(self, address: str) -> Path: ...
+
+
+LOADERS = Group("loaders.mcp.kubed.io", scheme_attr="schemes")
+# No ``base``: PluginLoader is a Protocol with a data member, which issubclass refuses.
 
 
 class LocalLoader:
@@ -1808,11 +1814,20 @@ class Plugins:
         match = _SCHEME.match(address)
         scheme = match.group(1).lower() if match else "file"
         loader = self._loaders.get(scheme)
-        if loader is None:
+        if loader is not None:
+            return loader
+        try:
+            installed = LOADERS.for_url(f"{scheme}://")
+        except LookupError:
+            names = ", ".join(LOADERS.names) or "none"
             raise PluginError(
                 f"no loader for {scheme}:// addresses: register one with "
-                "mcp.add_loader()"
-            )
+                "mcp.add_loader() or install a distribution that registers one in "
+                f"{LOADERS.name} (installed: {names})"
+            ) from None
+        loader = installed()
+        for listed in loader.schemes:
+            self._loaders.setdefault(listed.lower(), loader)
         return loader
 
     def plugin_set(self) -> PluginSet:
