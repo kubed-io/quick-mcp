@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Redis`: one `redis` section (`REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_SSL`) and an injectable `Redis` that gives async, subscriber and sync clients.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

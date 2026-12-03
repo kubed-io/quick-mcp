@@ -21,6 +21,7 @@ FACADES = (
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.openapi",
+    "kubed.mcp.redis",
     "kubed.mcp.store",
     "kubed.mcp.tasks",
 )
@@ -89,6 +90,7 @@ SOURCES = {
     },
     "kubed.mcp.openapi": {},
     "kubed.mcp.bus": {},
+    "kubed.mcp.redis": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
@@ -117,6 +119,7 @@ OWN = {
         "OpenAPISettings",
         "QuickMCP",
         "Readiness",
+        "RedisSettings",
         "Refused",
         "ServingSettings",
         "Source",
@@ -142,6 +145,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
+    "kubed.mcp.redis": {"Redis", "RedisSettings"},
     "kubed.mcp.store": {
         "Engine",
         "MemoryEngine",
@@ -239,6 +243,7 @@ def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
             "kubed.mcp._config",
             "kubed.mcp.components",
             "kubed.mcp.logs",
+            "kubed.mcp.redis",
             "kubed.mcp.telemetry",
         ],
         "missing_from_dir": [],
@@ -292,7 +297,12 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.telemetry", set(), {"_config"}),
         ("kubed.mcp.logs", set(), {"_config"}),
         ("kubed.mcp._config", {"yaml"}, {"components"}),
-        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
+        (
+            "kubed.mcp._builtins",
+            set(),
+            {"_config", "telemetry", "components", "logs", "redis"},
+        ),
+        ("kubed.mcp.redis", set(), {"_config"}),
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),

@@ -19,6 +19,7 @@ from pydantic import BaseModel, SecretStr, field_validator
 from ._config import Config, Field, config
 from .components import Component
 from .logs import LOGS, LoggingSettings, Logs
+from .redis import Redis, RedisSettings
 from .telemetry import (
     TelemetrySettings,
     _call_metrics,
@@ -233,6 +234,7 @@ BUILTINS: tuple[type[BaseModel], ...] = (
     LoggingSettings,
     OpenAPISettings,
     HealthSettings,
+    RedisSettings,
     StoreSettings,
 )
 
@@ -502,6 +504,16 @@ class _HealthComponent(Component):
         _quiet_probes()
 
 
+class _RedisComponent(Component):
+    """Takes ``redis``: registers the ``Redis`` singleton. Nothing connects, or imports
+    a Redis module, until something asks it for a client."""
+
+    section = RedisSettings
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        mcp.singleton(Redis)
+
+
 class _StoreComponent(Component):
     """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
 
@@ -545,7 +557,7 @@ class _StoreComponent(Component):
 
 def _builtin_components(
     name: str,
-) -> tuple[Component, Component, Component, Component, Component, Component, Component]:
+) -> tuple[Component, ...]:
     """The built-in components of the server named ``name``, made for it alone."""
     return (
         _ServingComponent(),
@@ -554,5 +566,6 @@ def _builtin_components(
         _LoggingComponent(),
         _OpenAPIComponent(),
         _HealthComponent(),
+        _RedisComponent(),
         _StoreComponent(name),
     )
