@@ -528,13 +528,13 @@ async def test_a_transform_added_applies_to_every_tool() -> None:
 async def test_a_custom_route_answers_over_http() -> None:
     mcp = server()
 
-    @mcp.custom_route("/health", methods=["GET"], name="health")
+    @mcp.custom_route("/ping", methods=["GET"], name="ping")
     async def health(request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
 
     assert health.__name__ == "health"  # the decorator hands back the handler
     async with asgi_server(mcp.server) as running, running.http_client() as http:
-        answer = await http.get(str(running.app.url_path_for("health")))
+        answer = await http.get(str(running.app.url_path_for("ping")))
     assert answer.status_code == 200
     assert answer.json() == {"status": "ok"}
 

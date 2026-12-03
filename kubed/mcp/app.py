@@ -56,6 +56,7 @@ from .delivery import (
 )
 from .gateway import _TakeThePrefix
 from .logs import LOGS, LoggingSettings, Logs
+from .openapi import Param, Shape, _declare, _Routes
 from .plugins import (
     AgentMeta,
     CommandReader,
@@ -71,6 +72,8 @@ from .plugins import (
 T = TypeVar("T")
 P = ParamSpec("P")
 R = TypeVar("R")
+F = TypeVar("F", bound=Callable[..., Any])
+M = TypeVar("M", bound=BaseModel)
 _ViewFn = TypeVar("_ViewFn", bound=Callable[[], "View | Awaitable[View]"])
 
 # ``singleton``'s ``instance`` when none is given: ``None`` may be one.
@@ -146,12 +149,16 @@ def _with_teardown(
     parts: Sequence[tuple[Component, BaseModel | None]],
     boot_line: str,
     on_enter: Callable[[], None],
+    on_started: Callable[[], None] = lambda: None,
+    on_stopped: Callable[[], None] = lambda: None,
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
     On every entry: ``on_enter`` runs, the boot line is logged, each component starts
     in order, FastMCP's session-state store is warmed, the server's ``lifespan`` runs,
-    the started components stop in reverse, and the container is torn down last. A
+    the started components stop in reverse, and the container is torn down last.
+    ``on_started`` runs once every start has returned, and ``on_stopped`` before the
+    stops, also when the server's ``lifespan`` raised. A
     start that raises stops those already started, tears the container down and fails
     the boot with its error.
     """
@@ -162,6 +169,7 @@ def _with_teardown(
             on_enter()
             _BOOT.info("%s", boot_line)
             started = await _start_all(parts)
+            on_started()
             try:
                 _warm_state_store(server)
                 if lifespan is None:
@@ -170,6 +178,7 @@ def _with_teardown(
                     async with lifespan(server) as state:
                         yield state
             finally:
+                on_stopped()
                 await _stop_all(started)
         finally:
             await container.aclose()
@@ -225,7 +234,6 @@ def _set_it(section: BaseModel, key: str, field: str) -> str:
     )
 
 
-
 class _Terminated(BaseException):
     """Raised by the SIGTERM handler ``run()`` installs, to unwind the serving."""
 
@@ -268,8 +276,13 @@ class QuickMCP:
     input is also read as ``Kb-*``, which wins (DLV-16). An invalid ``header_prefix``
     raises ``ValueError``.
 
+    ``distribution`` names the installed distribution the server describes itself from
+    (its version, summary, license and repository); None describes none.
+    ``mcp.distribution`` reads it back.
+
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry``, ``delivery`` and ``logging``
+    beside the built-in ``serving``, ``telemetry``, ``delivery``, ``logging``,
+    ``openapi`` and ``health``
     sections every server has: a subclass under one of their keys replaces it.
     ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
@@ -289,9 +302,9 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"``, ``"delivery"`` or ``"logging"`` to a callable.
-    Once the config
-    validates, with the hooked sections at their defaults (a hooked section's every
+    ``"serving"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"`` or
+    ``"health"`` to a callable. Once the config validates, with the hooked sections
+    at their defaults (a hooked section's every
     field needs a default, since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
     server's subclass when one replaces the built-in. That instance is validated, the
@@ -320,6 +333,7 @@ class QuickMCP:
         argv: Sequence[str] | None = None,
         environ: Mapping[str, str] | None = None,
         header_prefix: str | None = None,
+        distribution: str | None = None,
         **fastmcp_options: Any,
     ):
         if loaded is not None:
@@ -358,6 +372,12 @@ class QuickMCP:
         loaded_config = loaded._loaded
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
+        self._distribution = distribution
+        self._schema = loaded_config.schema
+        # Whether the server named its own version, which the document then shows.
+        self._versioned = fastmcp_options.get("version") is not None
+        # Before the components register, so a route they declare is recorded.
+        self._routes = _Routes()
         self._container = Container()
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
@@ -371,6 +391,10 @@ class QuickMCP:
             )
             for c in (*_builtin_components(name), *checked)
         ]
+        # Before the components register: the probes read them.
+        self._parts = parts
+        # The lifespan entries whose every start has returned and haven't begun to stop.
+        self._live = 0
         lifespan = fastmcp_options.pop("lifespan", None)
         if "client_log_level" in fastmcp_options:
             raise TypeError(
@@ -392,6 +416,8 @@ class QuickMCP:
                 parts=parts,
                 boot_line=loaded_config.boot_line,
                 on_enter=self._serving_starts,
+                on_started=self._started,
+                on_stopped=self._stopped,
             ),
             **fastmcp_options,
         )
@@ -447,6 +473,73 @@ class QuickMCP:
             return build(*args, **kwargs)
 
         self.server.http_app = http_app  # type: ignore[method-assign]
+
+    @property
+    def distribution(self) -> str | None:
+        """The installed distribution the server describes itself from, or None."""
+        return self._distribution
+
+    def route(
+        self,
+        method: str | Sequence[str],
+        path: str,
+        *,
+        body: Shape | None = None,
+        response: Shape | None = None,
+        responses: Mapping[int, tuple[str, Shape | None]] | None = None,
+        errors: Mapping[int, str] | None = None,
+        parameters: Sequence[Param] = (),
+        media_type: str = "application/json",
+        tags: Sequence[str] = (),
+        public: bool = False,
+        include_in_schema: bool = True,
+        mcp_tool: str | None = None,
+        mcp_resource: str | None = None,
+    ) -> Callable[[F], F]:
+        """Serves a handler at ``path`` as ``custom_route`` does, and records it.
+
+        ``method`` is one HTTP method or a list, upper-cased. One that isn't GET, POST,
+        PUT, PATCH, DELETE or OPTIONS raises ``ValueError``, as does a method and path
+        declared twice (within one call too) or no method at all. ``body`` and
+        ``response`` are a pydantic type, a JSON schema dict or ``tool(name)``;
+        ``responses`` maps a status to ``(description, shape)`` and ``errors`` a status
+        to its description. ``parameters`` are the query and header ``Param`` s beside
+        the path's own: an ``in_`` that isn't query or header, a name repeated within
+        one ``in_`` or one that is also a path parameter raises ``ValueError``.
+        ``media_type`` is the body's. The decorator returns the handler.
+        """
+
+        def decorator(fn: F) -> F:
+            return _declare(
+                self,
+                method,
+                path,
+                fn,
+                body=body,
+                response=response,
+                responses={} if responses is None else dict(responses),
+                errors={} if errors is None else dict(errors),
+                parameters=tuple(parameters),
+                media_type=media_type,
+                tags=tuple(tags),
+                public=public,
+                include_in_schema=include_in_schema,
+                mcp_tool=mcp_tool,
+                mcp_resource=mcp_resource,
+            )
+
+        return decorator
+
+    def schema(self, model: type[M]) -> type[M]:
+        """Records a pydantic model as a component of the schema, and returns it."""
+        self._routes.schema(model)
+        return model
+
+    def _started(self) -> None:
+        self._live += 1
+
+    def _stopped(self) -> None:
+        self._live -= 1
 
     def _serving_starts(self) -> None:
         """Serving has started: ``run()`` was called, the HTTP app built

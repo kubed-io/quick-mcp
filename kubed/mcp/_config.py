@@ -865,6 +865,7 @@ class _Loaded(NamedTuple):
     provided: dict[type, object]
     sources: Mapping[str, Source]
     boot_line: str
+    schema: Callable[[], dict[str, Any]]
 
 
 def _bad_values(what: str) -> TypeError:
@@ -1341,6 +1342,9 @@ def _read_file(path: str) -> tuple[_Layer | None, str | None]:
                 data = _unblank(data)
             except RecursionError:  # an anchor whose mapping holds itself
                 trouble = "is not valid YAML"
+            else:
+                # OAS-13: a file names its schema for an editor; the loader skips it.
+                data.pop("$schema", None)
     if trouble is not None:
         return None, f"  config file {path} {trouble}"
     return _Layer("file", data, (((), path),)), None
@@ -1718,10 +1722,10 @@ def _load(
     rest, as are the values of a default model instance a source merges over, so a
     validator that isn't idempotent runs twice on them.
 
-    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery`` or
-    ``logging``, to a callable that supplies that section from the server's own
-    config. A hooked key is
-    left out of every source: its env vars aren't read, its flags aren't parsed, so
+    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery``,
+    ``logging``, ``openapi`` or ``health``, to a callable that supplies that section
+    from the server's own config. A hooked key is left out of every source: its env
+    vars aren't read, its flags aren't parsed, so
     passing one is an unknown flag, and the entries under it in the file or in
     ``values`` are dropped. It loads at its defaults, so a hooked section's every field
     needs a default, since its own sources aren't read, and its names aren't checked
@@ -1820,7 +1824,13 @@ def _load(
     record = types.MappingProxyType(
         {item.path: _source(item.loc, layers) for item in leaves}
     )
-    return _Loaded(loaded, provided, record, _boot_line(leaves, loaded, record))
+    return _Loaded(
+        loaded,
+        provided,
+        record,
+        _boot_line(leaves, loaded, record),
+        lambda: _schema_of(composition, hooked),
+    )
 
 
 class LoadedConfig:
@@ -2026,9 +2036,19 @@ def config_schema(
     if isinstance(hooked, (str, bytes)) or not isinstance(hooked, Iterable):
         raise TypeError(_BAD_HOOKED)
     keys = _check_hooks(hooked, "hooked=")
-    composition = _compose([sections], hooked=keys)
+    return _schema_of(_compose([sections], hooked=keys), keys)
+
+
+_SCHEMA_LINE = {
+    "type": "string",
+    "description": "The URL of this schema, for an editor.",
+}
+
+
+def _schema_of(composition: _Composition, hooked: AbstractSet[str]) -> dict[str, Any]:
+    """The JSON Schema of ``composition``, a new dict each call."""
     generator = type(
-        "_HookedSchema", (_Schema,), {"unread": _unread(composition, keys)}
+        "_HookedSchema", (_Schema,), {"unread": _unread(composition, hooked)}
     )
     with warnings.catch_warnings():
         # Pydantic's warning about a default it can't write prints the default, and
@@ -2036,4 +2056,7 @@ def config_schema(
         warnings.simplefilter("ignore", PydanticJsonSchemaWarning)
         schema = composition.model.model_json_schema(schema_generator=generator)
     _scrub(schema)
+    # OAS-13: a file may carry the URL of this schema, so the root declares it, first.
+    props = schema.get("properties", {})
+    schema["properties"] = {"$schema": dict(_SCHEMA_LINE), **props}
     return schema

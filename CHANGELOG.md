@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **OpenAPI:** declare routes with mcp.route and the server serves its OpenAPI document and config schema.
+- **Generated files:** python -m kubed.mcp.generate writes and checks a server's generated/openapi.yaml and config.schema.json.
+- **Probes:** every server answers /started, /health and /ready from what its components report; a server that serves its own /health, /started or /ready drops it: the built-in answers, and the server reports through a component's health().
+- **Docs:** python -m kubed.mcp.docs writes and checks a server's Tools, Configuration and Endpoints wiki pages.
 - **One log format and level for every server**: the logging section (LOG_LEVEL, LOG_FORMAT, LOG_LEVELS, LOG_CLIENT_LEVEL), uvicorn's lines included, with `mcp.logs` (`Logs`) to hold or quiet a logger. `LoggingSettings` and `ConfigError` are new public names.
 - **kubed.mcp.Cli, a server's whole entrypoint**: serve, schema and check, --help from the config, --version, fixed exit codes, and commands from components. `Cli`, `Command`, `Refused` and `Component.commands` are new public names, and `kubed.mcp.cli.Invocation` is what a command is given.
 
