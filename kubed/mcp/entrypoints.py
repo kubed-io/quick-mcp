@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from importlib import metadata
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Generic,
@@ -21,9 +22,10 @@ from typing import (
     get_origin,
 )
 
-from .container import SINGLETON, TRANSIENT, Container, Recipe
+if TYPE_CHECKING:
+    from .container import Container
 
-__all__ = ["Addition", "Group", "Implementations"]
+__all__ = ["Group", "Implementations"]
 
 B = TypeVar("B")
 
@@ -46,6 +48,7 @@ class Group:
         scheme_attr: str | None = None,
         lifetime: str = "singleton",
         required: bool = False,
+        distribution: str | None = None,
     ) -> None:
         if lifetime not in _LIFETIMES:
             raise ValueError(
@@ -57,6 +60,7 @@ class Group:
         self.scheme_attr = scheme_attr
         self.lifetime = lifetime
         self.required = required
+        self.distribution = distribution
         self._points: dict[str, metadata.EntryPoint] | None = None
         self._added: dict[str, list[Addition]] = {}  # per name, the live stack
         self._loaded: dict[str, Any] = {}
@@ -78,10 +82,12 @@ class Group:
                     )
                 points[point.name] = point
             if self.required and not points:
+                own = "this server's distribution"
                 # Raised before _points is set, so every read raises, not the first.
                 raise RuntimeError(
-                    f"{self.name}: no implementations are installed; install this "
-                    "server's distribution (pip install -e . in a checkout)"
+                    f"{self.name}: no implementations are installed; install "
+                    f"{self.distribution or own} "
+                    "(pip install -e . in a checkout)"
                 )
             self._points = points
         return self._points
@@ -111,19 +117,68 @@ class Group:
         """Every implementation by name, in name order."""
         return {name: self.get(name) for name in self.names}
 
+    @property
+    def schemes(self) -> tuple[str, ...]:
+        """The names and the ``scheme_attr`` schemes, sorted; an implementation that
+        won't import adds none."""
+        found = set(self.names)
+        for name in self.names:
+            try:
+                found.update(self._listed(self.get(name)))
+            except (ImportError, TypeError):
+                continue
+        return tuple(sorted(found))
+
+    def registered_by(self, implementation: Any) -> str:
+        """The distribution that registers ``implementation``, for a message."""
+        for point in self._read().values():
+            if point.value.partition(":")[0] == getattr(
+                implementation, "__module__", ""
+            ):
+                return f"registered by {_dist(point)}"
+        return "an added implementation"
+
+    def _listed(self, implementation: Any) -> list[str]:
+        schemes = getattr(implementation, self.scheme_attr or "", ())
+        return [
+            s.lower() for s in ((schemes,) if isinstance(schemes, str) else schemes)
+        ]
+
     def for_url(self, url: str) -> Any:
-        """The implementation named by the URL's scheme, or listed by scheme_attr."""
+        """The implementation named by the URL's scheme, or listed by scheme_attr.
+
+        A scan for a listed scheme goes past an implementation that won't import: it
+        is named in the error only when nothing matches.
+        """
         scheme = url.partition("://")[0].lower() if "://" in url else ""
         if scheme in self.names:
             return self.get(scheme)
+        broken: list[tuple[str, Exception]] = []
         if self.scheme_attr:
-            for implementation in self.discover().values():
-                schemes = getattr(implementation, self.scheme_attr, ())
-                if isinstance(schemes, str):
-                    schemes = (schemes,)
-                if scheme in (s.lower() for s in schemes):
+            for name in self.names:
+                try:
+                    implementation = self.get(name)
+                except (ImportError, TypeError) as error:
+                    broken.append((name, error))
+                    continue
+                if scheme in self._listed(implementation):
                     return implementation
-        return self._fail(LookupError, scheme, None, "is not an installed scheme")
+        detail = "is not an installed scheme"
+        if broken:
+            points = self._read()
+            skipped = ", ".join(
+                f"{name!r}"
+                + (f" (registered by {_dist(points[name])})" if name in points else "")
+                for name, _ in broken
+            )
+            detail += f"; these did not import: {skipped}"
+        return self._fail(
+            LookupError,
+            scheme,
+            None,
+            detail,
+            cause=broken[0][1] if len(broken) == 1 else None,
+        )
 
     def union(self, attr: str, *, discriminator: str) -> Any:
         """The type a config field takes: each implementation's ``attr`` model.
@@ -253,13 +308,23 @@ class Implementations(Generic[B]):
 
         Only names in the group are answered; any other is a ``LookupError``.
         """
-        cls = self._group.get(name)
+        return await self._build(name, self._group.get(name))
+
+    async def load_url(self, url: str) -> B:
+        """The implementation the URL's scheme names (``Group.for_url``), built."""
+        cls = self._group.for_url(url)
+        return await self._build(getattr(cls, "__name__", repr(cls)), cls)
+
+    async def _build(self, name: str, cls: Any) -> B:
+        from .container import SINGLETON, TRANSIENT, Recipe
+
         if not self._container.knows(cls):
             lifetime = SINGLETON if self._group.lifetime == "singleton" else TRANSIENT
             self._container.register(cls, Recipe(cls, lifetime))
         try:
             return await self._container.resolve(cls)
-        except TypeError as error:  # a lifetime clash: say whose lifetime it is
+        except TypeError as error:  # a lifetime clash, or a parameter nobody provides
             raise TypeError(
                 f"{self._group.name} is a {self._group.lifetime} group: {error}"
+                f" ({self._group.registered_by(cls)})"
             ) from error

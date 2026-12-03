@@ -21,7 +21,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from ._builtins import StoreSettings, _scheme
-from .entrypoints import Group
+from .entrypoints import Group, Implementations
 
 __all__ = [
     "STORES",
@@ -125,7 +125,8 @@ class Engine:
     """
 
     schemes: tuple[str, ...] = ()
-    # True when each ``Store`` owns its client and closes it on exit.
+    # True when each ``Store`` owns its client and closes it on exit; the store then
+    # guards that client's errors as redis-py's, so it must be a redis-py client.
     closes: bool = False
 
     @classmethod
@@ -193,13 +194,21 @@ def _dist_of(engine: type) -> str:
     return "an added engine"
 
 
-STORES = Group("stores.mcp.kubed.io", base=Engine, scheme_attr="schemes", required=True)
+STORES = Group(
+    "stores.mcp.kubed.io",
+    base=Engine,
+    scheme_attr="schemes",
+    required=True,
+    distribution="kubed-mcp",
+)
 
 
-async def _engine(url: str) -> Any:
-    """The client for ``url``, from the engine its scheme names in ``STORES``."""
+async def _make_store(
+    engines: Implementations[Engine], *, url: str, prefix: str
+) -> Store:
+    """The server's ``Store``: its engine built by the container (ENT-1, ENT-10)."""
     _scheme(url)
-    return await STORES.for_url(url).open(url)
+    return Store(url, prefix=prefix, engine=await engines.load_url(url))
 
 
 def _ex(ttl: float | None) -> int | None:
@@ -265,18 +274,20 @@ class Store:
     DELETE: Any = _Sentinel("Store.DELETE")
     KEEP: Any = _Sentinel("Store.KEEP")
 
-    def __init__(self, url: str, *, prefix: str) -> None:
+    def __init__(self, url: str, *, prefix: str, engine: Engine | None = None) -> None:
         _scheme(url)
-        engine = STORES.for_url(url)
+        engine = engine if engine is not None else STORES.for_url(url)
+        kind = engine if isinstance(engine, type) else type(engine)
         try:
             engine.check()
         except ImportError as error:
-            if engine.__module__ == __name__:
+            if kind.__module__ == __name__:
                 raise ImportError("the store needs kubed-mcp[store]") from None
             raise ImportError(
-                f"the store engine {engine.__qualname__} ({_dist_of(engine)}) "
+                f"the store engine {kind.__qualname__} ({_dist_of(kind)}) "
                 f"can't import {error.name or 'a dependency'}"
             ) from None
+        self._engine = engine
         self._url = url
         self._prefix = prefix
         self._closes = engine.closes
@@ -285,7 +296,7 @@ class Store:
 
     async def __aenter__(self) -> Store:
         async with self._guard():
-            self._client = await _engine(self._url)
+            self._client = await self._engine.open(self._url)
             if self._closes:
                 try:
                     await self._client.ping()

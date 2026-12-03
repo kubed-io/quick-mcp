@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from typing import ClassVar
 from uuid import uuid4
 
 import pytest
 
+from kubed.mcp import Inject
 from kubed.mcp.store import Store, _ex, _masked
 
 pytestmark = pytest.mark.unit
@@ -146,7 +148,9 @@ async def test_a_value_that_does_not_parse_reads_as_missing(store, caplog):
     "url", ["http://example.com", "redis+sentinel://example.com", "memory", ""]
 )
 def test_an_unknown_scheme_is_refused(url):
-    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"):
+    with pytest.raises(
+        ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"
+    ):
         Store(url, prefix="p")
 
 
@@ -189,7 +193,9 @@ async def test_an_unreadable_url_is_a_value_error_without_its_password():
     error: BaseException | None = raised.value
     while error is not None:
         assert "s3cr" not in str(error)
-        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+        error = error.__cause__ or (
+            None if error.__suppress_context__ else error.__context__
+        )
 
 
 async def test_a_refused_redis_is_unavailable_without_its_password():
@@ -520,7 +526,9 @@ async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
             async with Store(url, prefix="p") as store:
                 await store.put("k", 1)
                 assert await store.get("k") == 1
-        with pytest.raises(ValueError, match=r"unknown scheme 'amqp'; use .*memcache://"):
+        with pytest.raises(
+            ValueError, match=r"unknown scheme 'amqp'; use .*memcache://"
+        ):
             Store("amqp://x", prefix="p")
     finally:
         for name in [n for n in sys.modules if n.startswith(prefix)]:
@@ -549,7 +557,9 @@ def test_a_missing_dependency_names_a_third_party_engine(tmp_path, monkeypatch):
     )
     installed(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        module, "STORES", Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+        module,
+        "STORES",
+        Group("stores.mcp.kubed.io", base=module.Engine, required=True),
     )
     try:
         with pytest.raises(ImportError) as raised:
@@ -571,14 +581,19 @@ def test_the_store_group_is_required(monkeypatch):  # ENT-2, ENT-11
 
     monkeypatch.setattr(metadata, "entry_points", lambda **_: [])
     monkeypatch.setattr(
-        module, "STORES", Group("stores.mcp.kubed.io", base=module.Engine, required=True)
+        module,
+        "STORES",
+        Group(
+            "stores.mcp.kubed.io",
+            base=module.Engine,
+            required=True,
+            distribution="kubed-mcp",
+        ),
     )
-    for build in (
-        lambda: Store("memory://", prefix="p"),
-        lambda: StoreSettings(url="memory://"),
-    ):
-        with pytest.raises(RuntimeError, match="install this server's distribution"):
-            build()
+    with pytest.raises(RuntimeError, match="install kubed-mcp "):
+        Store("memory://", prefix="p")
+    with pytest.raises(ValueError, match="install kubed-mcp "):
+        StoreSettings(url="memory://")
 
 
 def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
@@ -595,3 +610,130 @@ def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
         [sys.executable, "-I", "-c", code], capture_output=True, text=True
     )
     assert out.returncode == 0, out.stderr
+
+
+# --- a broken sibling, and an engine the container builds (ENT-1, ENT-4, ENT-5) ---
+
+
+def _engines_dist(tmp_path, monkeypatch, engine_src):
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-memcache",
+        "stores.mcp.kubed.io",
+        {"memcache": "@eng:CacheEngine"},
+        eng=engine_src,
+    )
+    dist(
+        tmp_path,
+        "kubed-bad",
+        "stores.mcp.kubed.io",
+        {"broken": "@b:Broken"},
+        b="raise RuntimeError('boom')\n",
+    )
+    installed(monkeypatch, tmp_path)
+    group = Group(
+        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
+    )
+    monkeypatch.setattr(module, "STORES", group)
+    return prefix
+
+
+async def test_a_scheme_works_beside_a_broken_sibling(tmp_path, monkeypatch):
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+        """,
+    )
+    try:
+        async with Store("mc://x", prefix="p") as store:
+            await store.put("k", 1)
+            assert await store.get("k") == 1
+        with pytest.raises(ValueError, match=r"unknown scheme 'amqp'; use .*mc://"):
+            Store("amqp://x", prefix="p")
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+async def test_an_engine_is_built_by_the_container(tmp_path, monkeypatch):  # ENT-1
+    from fastmcp import Client
+
+    from kubed.mcp import QuickMCP
+
+    class Tag:
+        seen: ClassVar[list] = []
+
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+
+            def __init__(self, tag: 'Tag'):
+                tag.seen.append(self)
+        """,
+    )
+    try:
+        import importlib
+
+        importlib.import_module(f"{prefix}eng").Tag = Tag
+        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        mcp.singleton(Tag, instance=Tag())
+
+        @mcp.tool
+        async def put(store: Inject[Store]) -> int:
+            await store.put("k", 1)
+            return await store.get("k")
+
+        async with Client(mcp.server) as client:
+            assert (await client.call_tool("put", {})).data == 1
+        assert len(Tag.seen) == 1
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
+    tmp_path, monkeypatch
+):
+
+    from kubed.mcp import QuickMCP
+
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+
+            def __init__(self, needs):
+                pass
+        """,
+    )
+    try:
+        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        from kubed.mcp.store import Store as S
+
+        with pytest.raises(TypeError) as caught:
+            await mcp.resolve(S) if False else await mcp._container.resolve(S)
+        text = str(caught.value)
+        assert "stores.mcp.kubed.io" in text and "kubed-memcache" in text
+        assert "'needs'" in text
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]

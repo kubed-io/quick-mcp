@@ -269,7 +269,7 @@ def test_for_url_tries_the_entry_name_first_and_scans_only_on_a_miss(
     assert not [m for m in _imported(prefix) if m.endswith("_b")]
 
 
-def test_a_scan_is_reached_only_on_a_miss_and_then_imports_all(tmp_path, monkeypatch):
+def test_a_scan_goes_past_a_broken_sibling(tmp_path, monkeypatch):  # ENT-4, ENT-5
     dist(
         tmp_path,
         "demo-x",
@@ -279,8 +279,33 @@ def test_a_scan_is_reached_only_on_a_miss_and_then_imports_all(tmp_path, monkeyp
         b="raise RuntimeError('boom')\n",
     )
     installed(monkeypatch, tmp_path)
-    with pytest.raises(ImportError, match="broken"):
-        Group(GROUP, scheme_attr="schemes").for_url("git+ssh://x")
+    group = Group(GROUP, scheme_attr="schemes")
+    assert group.for_url("git+ssh://x").__name__ == "Git"
+    with pytest.raises(ImportError, match="broken"):  # a direct get still raises
+        group.get("broken")
+
+
+def test_a_scan_that_finds_nothing_names_the_broken_sibling(tmp_path, monkeypatch):
+    dist(
+        tmp_path,
+        "demo-x",
+        GROUP,
+        {"git": "@g:Git", "broken": "@b:Broken"},
+        g='class Git:\n    schemes = ("git+ssh",)\n',
+        b="raise RuntimeError('boom')\n",
+    )
+    installed(monkeypatch, tmp_path)
+    with pytest.raises(LookupError, match="not an installed scheme") as caught:
+        Group(GROUP, scheme_attr="schemes").for_url("amqp://x")
+    assert "'broken' (registered by demo-x)" in str(caught.value)
+    assert isinstance(caught.value.__cause__, ImportError)
+
+
+def test_a_distribution_names_itself_in_the_empty_group_error():
+    with pytest.raises(RuntimeError, match="install kubed-mcp "):
+        assert Group(
+            "none.demo.kubed.io", required=True, distribution="kubed-mcp"
+        ).names
 
 
 def test_a_str_scheme_attr_is_one_scheme_not_a_substring(tmp_path, monkeypatch):

@@ -27,12 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Entry points:** kubed.mcp.entrypoints.Group finds the implementations of an interface in a pyproject entry-point group, by name or URL scheme, and fails naming the group, the name and the distribution.
-- **Entry points:** Group.union types a config field by its implementations' models, and Group.add adds, replaces and removes an implementation in a test.
+- **Entry points:** mcp.add_group(Group(...)) injects Implementations[Base], so an installed distribution adds an implementation by name or URL scheme; the store's engines (stores.mcp.kubed.io) and plugin loaders (loaders.mcp.kubed.io) are groups.
+- **Entry points:** Group.add adds, replaces and removes an implementation in a test, and Group.union types a config field by its implementations' models.
 - **Store:** Inject[Store] keeps a server's state by key, in memory or in Redis (STORE_URL), with compare-and-set updates and sliding expiry; install kubed-mcp[store].
 - **Bus:** Inject[Bus] publishes, listens and waits on the store's URL, in the process or across replicas on Redis, and notify=True on the Store's writes wakes a Bus.wait_for.
-- **Store:** the store's engines are the entry-point group stores.mcp.kubed.io (memory, redis, rediss), so an installed distribution adds a scheme.
-- **Plugins:** loaders are the entry-point group loaders.mcp.kubed.io beside mcp.add_loader, so an installed distribution adds an address scheme.
 - **Container:** await mcp.resolve(T) hands a route handler, a component's start or a worker the server's singletons.
 - **Tasks:** TasksComponent runs MCP tasks and the server's Docket work on the store's URL, with before_drain, request values carried into the worker, and Inject[Docket].
 - **Tasks:** `async with heartbeat(ctx, message=...)` keeps a long tool call alive with progress reports, every 15 s by default.

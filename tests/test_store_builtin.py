@@ -91,12 +91,12 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
     import kubed.mcp.store as module
 
     real_engine, real_enter, real_init = (
-        module._engine,
+        module.MemoryEngine.open,
         Store.__aenter__,
         Store.__init__,
     )
 
-    async def engine(url):
+    async def engine(cls, url):
         calls.append("engine")
         return await real_engine(url)
 
@@ -108,7 +108,7 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
         calls.append("init")
         real_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(module, "_engine", engine)
+    monkeypatch.setattr(module.MemoryEngine, "open", classmethod(engine))
     monkeypatch.setattr(Store, "__aenter__", enter)
     monkeypatch.setattr(Store, "__init__", init)
     mcp = QuickMCP("t", environ={})

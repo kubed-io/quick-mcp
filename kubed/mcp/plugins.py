@@ -1765,8 +1765,9 @@ class Plugins:
     request's view has run.
     """
 
-    def __init__(self, server: FastMCP) -> None:
+    def __init__(self, server: FastMCP, container: Any = None) -> None:
         self._server = server
+        self._container = container
         self._loaders: dict[str, PluginLoader] = {}
         # Schemes whose loader a server may replace once: the built-in file (PLUG-61).
         self._replaceable: set[str] = {"file"}
@@ -1818,16 +1819,34 @@ class Plugins:
             return loader
         try:
             installed = LOADERS.for_url(f"{scheme}://")
-        except LookupError:
-            names = ", ".join(LOADERS.names) or "none"
+        except LookupError as error:
+            names = ", ".join(LOADERS.schemes) or "none"
             raise PluginError(
                 f"no loader for {scheme}:// addresses: register one with "
                 "mcp.add_loader() or install a distribution that registers one in "
                 f"{LOADERS.name} (installed: {names})"
-            ) from None
-        loader = installed()
-        for listed in loader.schemes:
-            self._loaders.setdefault(listed.lower(), loader)
+            ) from error
+        loader = self._built(installed)
+        if LOADERS.lifetime == "singleton":
+            for listed in (scheme, *loader.schemes):
+                self._loaders.setdefault(listed.lower(), loader)
+        return loader
+
+    def _built(self, cls: Any) -> PluginLoader:
+        """A loader of the installed class, built as the container builds: by
+        annotation, with the group's lifetime."""
+        who = f"{LOADERS.name}: {getattr(cls, '__qualname__', repr(cls))!r}"
+        by = LOADERS.registered_by(cls)
+        try:
+            if self._container is not None:
+                loader = self._container.build_now(cls)
+            else:
+                loader = cls()
+            _ = (loader.schemes, loader.materialise)  # a loader has both
+        except Exception as exc:
+            raise PluginError(
+                f"{who} can't be built ({by}): {type(exc).__name__}: {exc}"
+            ) from exc
         return loader
 
     def plugin_set(self) -> PluginSet:

@@ -439,7 +439,7 @@ class QuickMCP:
         # The tool as registered, not as a caller is shown it: see the docstring of
         # QuickMCP.get_tool.
         self.get_tool = self.server.get_tool
-        self._plugins = Plugins(self.server)
+        self._plugins = Plugins(self.server, self._container)
         # The inputs resolve once per request, inside _CallScope and outside the pin, so
         # the build key's prefix is the one this request resolved.
         self._resolver = _Resolver(

@@ -25,7 +25,7 @@ from pydantic import BaseModel, SecretStr, field_validator
 
 from mcp.shared.exceptions import MCPError
 
-from ._builtins import StoreSettings, _scheme
+from ._builtins import StoreSettings, _checked
 from ._config import Config, Field, config
 from .components import Component
 from .container import SINGLETON, WORKER, Recipe, name_of
@@ -110,7 +110,7 @@ class TasksSettings(Config):
     @classmethod
     def _known_scheme(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None:
-            _scheme(value.get_secret_value())
+            _checked(value.get_secret_value())
         return value
 
 

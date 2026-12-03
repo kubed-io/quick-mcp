@@ -870,6 +870,10 @@ def _git_dist(tmp_path, monkeypatch):
         class GitLoader:
             schemes = ("git+https",)
             asked = []
+            built = []
+
+            def __init__(self):
+                self.built.append(self)
 
             def materialise(self, address):
                 self.asked.append(address)
@@ -953,7 +957,7 @@ def test_the_unknown_scheme_error_lists_the_installed_loaders(
     assert (
         "or install a distribution that registers one in loaders.mcp.kubed.io" in text
     )
-    assert "(installed: file, git)" in text
+    assert "(installed: file, git, git+https)" in text
 
 
 def test_file_needs_no_group_read(tmp_path, monkeypatch):
@@ -1007,3 +1011,93 @@ def test_kubed_mcp_defines_no_filesystem_interface_and_no_exporter_group():  # E
 
     groups = {p.group for p in metadata.distribution("kubed-mcp").entry_points}
     assert groups == {"stores.mcp.kubed.io", "loaders.mcp.kubed.io"}
+
+
+# ---- a broken sibling, and a loader the container builds (ENT-1, ENT-4, ENT-5) -----
+
+
+def test_a_git_loader_loads_beside_a_broken_one(tmp_path, monkeypatch, loaders):
+    from entrypoint_dists import dist
+
+    copy(tmp_path)
+    _git_dist(tmp_path, monkeypatch)
+    dist(
+        tmp_path,
+        "kubed-bad",
+        "loaders.mcp.kubed.io",
+        {"svn": "@b:Bad"},
+        b="raise RuntimeError('boom')\n",
+    )
+    assert QuickMCP("t").add_plugin("git+https://x/y").root == tmp_path / "demo"
+    with pytest.raises(PluginError, match="no loader for ftp://") as caught:
+        QuickMCP("u").add_plugin("ftp://x")
+    assert "svn" in str(caught.value)
+
+
+def test_a_loader_reached_by_entry_name_is_built_once(tmp_path, monkeypatch, loaders):
+    import sys
+
+    copy(tmp_path)
+    prefix = _git_dist(tmp_path, monkeypatch)
+    mcp = QuickMCP("t")
+    mcp.add_plugin("git://a")
+    mcp.add_plugin("git://b", namespace="other")
+    assert len(sys.modules[f"{prefix}git"].GitLoader.built) == 1
+    assert mcp._plugins._loaders["git"] is mcp._plugins._loaders["git+https"]
+
+
+def _tagged_loader(tmp_path, monkeypatch, init):
+    from entrypoint_dists import dist, installed
+
+    prefix = dist(
+        tmp_path,
+        "kubed-tagged",
+        "loaders.mcp.kubed.io",
+        {"tagged": "@t:Tagged"},
+        t=f"""
+        from pathlib import Path
+
+        class Tag:
+            pass
+
+        class Tagged:
+            schemes = ("tagged",)
+
+            {init}
+
+            def materialise(self, address):
+                return Path({str(tmp_path / "demo")!r})
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    return prefix
+
+
+def test_a_loader_takes_a_registered_type_by_annotation(tmp_path, monkeypatch, loaders):
+    import importlib
+
+    copy(tmp_path)
+    prefix = _tagged_loader(
+        tmp_path,
+        monkeypatch,
+        "def __init__(self, tag: Tag):\n                self.tag = tag",
+    )
+    module = importlib.import_module(f"{prefix}t")
+    mcp = QuickMCP("t")
+    tag = module.Tag()
+    mcp.singleton(module.Tag, instance=tag)
+    mcp.add_plugin("tagged://x")
+    assert mcp._plugins._loaders["tagged"].tag is tag
+
+
+def test_a_loader_that_cannot_be_built_names_the_group_and_distribution(
+    tmp_path, monkeypatch, loaders
+):
+    _tagged_loader(
+        tmp_path, monkeypatch, "def __init__(self, needs):\n                pass"
+    )
+    with pytest.raises(PluginError) as caught:
+        QuickMCP("t").add_plugin("tagged://x")
+    text = str(caught.value)
+    assert "loaders.mcp.kubed.io" in text and "kubed-tagged" in text
+    assert "'needs'" in text

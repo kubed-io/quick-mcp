@@ -23,7 +23,8 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from .store import Store, StoreUnavailable, _channel, _dump, _masked
+from .entrypoints import Implementations
+from .store import Engine, Store, StoreUnavailable, _channel, _dump, _masked
 
 __all__ = ["Bus"]
 
@@ -70,8 +71,8 @@ class Bus:
     Leaving the Bus ends every listener still open.
     """
 
-    def __init__(self, url: str, *, prefix: str) -> None:
-        self._store = Store(url, prefix=prefix)
+    def __init__(self, url: str, *, prefix: str, engine: Engine | None = None) -> None:
+        self._store = Store(url, prefix=prefix, engine=engine)
         self._reported: set[str] = set()
         self._listeners: set[_Listener] = set()
         self._closed = False
@@ -248,3 +249,8 @@ class _Listener:
     async def _shutdown(self) -> None:
         with contextlib.suppress(Exception):
             await self._pubsub.aclose()
+
+
+async def _make_bus(engines: Implementations[Engine], *, url: str, prefix: str) -> Bus:
+    """The server's ``Bus``: its engine built by the container (ENT-1, ENT-10)."""
+    return Bus(url, prefix=prefix, engine=await engines.load_url(url))
