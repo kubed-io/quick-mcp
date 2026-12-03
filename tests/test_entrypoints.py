@@ -1,7 +1,9 @@
 import sys
+from typing import Literal
 
 import pytest
 from entrypoint_dists import dist, fake_modules, installed  # noqa: F401
+from pydantic import BaseModel, TypeAdapter
 
 from kubed.mcp.entrypoints import Group
 
@@ -316,3 +318,222 @@ def test_an_implementation_is_imported_once_per_process(tmp_path, monkeypatch):
     group.get("a")
     group.discover()
     assert calls == ["a"]
+
+
+class EchoConfig(BaseModel):
+    kind: Literal["echo"]
+    text: str = ""
+
+
+class ShoutConfig(BaseModel):
+    kind: Literal["shout"]
+
+
+class Echo(Backend):
+    config = EchoConfig
+
+
+class Shout(Backend):
+    config = ShoutConfig
+
+
+class Fake(Backend):
+    pass
+
+
+def _configs(tmp_path, monkeypatch, **extra):
+    """Two installed entries whose modules hold config models."""
+    dist(
+        tmp_path,
+        "demo-x",
+        GROUP,
+        {"echo": "@m:Echo", "shout": "@m:Shout", **extra.pop("points", {})},
+        m="""
+        from typing import Literal
+        from pydantic import BaseModel
+
+        class EchoConfig(BaseModel):
+            kind: Literal["echo"]
+            text: str = ""
+
+        class ShoutConfig(BaseModel):
+            kind: Literal["shout"]
+
+        class Echo:
+            config = EchoConfig
+
+        class Shout:
+            config = ShoutConfig
+        """,
+        **extra,
+    )
+    installed(monkeypatch, tmp_path)
+    return Group(GROUP)
+
+
+def test_union_of_two_is_discriminated_on_the_field(tmp_path, monkeypatch):  # ENT-6
+    group = _configs(tmp_path, monkeypatch)
+    adapter = TypeAdapter(group.union("config", discriminator="kind"))
+    assert type(adapter.validate_python({"kind": "shout"})).__name__ == "ShoutConfig"
+    with pytest.raises(ValueError, match="kind"):
+        adapter.validate_python({"kind": "other"})
+
+
+def test_union_of_one_is_that_model_alone(tmp_path, monkeypatch):  # ENT-6
+    dist(
+        tmp_path,
+        "demo-x",
+        GROUP,
+        {"echo": "@m:Echo"},
+        m="""
+        from typing import Literal
+        from pydantic import BaseModel
+
+        class EchoConfig(BaseModel):
+            kind: Literal["echo"]
+
+        class Echo:
+            config = EchoConfig
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    assert Group(GROUP).union("config", discriminator="kind").__name__ == "EchoConfig"
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["kind: str", 'kind: Literal["other"]', 'other: str = ""'],
+)
+def test_a_model_that_does_not_narrow_the_discriminator_is_a_type_error(
+    tmp_path, monkeypatch, field
+):  # ENT-6
+    dist(
+        tmp_path,
+        "demo-x",
+        GROUP,
+        {"echo": "@m:Echo"},
+        m=f"""
+        from typing import Literal
+        from pydantic import BaseModel
+
+        class BadConfig(BaseModel):
+            {field}
+
+        class Echo:
+            config = BadConfig
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    with pytest.raises(TypeError, match="BadConfig") as e:
+        Group(GROUP).union("config", discriminator="kind")
+    assert GROUP in str(e.value) and "'echo'" in str(e.value)
+
+
+def test_a_model_that_is_not_a_model_is_a_type_error(tmp_path, monkeypatch):  # ENT-6
+    dist(
+        tmp_path,
+        "demo-x",
+        GROUP,
+        {"echo": "@m:Echo"},
+        m="class Echo:\n    config = int\n",
+    )
+    installed(monkeypatch, tmp_path)
+    with pytest.raises(TypeError, match="int"):
+        Group(GROUP).union("config", discriminator="kind")
+
+
+def test_union_of_an_empty_group_is_a_type_error_naming_it():  # ENT-6
+    with pytest.raises(TypeError, match=r"none\.demo\.kubed\.io"):
+        Group("none.demo.kubed.io").union("config", discriminator="kind")
+
+
+def test_union_imports_every_implementation(tmp_path, monkeypatch):  # ENT-6
+    prefix_a = dist(
+        tmp_path, "demo-x", GROUP, {"a": "@a:A"}, a="class A:\n    config = None\n"
+    )
+    prefix_b = dist(
+        tmp_path, "demo-y", GROUP, {"b": "@b:B"}, b="class B:\n    config = None\n"
+    )
+    installed(monkeypatch, tmp_path)
+    with pytest.raises(TypeError):
+        Group(GROUP).union("config", discriminator="kind")
+    assert _imported(prefix_a) and _imported(prefix_b)
+
+
+def test_the_union_is_fixed_when_taken(tmp_path, monkeypatch):  # ENT-7
+    group = _configs(tmp_path, monkeypatch)
+    first = group.union("config", discriminator="kind")
+
+    class LateConfig(BaseModel):
+        kind: Literal["late"]
+
+    class Late(Backend):
+        config = LateConfig
+
+    group.add("late", Late)
+    assert group.union("config", discriminator="kind") is first
+    assert "late" in group.names
+
+
+def test_add_shows_in_names_get_and_discover():  # ENT-7
+    group = Group(GROUP, base=Backend)
+    with group.add("fake", Fake):
+        assert group.names == ("fake",) and group.get("fake") is Fake
+        assert group.discover() == {"fake": Fake}
+    assert group.names == ()
+
+
+def test_add_is_checked_as_an_installed_one_is():  # ENT-7
+    group = Group(GROUP, base=Backend)
+    with pytest.raises(TypeError) as e:
+        group.add("fake", object)
+    assert GROUP in str(e.value) and "'fake'" in str(e.value)
+    with pytest.raises(TypeError, match="'kind'"):
+        Group(GROUP, name_attr="kind").add("fake", Fake)
+    assert group.names == ()
+
+
+def test_add_refuses_a_name_that_is_installed_or_added(tmp_path, monkeypatch):  # ENT-7
+    group = _configs(tmp_path, monkeypatch)
+    with pytest.raises(ValueError, match="echo") as e:
+        group.add("echo", Fake)
+    assert GROUP in str(e.value)
+    group.add("mine", Fake)
+    with pytest.raises(ValueError, match="mine"):
+        group.add("mine", Fake)
+
+
+def test_replace_shadows_the_installed_one_and_remove_restores_it(
+    tmp_path, monkeypatch
+):
+    group = _configs(tmp_path, monkeypatch)
+    assert group.get("echo").__name__ == "Echo"
+    handle = group.add("echo", Fake, replace=True)
+    assert group.get("echo") is Fake
+    handle.remove()
+    assert group.get("echo").__name__ == "Echo"
+    assert group.names == ("echo", "shout")
+
+
+def test_replacing_an_addition_and_removing_restores_the_first():  # ENT-7
+    group = Group(GROUP)
+
+    class Other(Backend):
+        pass
+
+    first = group.add("fake", Fake)
+    second = group.add("fake", Other, replace=True)
+    assert group.get("fake") is Other
+    second.remove()
+    assert group.get("fake") is Fake
+    first.remove()
+    assert group.names == ()
+
+
+def test_remove_twice_is_harmless():  # ENT-7
+    group = Group(GROUP)
+    first = group.add("fake", Fake)
+    first.remove()
+    group.add("fake", Fake)
+    first.remove()  # does not take the second addition away
+    assert group.names == ("fake",)

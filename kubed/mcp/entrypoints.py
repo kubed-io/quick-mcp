@@ -9,9 +9,9 @@ module imports no FastMCP.
 from __future__ import annotations
 
 from importlib import metadata
-from typing import Any, NoReturn
+from typing import Annotated, Any, Literal, NoReturn, Union, get_args, get_origin
 
-__all__ = ["Group"]
+__all__ = ["Addition", "Group"]
 
 _LIFETIMES = ("singleton", "transient")
 
@@ -46,6 +46,7 @@ class Group:
         self._points: dict[str, metadata.EntryPoint] | None = None
         self._added: dict[str, Any] = {}
         self._loaded: dict[str, Any] = {}
+        self._unions: dict[tuple[str, str], Any] = {}
 
     def _read(self) -> dict[str, metadata.EntryPoint]:
         """The group's entry points by name, read from the metadata once."""
@@ -110,6 +111,54 @@ class Group:
                     return implementation
         return self._fail(LookupError, scheme, None, "is not an installed scheme")
 
+    def union(self, attr: str, *, discriminator: str) -> Any:
+        """The type a config field takes: each implementation's ``attr`` model.
+
+        Imports every implementation. It is fixed when first taken, so an addition made
+        later changes ``names`` but not what a config typed by it validates.
+        """
+        key = (attr, discriminator)
+        if key not in self._unions:
+            self._unions[key] = self._union(attr, discriminator)
+        return self._unions[key]
+
+    def _union(self, attr: str, discriminator: str) -> Any:
+        models = []
+        for name, implementation in self.discover().items():
+            model = getattr(implementation, attr, None)
+            label = getattr(model, "__name__", repr(model))
+            field = getattr(model, "model_fields", {}).get(discriminator)
+            narrowed = field is not None and (
+                get_origin(field.annotation) is Literal
+                and get_args(field.annotation) == (name,)
+            )
+            if not narrowed:
+                self._fail(
+                    TypeError,
+                    name,
+                    None,
+                    f"has config {label}, whose {discriminator!r} is not "
+                    f"Literal[{name!r}]",
+                )
+            models.append(model)
+        if not models:
+            self._fail(TypeError, "union", None, "has no implementations to type")
+        if len(models) == 1:
+            return models[0]
+        from pydantic import Field
+
+        return Annotated[Union[tuple(models)], Field(discriminator=discriminator)]  # noqa: UP007
+
+    def add(self, name: str, implementation: Any, *, replace: bool = False) -> Addition:
+        """Adds an implementation under ``name`` without a distribution, for tests."""
+        self._check(name, implementation, "an addition")
+        if name in self.names and not replace:
+            self._fail(ValueError, name, None, "is already installed or added")
+        previous = self._added.get(name)
+        self._added[name] = implementation
+        self._loaded.pop(name, None)
+        return Addition(self, name, implementation, previous)
+
     def _check(self, name: str, obj: Any, source: str) -> Any:
         if self.base is not None and not (
             isinstance(obj, type) and issubclass(obj, self.base)
@@ -143,3 +192,34 @@ class Group:
         listed = ", ".join(names) or "none"
         message = f"{self.name}: {name!r} {detail}{by}; installed: {listed}"
         raise kind(message) from cause
+
+
+class Addition:
+    """What ``Group.add`` returns: ``remove()`` or leaving a ``with`` takes it away."""
+
+    def __init__(self, group: Group, name: str, implementation: Any, previous: Any):
+        self._group = group
+        self._name = name
+        self._implementation = implementation
+        self._previous = previous
+        self._done = False
+
+    def remove(self) -> None:
+        """Restores what it shadowed: an earlier addition, else the installed one."""
+        if self._done:
+            return
+        self._done = True
+        added = self._group._added
+        if added.get(self._name) is not self._implementation:
+            return  # shadowed since
+        if self._previous is None:
+            del added[self._name]
+        else:
+            added[self._name] = self._previous
+        self._group._loaded.pop(self._name, None)
+
+    def __enter__(self) -> Addition:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.remove()
