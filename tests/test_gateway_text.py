@@ -79,6 +79,7 @@ async def test_a_rules_text_and_its_index_are_prefixed(tmp_path):
         index = await text_of(client, "rule://lib/_index.json")
         assert "kb+rule://lib/yaml.md" in index
         rows = await request(client, "resources/directory/read", uri="kb+rule://lib")
+        assert rows["resources"]
         for row in rows["resources"]:
             assert not row["uri"].startswith("kb+"), row
 

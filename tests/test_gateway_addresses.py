@@ -203,8 +203,6 @@ async def test_the_providers_are_asked_the_plain_address(
     assert (after is before) == (sent == asked)
 
 
-# An address in served text: up to whitespace or a closing bracket or quote, less the
-# punctuation that ends a sentence.
 RULE_TREE = {
     **KIT_TREE,
     "rules/yaml.md": (
@@ -220,6 +218,8 @@ def _with_a_rule(tmp_path):
     return mcp
 
 
+# An address in served text: up to whitespace or a closing bracket or quote, less the
+# punctuation that ends a sentence.
 _KB_ADDRESS = re.compile(r"kb\+skill://[^\s\"'<>()\[\]`]+")
 
 

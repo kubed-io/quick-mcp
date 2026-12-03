@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A plugin's rules/*.md are served at rule://<namespace>/<file>, with folders and indexes.
+- A plugin's `rules/*.md` are served at `rule://<namespace>/<file>`, with folders and indexes.
 
 ### Changed
 
