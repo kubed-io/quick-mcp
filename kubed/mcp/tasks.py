@@ -12,6 +12,8 @@ import asyncio
 import copy
 import functools
 import logging
+import math
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import timedelta
@@ -35,7 +37,7 @@ if TYPE_CHECKING:
 
     from .app import QuickMCP
 
-__all__ = ["Docket", "TasksComponent", "TasksSettings"]
+__all__ = ["Docket", "TasksComponent", "TasksSettings", "heartbeat"]
 
 _log = logging.getLogger("kubed.mcp.tasks")
 
@@ -422,3 +424,91 @@ def __getattr__(name: str) -> Any:
             raise ImportError(f"Docket {_NEEDS_EXTRA}") from error
         return docket_class
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# -- heartbeat
+
+
+class Beat:
+    """What ``heartbeat`` yields: ``now()`` reports at once and restarts the timer."""
+
+    def __init__(
+        self, report: Callable[[str | None], Awaitable[None]], wake: asyncio.Event
+    ) -> None:
+        self._report = report
+        self._wake = wake
+
+    async def now(self, message: str | None = None) -> None:
+        """Report now, as on a step change; the next timed report counts from here."""
+        await self._report(message)
+        self._wake.set()
+
+
+@asynccontextmanager
+async def heartbeat(
+    ctx: Any,
+    *,
+    every: float = 15.0,
+    message: str | Callable[[], str],
+    total: float | None = None,
+    progress: Callable[[], float] | None = None,
+) -> AsyncIterator[Beat]:
+    """Report progress through ``ctx.report_progress`` while the block runs (TSK-10).
+
+    Reports on entry, then every ``every`` seconds. FastMCP routes each report (TSK-11).
+    """
+    if every <= 0:
+        raise ValueError(f"every must be above 0, not {every!r}")
+    wake = asyncio.Event()
+    if ctx is None:
+
+        async def nothing(message: str | None) -> None:
+            return None
+
+        yield Beat(nothing, wake)
+        return
+
+    started = time.monotonic()
+    last = -math.inf
+    warned = False
+    closed = False
+    lock = asyncio.Lock()
+
+    async def report(override: str | None) -> None:
+        nonlocal last, warned
+        async with lock:
+            if closed:
+                return
+            try:
+                text = override
+                if text is None:
+                    text = message() if callable(message) else message
+                value = progress() if progress else time.monotonic() - started
+                if last > -math.inf:
+                    value = max(value, math.nextafter(last, math.inf))
+                last = value
+                await ctx.report_progress(value, total, text)
+            except Exception as error:  # noqa: BLE001 - a report never fails the block
+                if not warned:
+                    warned = True
+                    _log.warning("heartbeat report failed: %s", type(error).__name__)
+
+    beat = Beat(report, wake)
+
+    async def loop() -> None:
+        while True:
+            try:
+                await asyncio.wait_for(wake.wait(), every)
+            except TimeoutError:
+                await report(None)
+            else:
+                wake.clear()
+
+    await report(None)
+    task = asyncio.create_task(loop())
+    try:
+        yield beat
+    finally:
+        closed = True
+        task.cancel()
+        await asyncio.wait([task])
