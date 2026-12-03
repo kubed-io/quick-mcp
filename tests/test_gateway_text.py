@@ -15,6 +15,7 @@ from plugin_server import write
 from skill_server import BOTH, request
 
 from kubed.mcp import QuickMCP
+from kubed.mcp.gateway import prefixed
 from kubed.mcp.protocol import MCPError
 
 pytestmark = pytest.mark.unit
@@ -254,3 +255,38 @@ async def test_the_servers_own_material_is_not_rewritten(tmp_path):  # GW-10
         assert prompt.messages[0].content.text == said
         assert await text_of(client, "own://note") == said
         assert (await client.call_tool("tool", {})).data == said
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("skill://x/y.md", "skill://kb/x/y.md"),
+        ("prompt://x agent://y rule://z", "kb+prompt://x kb+agent://y kb+rule://z"),
+        ("skill://kb/x/y.md", "skill://kb/x/y.md"),
+        (
+            "kb+prompt://x kb+agent://y kb+rule://z",
+            "kb+prompt://x kb+agent://y kb+rule://z",
+        ),
+        ("kb+skill://x/y.md", "skill://kb/x/y.md"),
+        ("(kb+skill://x) /skill://x", "(skill://kb/x) /skill://kb/x"),
+        (
+            "n8n+skill://x myskill://x my-skill://x",
+            "n8n+skill://x myskill://x my-skill://x",
+        ),
+        ("n8n+prompt://x", "n8n+prompt://x"),
+        ("skill://kbx/y skill://kb", "skill://kb/kbx/y skill://kb/kb"),
+    ],
+)
+def test_the_gateways_form_of_a_skill_address(text, expected):  # GW-13
+    assert prefixed(text, "kb+") == expected
+    assert prefixed(expected, "kb+") == expected  # idempotent
+
+
+def test_the_target_is_the_prefix_less_its_plus():
+    assert prefixed("skill://x", "a.b-c+") == "skill://a.b-c/x"
+    assert prefixed("prompt://x", "a.b-c+") == "a.b-c+prompt://x"
+
+
+def test_without_a_prefix_a_kb_skill_address_stays_plain():
+    for text in ("skill://kb/x", "kb+skill://x", "skill://x"):
+        assert prefixed(text, None) is text
