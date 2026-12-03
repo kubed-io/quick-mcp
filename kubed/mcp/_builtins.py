@@ -1,5 +1,5 @@
-"""The sections every server has, ``serving``, ``telemetry`` and ``delivery``, and the
-components that take them.
+"""The sections every server has, ``serving``, ``telemetry``, ``delivery`` and
+``logging``, and the components that take them.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -16,6 +16,7 @@ from pydantic import BaseModel, field_validator
 
 from ._config import Config, Field, config
 from .components import Component
+from .logs import LoggingSettings
 from .telemetry import (
     TelemetrySettings,
     _call_metrics,
@@ -31,12 +32,11 @@ if TYPE_CHECKING:
 
 @config("serving")
 class ServingSettings(Config):
-    """How ``QuickMCP.run()`` serves, and the level it sets on the root logger.
+    """How ``QuickMCP.run()`` serves.
 
     A server changes a default by subclassing it, marked ``@config("serving")``, and
     restates ``Field(default, env=..., arg=...)`` on each field it changes: a field
-    redefined without its names is refused. The log level is read case-insensitively,
-    in a subclass too.
+    redefined without its names is refused.
     """
 
     transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
@@ -57,12 +57,6 @@ class ServingSettings(Config):
         env="PORT",
         arg="--port",
     )
-    log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = Field(
-        "INFO",
-        doc="The root logger's level, set when the server runs.",
-        env="LOG_LEVEL",
-        arg="--log-level",
-    )
     graceful_timeout: float = Field(
         15,
         ge=0,
@@ -74,12 +68,6 @@ class ServingSettings(Config):
         env="GRACEFUL_TIMEOUT",
         arg="--graceful-timeout",
     )
-
-    @field_validator("log_level", mode="before")
-    @classmethod
-    def _upper(cls, value: object) -> object:
-        """``info`` reads as ``INFO``, as FastMCP's own settings read it."""
-        return value.upper() if isinstance(value, str) else value
 
 
 @config("delivery")
@@ -129,6 +117,7 @@ BUILTINS: tuple[type[BaseModel], ...] = (
     ServingSettings,
     TelemetrySettings,
     DeliverySettings,
+    LoggingSettings,
 )
 
 
@@ -190,6 +179,19 @@ class _DeliveryComponent(Component):
     section = DeliverySettings
 
 
-def _builtin_components(name: str) -> tuple[Component, Component, Component]:
+class _LoggingComponent(Component):
+    """Takes ``logging``, which ``QuickMCP`` and ``run()`` read: nothing else."""
+
+    section = LoggingSettings
+
+
+def _builtin_components(
+    name: str,
+) -> tuple[Component, Component, Component, Component]:
     """The built-in components of the server named ``name``, made for it alone."""
-    return _ServingComponent(), _TelemetryComponent(name), _DeliveryComponent()
+    return (
+        _ServingComponent(),
+        _TelemetryComponent(name),
+        _DeliveryComponent(),
+        _LoggingComponent(),
+    )

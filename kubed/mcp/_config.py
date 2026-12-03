@@ -1641,8 +1641,9 @@ def _load(
     rest, as are the values of a default model instance a source merges over, so a
     validator that isn't idempotent runs twice on them.
 
-    ``hooks`` maps a built-in's key, ``serving``, ``telemetry`` or ``delivery``, to a
-    callable that supplies that section from the server's own config. A hooked key is
+    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery`` or
+    ``logging``, to a callable that supplies that section from the server's own
+    config. A hooked key is
     left out of every source: its env vars aren't read, its flags aren't parsed, so
     passing one is an unknown flag, and the entries under it in the file or in
     ``values`` are dropped. It loads at its defaults, so a hooked section's every field

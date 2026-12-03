@@ -596,8 +596,8 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
                 "transport": "http",
                 "host": "127.0.0.1",
                 "port": 0,
-                "log_level": "DEBUG",
-            }
+            },
+            "logging": {"level": "DEBUG"},
         },
     ).run(uvicorn_config={"log_config": None})
     assert seen == [([], True)]

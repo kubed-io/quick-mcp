@@ -52,6 +52,7 @@ from .delivery import (
     _ResolveScope,
 )
 from .gateway import _TakeThePrefix
+from .logs import LoggingSettings
 from .plugins import (
     AgentMeta,
     CommandReader,
@@ -186,7 +187,7 @@ def quiet_fastmcp_logging() -> None:
 
 
 def _refuse_serving_options(
-    serving: ServingSettings, http_options: Mapping[str, Any]
+    serving: ServingSettings, logging_: LoggingSettings, http_options: Mapping[str, Any]
 ) -> None:
     """Refuse a serving setting passed to ``run()``: it is the config's to set.
 
@@ -199,26 +200,32 @@ def _refuse_serving_options(
     for key in http_options:
         if key == "show_banner":
             raise TypeError("run() takes no 'show_banner': no banner is ever printed")
-        if key in ("transport", "host", "port", "log_level"):
-            raise TypeError(f"run() takes no {key!r}: {_set_it(serving, key)}")
+        if key in ("transport", "host", "port"):
+            raise TypeError(
+                f"run() takes no {key!r}: {_set_it(serving, 'serving', key)}"
+            )
+        if key == "log_level":
+            raise TypeError(
+                f"run() takes no {key!r}: {_set_it(logging_, 'logging', 'level')}"
+            )
     uvicorn_config = http_options.get("uvicorn_config")
     if isinstance(uvicorn_config, Mapping) and (
         "timeout_graceful_shutdown" in uvicorn_config
     ):
         raise TypeError(
             "run() takes no uvicorn_config['timeout_graceful_shutdown']: "
-            f"{_set_it(serving, 'graceful_timeout')}"
+            f"{_set_it(serving, 'serving', 'graceful_timeout')}"
         )
 
 
-def _set_it(serving: ServingSettings, field: str) -> str:
-    """Where ``serving.<field>`` is set: its env var and flag, a file key, a hook."""
-    extra = type(serving).model_fields[field].json_schema_extra
+def _set_it(section: BaseModel, key: str, field: str) -> str:
+    """Where ``<key>.<field>`` is set: its env var and flag, a file key, a hook."""
+    extra = type(section).model_fields[field].json_schema_extra
     names = [extra[k] for k in ("env", "arg") if isinstance(extra, dict) and k in extra]
     return (
-        f"set serving.{field} in the config "
-        f"({', '.join([*names, 'a serving: file key'])}) or through "
-        "hooks={'serving': ...}"
+        f"set {key}.{field} in the config "
+        f"({', '.join([*names, f'a {key}: file key'])}) or through "
+        f"hooks={{{key!r}: ...}}"
     )
 
 
@@ -230,8 +237,9 @@ class QuickMCP:
     raises ``ValueError``.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry`` and ``delivery`` sections every
-    server has: a subclass under one of their keys replaces it. ``components`` are
+    beside the built-in ``serving``, ``telemetry``, ``delivery`` and ``logging``
+    sections every server has: a subclass under one of their keys replaces it.
+    ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -249,7 +257,8 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"`` or ``"delivery"`` to a callable. Once the config
+    ``"serving"``, ``"telemetry"``, ``"delivery"`` or ``"logging"`` to a callable.
+    Once the config
     validates, with the hooked sections at their defaults (a hooked section's every
     field needs a default, since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
@@ -330,8 +339,20 @@ class QuickMCP:
             for c in (*_builtin_components(name), *checked)
         ]
         lifespan = fastmcp_options.pop("lifespan", None)
+        if "client_log_level" in fastmcp_options:
+            raise TypeError(
+                "QuickMCP takes no 'client_log_level': "
+                + _set_it(
+                    cast(BaseModel, loaded_config.provided[LoggingSettings]),
+                    "logging",
+                    "client_level",
+                )
+            )
         self.server = FastMCP(
             name,
+            client_log_level=cast(
+                LoggingSettings, loaded_config.provided[LoggingSettings]
+            ).client_level,
             lifespan=_with_teardown(
                 self._container,
                 lifespan,
@@ -710,8 +731,8 @@ class QuickMCP:
 
         Its ``transport``, ``host`` and ``port`` come from the loaded config, so from
         ``config=``, or the file, env vars and flags the server was built with. Its
-        ``log_level`` is set on the root logger, which gets ``logging.basicConfig()``'s
-        handler first only when it has none.
+        ``logging.level`` is set on the root logger, which gets
+        ``logging.basicConfig()``'s handler first only when it has none.
 
         ``http_options`` go to FastMCP's HTTP transport (``path``, ``middleware``,
         ``uvicorn_config``) and are not used on stdio. On HTTP, ``uvicorn_config``
@@ -731,12 +752,13 @@ class QuickMCP:
                 the config's, and nothing runs.
         """
         serving = cast(ServingSettings, self._provided[ServingSettings])
-        _refuse_serving_options(serving, http_options)
+        logs = cast(LoggingSettings, self._provided[LoggingSettings])
+        _refuse_serving_options(serving, logs, http_options)
         self._serving_starts()
         root = logging.getLogger()
         if not root.handlers:
             logging.basicConfig()
-        root.setLevel(serving.log_level)
+        root.setLevel(logs.level)
         quiet_fastmcp_logging()
         if serving.transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)

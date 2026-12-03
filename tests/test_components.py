@@ -57,17 +57,22 @@ class Pod(ServingSettings):
 
 def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
     mcp = QuickMCP("t", environ={})
-    assert set(type(mcp.config).model_fields) == {"serving", "telemetry", "delivery"}
+    assert set(type(mcp.config).model_fields) == {
+        "serving",
+        "telemetry",
+        "delivery",
+        "logging",
+    }
     s = mcp.config.serving
-    assert (s.transport, s.host, s.port, s.log_level) == (
-        "stdio",
-        "127.0.0.1",
-        8000,
-        "INFO",
-    )
+    assert (s.transport, s.host, s.port) == ("stdio", "127.0.0.1", 8000)
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
-    assert set(config_schema()["properties"]) == {"serving", "telemetry", "delivery"}
+    assert set(config_schema()["properties"]) == {
+        "serving",
+        "telemetry",
+        "delivery",
+        "logging",
+    }
 
 
 @pytest.mark.parametrize(
@@ -76,7 +81,6 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         ("serving.transport", "TRANSPORT", "--transport"),
         ("serving.host", "HOST", "--host"),
         ("serving.port", "PORT", "--port"),
-        ("serving.log_level", "LOG_LEVEL", "--log-level"),
         ("serving.graceful_timeout", "GRACEFUL_TIMEOUT", "--graceful-timeout"),
         ("telemetry.profiles", "TELEMETRY_PROFILES", "--telemetry-profiles"),
         ("telemetry.profile_cpu", "TELEMETRY_PROFILE_CPU", "--telemetry-profile-cpu"),
@@ -91,6 +95,7 @@ def test_every_server_has_the_three_built_ins_with_their_defaults() -> None:
         ("delivery.listed", "DELIVERY_LISTED", "--delivery-listed"),
         ("delivery.via", "DELIVERY_VIA", "--delivery-via"),
         ("delivery.max", "DELIVERY_MAX", "--delivery-max"),
+        ("logging.level", "LOG_LEVEL", "--log-level"),
     ],
 )
 def test_each_built_in_item_has_its_names(path, env, arg) -> None:
@@ -416,7 +421,7 @@ def test_run_takes_no_serving(ran) -> None:
         ("transport", "set serving.transport in the config (TRANSPORT, --transport"),
         ("host", "set serving.host in the config (HOST, --host"),
         ("port", "set serving.port in the config (PORT, --port"),
-        ("log_level", "set serving.log_level in the config (LOG_LEVEL, --log-level"),
+        ("log_level", "set logging.level in the config (LOG_LEVEL, --log-level"),
         ("show_banner", "no banner is ever printed"),
     ],
 )
@@ -457,23 +462,6 @@ def test_the_hint_for_a_serving_setting_names_the_config_and_the_hook(ran) -> No
         "run() takes no 'port': set serving.port in the config (PORT, --port, a "
         "serving: file key) or through hooks={'serving': ...}"
     )
-
-
-@pytest.mark.parametrize("given", ["info", "Debug", "WARNING"])
-def test_the_log_level_is_read_case_insensitively(given) -> None:
-    @config("serving")
-    class Loud(ServingSettings):
-        log_level: Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"] = Field(
-            "DEBUG", env="LOG_LEVEL", arg="--log-level"
-        )
-
-    for sections in ((), (Loud,)):
-        mcp = QuickMCP("t", sections=sections, environ={"LOG_LEVEL": given})
-        assert mcp.config.serving.log_level == given.upper()
-    with pytest.raises(ValueError, match=r"serving\.log_level"):
-        QuickMCP("t", environ={"LOG_LEVEL": "loud"})
-    schema = config_schema()["$defs"]["ServingSettings"]["properties"]["log_level"]
-    assert schema["enum"] == ["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
 
 
 def test_run_sets_the_root_level_and_adds_a_handler_only_when_there_is_none(
@@ -835,8 +823,7 @@ def test_a_hook_builds_serving_from_the_servers_own_fields() -> None:
         "env", "PORT"
     )
     assert {
-        mcp.config_sources[f"serving.{n}"]
-        for n in ("transport", "host", "port", "log_level")
+        mcp.config_sources[f"serving.{n}"] for n in ("transport", "host", "port")
     } == {Source("hook")}
 
 
@@ -964,7 +951,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1072,7 +1059,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery'; got 'recording'",
+            r"'delivery', 'logging'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],
