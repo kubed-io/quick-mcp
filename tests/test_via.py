@@ -107,6 +107,13 @@ async def test_each_mode_lists_each_kind_one_way(tmp_path, mode, via, by):
         assert await lists(client) == SHAPES[via]
 
 
+@pytest.mark.parametrize("via", list(SHAPES))
+async def test_rules_list_lists_the_plugins_rules_in_every_mode(tmp_path, via):
+    async with over_http(make(tmp_path), headers={"X-MCP-Via": via}) as client:
+        found = (await request(client, "rules/list"))["rules"]
+    assert [r["uri"] for r in found] == ["rule://t/a.md"]
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_no_via_is_mcp_even_when_skills_list_declares_skills(tmp_path, mode):
     async with over_http(

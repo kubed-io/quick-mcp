@@ -309,3 +309,32 @@ async def test_a_prefixed_miss_names_the_uri_as_sent(tmp_path):
     assert error.code == INVALID_PARAMS
     assert error.message == f"Unknown rule URI: {sent}"
     assert error.data == {"uri": sent}
+
+
+async def test_a_prefixed_list_prefixes_the_frontmatter_text_alone(tmp_path):
+    files = {
+        "rules/p.md": "---\nglobs: '**/*.py'\ndescription: See skill://lib/g/SKILL.md.\n---\nB.\n"
+    }
+    mcp = QuickMCP("t", config={}, header_prefix=None)
+    mcp.add_plugin(write(tmp_path / "lib", files), namespace="lib")
+    async with over_http(mcp, header="kb+") as client:
+        (found,) = (await request(client, "rules/list"))["rules"]
+    assert found["uri"] == "rule://lib/p.md"
+    assert found["trigger"] == "glob"
+    assert found["globs"] == ["**/*.py"]
+    assert found["frontmatter"]["description"] == "See kb+skill://lib/g/SKILL.md."
+    assert found["description"] == "See kb+skill://lib/g/SKILL.md."
+
+
+async def test_non_ascii_rule_text_is_counted_in_bytes(tmp_path):
+    text = "---\ndescription: Caf\u00e9 \u2014 \u65e5\u672c\u8a9e.\n---\nNa\u00efve \U0001f600.\n"
+    mcp = served((plugin(tmp_path, {"rules/u.md": text}), None))
+    async with Client(mcp.server) as client:
+        (found,) = (await request(client, "rules/list"))["rules"]
+        (content,) = await client.read_resource("rule://t/u.md")
+    data = read_bytes(content)
+    assert data == text.encode()
+    assert found["size"] == len(text.encode()) > len(text)
+    assert found["digest"] == f"sha256:{sha256(data).hexdigest()}"
+    assert found["description"] == "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e."
+    assert found["frontmatter"]["description"] == found["description"]

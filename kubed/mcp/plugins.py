@@ -844,10 +844,10 @@ class _Files(Provider):
     each prompt, agent and rule of the request's build at its address, its folders'
     children and indexes.
 
-    A file is listed only as the request lists its kind (PLUG-67, DLV-8), which no
-    request does for rules yet; an index and a folder never are, and all of them read
-    by URI alone. It answers the schemes of ``_FILE_KINDS`` only: ``prompt://``,
-    ``agent://`` and ``rule://``.
+    A file is listed only as the request lists its kind (PLUG-67, DLV-8, DLV-18),
+    which no request does for rules unless it names ``rules``; an index and a folder
+    never are, and all of them read by URI alone. It answers the schemes of
+    ``_FILE_KINDS`` only: ``prompt://``, ``agent://`` and ``rule://``.
     """
 
     def __init__(self, plugins: Plugins) -> None:

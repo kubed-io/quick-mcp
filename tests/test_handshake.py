@@ -66,11 +66,11 @@ async def test_instructions_are_prefixed(tmp_path, mode):  # Review Focus 5, GW-
 
 @pytest.mark.parametrize("mode", MODES)
 async def test_the_echo(mode):  # DLV-12, GW-9
-    headers = {"X-MCP-Listed": "agents,skills,prompts"}
+    headers = {"X-MCP-Listed": "rules,agents,skills,prompts"}
     async with over_http(QuickMCP("t"), mode=mode, headers=headers) as client:
         assert result(client).meta[META] == {
             "resources": "on",
-            "listed": ["skills", "prompts", "agents"],
+            "listed": ["skills", "prompts", "agents", "rules"],
             "via": "mcp",
             "prefix": None,
             "max": 100,

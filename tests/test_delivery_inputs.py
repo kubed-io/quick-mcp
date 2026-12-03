@@ -98,6 +98,8 @@ async def test_every_resources_spelling_resolves(by, raw, expected):
         ("none", []),
         (" None ", []),
         ("prompts,bogus", ["prompts"]),
+        ("rules", ["rules"]),
+        ("rules,skills", ["rules", "skills"]),
     ],
 )
 async def test_listed_values(by, raw, listed):

@@ -358,15 +358,15 @@ async def test_a_rule_named_index_leaves_the_folders_index(tmp_path):
     assert "rule://t/a.md" in text and "Two spaces" not in text
 
 
-async def test_rules_are_not_listed(tmp_path):
+async def test_rules_are_listed_only_on_request(tmp_path):  # DLV-18
     mcp = served((write(tmp_path / "p", {"rules/a.md": YAML}), None))
     async with Client(mcp.server) as client:
         listed_now = [str(r.uri) for r in await client.list_resources()]
     assert not [u for u in listed_now if u.startswith("rule://")]
-    for header in ("skills,prompts,agents,rules", "rules", ""):
+    for header, shown in (("skills,prompts,agents,rules", 1), ("rules", 1), ("", 0)):
         async with over_http(mcp, headers={"X-MCP-Listed": header}) as client:
             rows = [str(r.uri) for r in await client.list_resources()]
-        assert not [u for u in rows if u.startswith("rule://")]
+        assert len([u for u in rows if u.startswith("rule://")]) == shown
 
 
 async def test_a_rules_row_carries_its_meta(tmp_path):
