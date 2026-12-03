@@ -489,8 +489,8 @@ async def test_prompt_and_agent_rows_are_never_cut(tmp_path):
         prompts = await client.list_prompts()
         agents = (await request(client, "agents/list"))["agents"]
     assert len([u for u in everything if u.startswith("skill://")]) == 5
-    assert len([u for u in everything if u.startswith("prompts://")]) == 3
-    assert len([u for u in everything if u.startswith("agents://")]) == 3
+    assert len([u for u in everything if u.startswith("prompt://")]) == 3
+    assert len([u for u in everything if u.startswith("agent://")]) == 3
     assert (len(prompts), len(agents)) == (3, 3)
 
 

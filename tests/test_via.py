@@ -26,8 +26,8 @@ OWN_STATE = "state://own"
 PLUGIN_PROMPTS = ["greet"]
 PLUGIN_SKILLS = [ENTRY]
 PLUGIN_AGENTS = ["helper"]
-PROMPT_FILE = "prompts://t/greet.md"
-AGENT_FILE = "agents://t/helper.md"
+PROMPT_FILE = "prompt://t/greet.md"
+AGENT_FILE = "agent://t/helper.md"
 
 
 def make(tmp_path, delivery=None, header_prefix=None) -> QuickMCP:
@@ -209,7 +209,7 @@ async def test_every_get_answers_in_every_mode(tmp_path, via):
         assert await gets(client) == today
 
 
-INDEXES = ("prompts://t/_index.json", "agents://t/_index.json")
+INDEXES = ("prompt://t/_index.json", "agent://t/_index.json")
 
 
 @pytest.mark.parametrize("via", ["extension", "local"])

@@ -131,7 +131,7 @@ async def test_a_prompts_folder_read_is_complete(tmp_path, mode):
     """The agents extension binds the method on a plugin server (PLUG-68)."""
     mcp = plugin_served((copy(tmp_path), None))
     async with Client(mcp.server, mode=mode) as client:
-        page = await read_directory(client, uri="prompts://t")
+        page = await read_directory(client, uri="prompt://t")
     assert page["resultType"] == "complete"
 
 

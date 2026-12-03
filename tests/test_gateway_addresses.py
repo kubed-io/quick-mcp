@@ -27,8 +27,8 @@ pytestmark = pytest.mark.unit
     ("uri", "prefix", "expected"),
     [
         ("kb+skill://lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
-        ("kb+prompts://lib/ask.md", "kb+", "prompts://lib/ask.md"),
-        ("kb+agents://lib/scout.md", "kb+", "agents://lib/scout.md"),
+        ("kb+prompt://lib/ask.md", "kb+", "prompt://lib/ask.md"),
+        ("kb+agent://lib/scout.md", "kb+", "agent://lib/scout.md"),
         ("xx+skill://lib/guide/SKILL.md", "kb+", "xx+skill://lib/guide/SKILL.md"),
         ("kb+skill://lib/guide/SKILL.md", None, "kb+skill://lib/guide/SKILL.md"),
         (
@@ -358,8 +358,8 @@ def test_any_other_error_names_the_address_as_sent():
     ("uri", "prefix", "expected"),
     [
         ("kb+skill://lib/guide/SKILL.md", "kb+", "skill://lib/guide/SKILL.md"),
-        ("kb+prompts://lib/ask.md", "kb+", "prompts://lib/ask.md"),
-        ("kb+agents://lib/scout.md", "kb+", "agents://lib/scout.md"),
+        ("kb+prompt://lib/ask.md", "kb+", "prompt://lib/ask.md"),
+        ("kb+agent://lib/scout.md", "kb+", "agent://lib/scout.md"),
         ("a.b-c+skill://x", "a.b-c+", "skill://x"),
         ("xx+skill://lib/guide/SKILL.md", "kb+", "xx+skill://lib/guide/SKILL.md"),
         ("kb+skill://lib/guide/SKILL.md", None, "kb+skill://lib/guide/SKILL.md"),
@@ -390,7 +390,7 @@ def test_unprefixed_refuses_an_invalid_prefix(bad):
 
 @pytest.mark.parametrize(
     "address",
-    ["skill://lib/guide/SKILL.md", "prompts://lib/ask.md", "agents://lib/scout.md"],
+    ["skill://lib/guide/SKILL.md", "prompt://lib/ask.md", "agent://lib/scout.md"],
 )
 @pytest.mark.parametrize("prefix", ["kb+", "a.b-c+"])
 def test_unprefixed_inverts_prefixed(address, prefix):

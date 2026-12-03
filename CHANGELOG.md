@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** a plugin's prompt and agent files are at `prompt://` and `agent://`; `prompts://` and `agents://` no longer read.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

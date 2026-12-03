@@ -47,11 +47,11 @@ async def test_a_prefixed_request_reads_prefixed_text(tmp_path):
         )
         said = prompt.messages[0].content.text
         assert "Ask about kb+skill://lib/guide/references/a.md" in said
-        assert "kb+prompts://lib/ask.md" in said
+        assert "kb+prompt://lib/ask.md" in said
         agent = await request(client, "agents/get", name="lib_scout")
-        assert "kb+agents://lib/scout.md" in json.dumps(agent["instructions"])
+        assert "kb+agent://lib/scout.md" in json.dumps(agent["instructions"])
         assert agent["_meta"]["io.kubed/agent"]["frontmatter"]["description"] == (
-            "Scouts kb+agents://lib/scout.md."
+            "Scouts kb+agent://lib/scout.md."
         )
         listed = (await request(client, "skills/list"))["skills"]
         assert listed[0]["frontmatter"]["description"] == (
