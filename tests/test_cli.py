@@ -215,3 +215,127 @@ def test_a_cli_reads_sys_argv_and_os_environ_when_called_bare(monkeypatch, capsy
     monkeypatch.setenv("PORT", "9001")
     assert Cli("t", build=_build)() == 0
     assert capsys.readouterr().out == "config: serving.port=9001 (env PORT)\n"
+
+
+def _noop(inv):
+    return 0
+
+
+def test_a_component_adds_a_command(capsys):
+    class Dump(Component):
+        commands = {  # noqa: RUF012
+            "dump": Command(
+                lambda inv: print(inv.loaded.config.serving.port), "load", "the port"
+            )
+        }
+
+    c = Cli("t", build=_build, components=[Dump()])
+    assert c(["dump", "--port", "7"], {}) == 0
+    assert capsys.readouterr().out == "7\n"
+    assert "dump" in c.commands
+
+
+def test_a_commands_return_is_its_exit_code():
+    assert cli(["x"], commands={"x": Command(lambda inv: 5, "compose", "x")}) == 5
+    assert cli(["x"], commands={"x": Command(lambda inv: None, "compose", "x")}) == 0
+
+
+@pytest.mark.parametrize("value", [True, "3", 2.0])
+def test_a_commands_non_int_return_is_a_type_error(value, capsys):
+    command = Command(lambda inv: value, "compose", "x")
+    assert cli(["x"], commands={"x": command}) == 1
+    err = capsys.readouterr().err
+    assert "TypeError" in err and "'x'" in err
+
+
+def test_a_component_replaces_a_built_in(capsys):
+    class Own(Component):
+        commands = {"check": Command(lambda inv: 9, "load", "own")}  # noqa: RUF012
+
+    assert Cli("t", build=_build, components=[Own()])(["check"], {}) == 9
+
+
+def test_commands_replace_a_components_and_a_built_in(ran):
+    seen = []
+
+    class Own(Component):
+        commands = {"serve": Command(lambda inv: 8, "build", "component's")}  # noqa: RUF012
+
+    def mine(inv):
+        seen.append(inv.mcp)
+        return 4
+
+    c = Cli(
+        "t",
+        build=_build,
+        components=[Own()],
+        commands={"serve": Command(mine, "build", "mine")},
+    )
+    assert c([], {}) == 4
+    assert isinstance(seen[0], QuickMCP) and ran == []
+
+
+def test_two_components_naming_one_command_is_a_value_error():
+    class A(Component):
+        commands = {"dump": Command(_noop, "load", "a")}  # noqa: RUF012
+
+    class B(Component):
+        commands = {"dump": Command(_noop, "load", "b")}  # noqa: RUF012
+
+    with pytest.raises(
+        ValueError, match="the command 'dump' is contributed by both A and B"
+    ):
+        Cli("t", build=_build, components=[A(), B()])
+
+
+@pytest.mark.parametrize("name", ["", "Dump", "-x", "a b", "1x"])
+def test_a_command_name_is_a_word(name):
+    class Bad(Component):
+        commands = {name: Command(_noop, "load", "x")}  # noqa: RUF012
+
+    with pytest.raises(ValueError):
+        Cli("t", build=_build, components=[Bad()])
+
+
+def test_a_command_at_compose_gets_no_config():
+    seen = []
+    command = Command(lambda inv: seen.append(inv), "compose", "x")
+    assert cli(["x"], commands={"x": command}) == 0
+    assert seen[0].loaded is None and seen[0].mcp is None
+
+
+def test_commands_and_its_values_are_checked():
+    class Bad(Component):
+        commands = ["dump"]  # noqa: RUF012
+
+    class Worse(Component):
+        commands = {"dump": print}  # noqa: RUF012
+
+    with pytest.raises(TypeError, match="Bad"):
+        Cli("t", build=_build, components=[Bad()])
+    with pytest.raises(TypeError, match="Worse"):
+        Cli("t", build=_build, components=[Worse()])
+    with pytest.raises(TypeError):
+        make(commands=["x"])
+    with pytest.raises(TypeError):
+        make(commands={"x": print})
+
+
+def test_a_component_has_no_commands_by_default():
+    assert dict(Component().commands) == {}
+
+
+def test_check_with_a_real_build_never_runs_the_server(ran, capsys, logs_kept):
+    # check stops at load, so build and the server's run() are never reached
+    built = []
+    c = make(lambda loaded: built.append(1) or _build(loaded))
+    assert c(["check"], {}) == 0 and built == [] and ran == []
+
+
+def test_two_runs_in_one_process_leave_one_root_handler(logs_kept, ran):
+    c = make()
+    assert c([], {}) == 0 and c([], {}) == 0
+    handlers = [
+        h for h in logging.getLogger().handlers if isinstance(h, logging.StreamHandler)
+    ]
+    assert len(logging.getLogger().handlers) == 1 and len(handlers) == 1

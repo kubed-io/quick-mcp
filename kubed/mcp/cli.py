@@ -50,9 +50,12 @@ class Refused(Exception):
     """
 
     def __init__(self, message: str, *, code: int = 1) -> None:
-        if isinstance(code, bool) or not isinstance(code, int) or code in (0, 2):
-            raise ValueError(f"code= takes 1 or 3 and up, got {code!r}")
-        if code < 0:
+        if (
+            isinstance(code, bool)
+            or not isinstance(code, int)
+            or code < 0
+            or code in (0, 2)
+        ):
             raise ValueError(f"code= takes 1 or 3 and up, got {code!r}")
         super().__init__(message)
         self.code = code
@@ -151,6 +154,43 @@ def _exit_for(error: BaseException) -> tuple[int, str | None]:
     return 1, None
 
 
+def _checked(who: str, commands: object) -> Mapping[str, Command]:
+    if not isinstance(commands, Mapping):
+        raise TypeError(f"{who} takes a mapping of a name to a Command")
+    for name, command in commands.items():
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            raise ValueError(
+                f"{who}: command names match [a-z][a-z0-9-]*, got {name!r}"
+            )
+        if not isinstance(command, Command):
+            raise TypeError(f"{who}[{name!r}] must be a Command")
+    return commands
+
+
+def _commands(
+    components: Sequence[Component], commands: Mapping[str, Command] | None
+) -> Mapping[str, Command]:
+    """The built-ins, then each component's in order, then ``commands=``.
+
+    Two components naming one command is a ``ValueError``.
+    """
+    merged = dict(BUILTIN_COMMANDS)
+    given: dict[str, str] = {}
+    for component in components:
+        who = type(component).__name__
+        for name, command in _checked(f"{who}.commands", component.commands).items():
+            if name in given:
+                raise ValueError(
+                    f"the command {name!r} is contributed by both "
+                    f"{given[name]} and {who}"
+                )
+            given[name] = who
+            merged[name] = command
+    if commands is not None:
+        merged.update(_checked("commands=", commands))
+    return MappingProxyType(merged)
+
+
 def _names(names: Sequence[str]) -> str:
     if len(names) < 2:
         return "".join(names)
@@ -190,19 +230,7 @@ class Cli:
         )
         self._hooks = _check_hook_mapping(hooks)
         self._hooked = frozenset(self._hooks)
-        merged = dict(BUILTIN_COMMANDS)
-        if commands is not None:
-            if not isinstance(commands, Mapping):
-                raise TypeError("commands= takes a mapping of a name to a Command")
-            for name, command in commands.items():
-                if not isinstance(name, str) or not _NAME.fullmatch(name):
-                    raise ValueError(
-                        f"command names match [a-z][a-z0-9-]*, got {name!r}"
-                    )
-                if not isinstance(command, Command):
-                    raise TypeError(f"commands[{name!r}] must be a Command")
-                merged[name] = command
-        self._commands = MappingProxyType(merged)
+        self._commands = _commands(checked, commands)
 
     @property
     def prog(self) -> str:
@@ -316,4 +344,11 @@ class Cli:
                 mcp=mcp,
             )
         )
-        return 0 if result is None else result
+        if result is None:
+            return 0
+        if isinstance(result, bool) or not isinstance(result, int):
+            raise TypeError(
+                f"the command {name!r} returned {type(result).__name__}: "
+                "a command returns an int exit code or None"
+            )
+        return result

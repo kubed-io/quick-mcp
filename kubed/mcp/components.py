@@ -13,13 +13,15 @@ schema written, without loading it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from .app import QuickMCP
+    from .cli import Command
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +46,10 @@ class Component:
       type, never raised. Anything else, a cancellation, is raised once every stop
       has run.
 
+    - ``commands`` is a mapping of a name to a ``Command`` the component adds to its
+      server's ``Cli``, replacing a built-in of the same name. A name two components
+      both give is a ``ValueError`` at ``Cli(...)``.
+
     Entries may overlap: FastMCP marks its lifespan entered only once the server's has
     been, so two entries racing at start-up each run every ``start`` before either
     runs a ``stop``. A start may run again before the earlier entry's stop, so a
@@ -51,6 +57,7 @@ class Component:
     """
 
     section: ClassVar[type[BaseModel] | None] = None
+    commands: ClassVar[Mapping[str, Command]] = MappingProxyType({})
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         """Registers with ``mcp``: its tools, middleware, routes or auth."""
