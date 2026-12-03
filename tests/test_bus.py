@@ -300,7 +300,7 @@ def test_without_the_extra_building_a_bus_names_it(monkeypatch, url):
 
 @pytest.mark.parametrize("url", ["http://example.com", "memory"])
 def test_an_unknown_scheme_is_refused(url):
-    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory:// or redis://"):
+    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"):
         Bus(url, prefix="p")
 
 

@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Docs:** python -m kubed.mcp.docs writes and checks a server's Tools, Configuration and Endpoints wiki pages.
 - **One log format and level for every server**: the logging section (LOG_LEVEL, LOG_FORMAT, LOG_LEVELS, LOG_CLIENT_LEVEL), uvicorn's lines included, with `mcp.logs` (`Logs`) to hold or quiet a logger. `LoggingSettings` and `ConfigError` are new public names.
 - **kubed.mcp.Cli, a server's whole entrypoint**: serve, schema and check, --help from the config, --version, fixed exit codes, and commands from components. `Cli`, `Command`, `Refused` and `Component.commands` are new public names, and `kubed.mcp.cli.Invocation` is what a command is given.
+- **Entry points:** mcp.add_group(Group(...)) injects Implementations[Base], so an installed distribution adds an implementation by name or URL scheme; the store's engines (stores.mcp.kubed.io) and plugin loaders (loaders.mcp.kubed.io) are groups.
+- **Entry points:** Group.add adds, replaces and removes an implementation in a test, and Group.union types a config field by its implementations' models.
 
 ### Changed
 

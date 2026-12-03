@@ -866,3 +866,7 @@ async def test_resolve_of_an_unknown_key_names_it() -> None:
     mcp = QuickMCP("t", environ={})
     with pytest.raises(LookupError, match="Counter is not registered with this QuickMCP"):
         await mcp.resolve(Counter)
+
+
+def test_a_name_of_a_subscripted_key_names_its_argument():
+    assert kubed.mcp.container.name_of(list[int]) == "list[int]"

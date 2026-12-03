@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from typing import ClassVar
 from uuid import uuid4
 
 import pytest
 
-from kubed.mcp.store import Store, _ex, _masked
+from kubed.mcp import Inject
+from kubed.mcp.store import STORES, Store, _ex, _masked
 
 pytestmark = pytest.mark.unit
 
@@ -146,7 +148,9 @@ async def test_a_value_that_does_not_parse_reads_as_missing(store, caplog):
     "url", ["http://example.com", "redis+sentinel://example.com", "memory", ""]
 )
 def test_an_unknown_scheme_is_refused(url):
-    with pytest.raises(ValueError, match=r"unknown scheme '.*'; use memory:// or redis://"):
+    with pytest.raises(
+        ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"
+    ):
         Store(url, prefix="p")
 
 
@@ -189,7 +193,9 @@ async def test_an_unreadable_url_is_a_value_error_without_its_password():
     error: BaseException | None = raised.value
     while error is not None:
         assert "s3cr" not in str(error)
-        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+        error = error.__cause__ or (
+            None if error.__suppress_context__ else error.__context__
+        )
 
 
 async def test_a_refused_redis_is_unavailable_without_its_password():
@@ -452,3 +458,280 @@ async def test_keys_yields_each_once(store):
 async def test_keys_refuses_a_prefix_that_is_not_a_string(store):
     with pytest.raises(TypeError):
         await _listed(store, 1)
+
+
+# --- the engines are the group stores.mcp.kubed.io (ENT-11) ---
+
+
+def test_the_three_builtin_schemes_are_the_groups_names():  # ENT-11
+    from kubed.mcp.store import STORES
+
+    assert STORES.names == ("memory", "redis", "rediss")
+
+
+def test_the_builtin_entries_are_in_the_distributions_metadata():  # ENT-11
+    from importlib import metadata
+
+    points = metadata.entry_points(group="stores.mcp.kubed.io")
+    assert {p.name for p in points} == {"memory", "redis", "rediss"}
+    assert {p.dist.name for p in points} == {"kubed-mcp"}
+
+
+def test_an_unknown_scheme_lists_the_installed_schemes():  # STO-2, ENT-11
+    from kubed.mcp import StoreSettings
+
+    with pytest.raises(
+        ValueError, match=r"unknown scheme 'amqp'; use memory://, redis:// or rediss://"
+    ):
+        StoreSettings(url="amqp://x")
+
+
+def test_the_engines_name_their_schemes():  # ENT-11
+    from kubed.mcp.store import STORES, Engine, MemoryEngine, RedisEngine
+
+    assert issubclass(MemoryEngine, Engine) and issubclass(RedisEngine, Engine)
+    assert STORES.for_url("memory://") is MemoryEngine
+    assert STORES.for_url("redis://h") is RedisEngine
+    assert STORES.for_url("rediss://h") is RedisEngine
+    assert not MemoryEngine.closes and RedisEngine.closes
+
+
+async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-memcache",
+        "stores.mcp.kubed.io",
+        {"memcache": "@eng:CacheEngine"},
+        eng="""
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc", "memcached")
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    group = Group(
+        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
+    )
+    monkeypatch.setattr(module, "STORES", group)
+    try:
+        assert "memcache" in group.names
+        # entry name and a scheme the engine lists, neither imported to validate memory
+        for url in ("memcache://x", "mc://x"):
+            async with Store(url, prefix="p") as store:
+                await store.put("k", 1)
+                assert await store.get("k") == 1
+        with pytest.raises(
+            ValueError, match=r"unknown scheme 'amqp'; use .*memcache://"
+        ):
+            Store("amqp://x", prefix="p")
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+def test_a_missing_dependency_names_a_third_party_engine(tmp_path, monkeypatch):
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-needy",
+        "stores.mcp.kubed.io",
+        {"needy": "@eng:NeedyEngine"},
+        eng="""
+        from kubed.mcp.store import MemoryEngine
+
+        class NeedyEngine(MemoryEngine):
+            @classmethod
+            def check(cls):
+                import not_installed_anywhere  # noqa: F401
+        """,
+    )
+    installed(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        module,
+        "STORES",
+        Group("stores.mcp.kubed.io", base=module.Engine, required=True),
+    )
+    try:
+        with pytest.raises(ImportError) as raised:
+            Store("needy://x", prefix="p")
+        text = str(raised.value)
+        assert "NeedyEngine" in text and "kubed-needy" in text
+        assert "not_installed_anywhere" in text and "kubed-mcp[store]" not in text
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+def test_the_store_group_is_required(monkeypatch):  # ENT-2, ENT-11
+    from importlib import metadata
+
+    from kubed.mcp import StoreSettings
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    monkeypatch.setattr(metadata, "entry_points", lambda **_: [])
+    monkeypatch.setattr(
+        module,
+        "STORES",
+        Group(
+            "stores.mcp.kubed.io",
+            base=module.Engine,
+            required=True,
+            distribution="kubed-mcp",
+        ),
+    )
+    with pytest.raises(RuntimeError, match="install kubed-mcp "):
+        Store("memory://", prefix="p")
+    with pytest.raises(ValueError, match="install kubed-mcp "):
+        StoreSettings(url="memory://")
+
+
+def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "from kubed.mcp.store import StoreSettings, STORES\n"
+        "StoreSettings(url='redis://x'); STORES.names\n"
+        "bad = [m for m in ('redis', 'burner_redis') if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+
+
+# --- a broken sibling, and an engine the container builds (ENT-1, ENT-4, ENT-5) ---
+
+
+def _engines_dist(tmp_path, monkeypatch, engine_src):
+    from entrypoint_dists import dist, installed
+
+    from kubed.mcp import store as module
+    from kubed.mcp.entrypoints import Group
+
+    prefix = dist(
+        tmp_path,
+        "kubed-memcache",
+        "stores.mcp.kubed.io",
+        {"memcache": "@eng:CacheEngine"},
+        eng=engine_src,
+    )
+    dist(
+        tmp_path,
+        "kubed-bad",
+        "stores.mcp.kubed.io",
+        {"broken": "@b:Broken"},
+        b="raise RuntimeError('boom')\n",
+    )
+    installed(monkeypatch, tmp_path)
+    group = Group(
+        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
+    )
+    monkeypatch.setattr(module, "STORES", group)
+    return prefix
+
+
+async def test_a_scheme_works_beside_a_broken_sibling(tmp_path, monkeypatch):
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+        """,
+    )
+    try:
+        async with Store("mc://x", prefix="p") as store:
+            await store.put("k", 1)
+            assert await store.get("k") == 1
+        with pytest.raises(ValueError, match=r"unknown scheme 'amqp'; use .*mc://"):
+            Store("amqp://x", prefix="p")
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+async def test_an_engine_is_built_by_the_container(tmp_path, monkeypatch):  # ENT-1
+    from fastmcp import Client
+
+    from kubed.mcp import QuickMCP
+
+    class Tag:
+        seen: ClassVar[list] = []
+
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+
+            def __init__(self, tag: 'Tag'):
+                tag.seen.append(self)
+        """,
+    )
+    try:
+        import importlib
+
+        importlib.import_module(f"{prefix}eng").Tag = Tag
+        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        mcp.singleton(Tag, instance=Tag())
+
+        @mcp.tool
+        async def put(store: Inject[Store]) -> int:
+            await store.put("k", 1)
+            return await store.get("k")
+
+        async with Client(mcp.server) as client:
+            assert (await client.call_tool("put", {})).data == 1
+        assert len(Tag.seen) == 1
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]
+
+
+async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
+    tmp_path, monkeypatch
+):
+
+    from kubed.mcp import QuickMCP
+
+    prefix = _engines_dist(
+        tmp_path,
+        monkeypatch,
+        """
+        from kubed.mcp.store import MemoryEngine
+
+        class CacheEngine(MemoryEngine):
+            schemes = ("mc",)
+
+            def __init__(self, needs):
+                pass
+        """,
+    )
+    try:
+        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        with pytest.raises(TypeError) as caught:
+            await mcp._container.resolve(Store)
+        text = str(caught.value)
+        assert STORES.name in text and "kubed-memcache" in text
+        assert "'needs'" in text
+    finally:
+        for name in [n for n in sys.modules if n.startswith(prefix)]:
+            del sys.modules[name]

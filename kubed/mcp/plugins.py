@@ -83,6 +83,7 @@ from .agents import (
 )
 from .agents import usable_name as _usable
 from .delivery import BinaryPointer, SkillCount, _resolved
+from .entrypoints import Group
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
@@ -91,6 +92,7 @@ from .rules import Rule, RulesExtension, parse_rule, rule_meta
 from .rules import entry as rule_entry
 
 __all__ = [
+    "LOADERS",
     "AgentFile",
     "AgentMeta",
     "CommandReader",
@@ -167,6 +169,10 @@ class PluginLoader(Protocol):
     schemes: tuple[str, ...]
 
     def materialise(self, address: str) -> Path: ...
+
+
+LOADERS = Group("loaders.mcp.kubed.io", scheme_attr="schemes")
+# No ``base``: PluginLoader is a Protocol with a data member, which issubclass refuses.
 
 
 class LocalLoader:
@@ -1894,8 +1900,9 @@ class Plugins:
     request's view has run.
     """
 
-    def __init__(self, server: FastMCP) -> None:
+    def __init__(self, server: FastMCP, container: Any = None) -> None:
         self._server = server
+        self._container = container
         self._loaders: dict[str, PluginLoader] = {}
         # Schemes whose loader a server may replace once: the built-in file (PLUG-61).
         self._replaceable: set[str] = {"file"}
@@ -1944,11 +1951,38 @@ class Plugins:
         match = _SCHEME.match(address)
         scheme = match.group(1).lower() if match else "file"
         loader = self._loaders.get(scheme)
-        if loader is None:
+        if loader is not None:
+            return loader
+        try:
+            installed = LOADERS.for_url(f"{scheme}://")
+        except LookupError as error:
+            names = ", ".join(LOADERS.schemes) or "none"
             raise PluginError(
                 f"no loader for {scheme}:// addresses: register one with "
-                "mcp.add_loader()"
-            )
+                "mcp.add_loader() or install a distribution that registers one in "
+                f"{LOADERS.name} (installed: {names})"
+            ) from error
+        loader = self._built(installed)
+        if LOADERS.lifetime == "singleton":
+            for listed in (scheme, *loader.schemes):
+                self._loaders.setdefault(listed.lower(), loader)
+        return loader
+
+    def _built(self, cls: Any) -> PluginLoader:
+        """A loader of the installed class, built as the container builds: by
+        annotation, with the group's lifetime."""
+        who = f"{LOADERS.name}: {getattr(cls, '__qualname__', repr(cls))!r}"
+        by = LOADERS.registered_by(cls)
+        try:
+            if self._container is not None:
+                loader = self._container.build_now(cls)
+            else:
+                loader = cls()
+            _ = (loader.schemes, loader.materialise)  # a loader has both
+        except Exception as exc:
+            raise PluginError(
+                f"{who} can't be built ({by}): {type(exc).__name__}: {exc}"
+            ) from exc
         return loader
 
     def plugin_set(self) -> PluginSet:

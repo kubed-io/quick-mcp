@@ -10,6 +10,7 @@ no FastMCP.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -32,12 +33,30 @@ if TYPE_CHECKING:
 
 
 def _scheme(url: str) -> str:
-    """The store URL's scheme, ``memory``, ``redis`` or ``rediss``; anything else is a
-    ``ValueError`` naming it."""
+    """The store URL's scheme, one the group ``stores.mcp.kubed.io`` answers: an entry
+    name, else a scheme an engine lists. Any other is a ``ValueError`` listing the
+    installed names."""
+    from .store import STORES
+
     scheme = url.partition("://")[0] if "://" in url else ""
-    if scheme not in ("memory", "redis", "rediss"):
-        raise ValueError(f"unknown scheme {scheme!r}; use memory:// or redis://")
+    try:
+        STORES.for_url(url)
+    except LookupError:
+        names = [f"{name}://" for name in STORES.schemes]
+        listed = (
+            ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
+        )
+        raise ValueError(f"unknown scheme {scheme!r}; use {listed}") from None
     return scheme
+
+
+def _checked(url: str) -> str:
+    """``_scheme`` for a config value: a stale install is a ``ValueError`` the config
+    layer names the field of."""
+    try:
+        return _scheme(url)
+    except RuntimeError as error:
+        raise ValueError(str(error)) from None
 
 
 @config("serving")
@@ -203,7 +222,7 @@ class StoreSettings(Config):
     @field_validator("url", mode="after")
     @classmethod
     def _known_scheme(cls, value: SecretStr) -> SecretStr:
-        _scheme(value.get_secret_value())
+        _checked(value.get_secret_value())
         return value
 
 
@@ -499,26 +518,27 @@ class _StoreComponent(Component):
         self._store: type | None = None
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
-        from .bus import Bus
-        from .store import Store
+        from .bus import Bus, _make_bus
+        from .store import STORES, Store, _make_store
 
         settings = cast("StoreSettings", section)
         url = settings.url.get_secret_value()
         prefix = settings.prefix or self._name
         self._container = mcp._container
         self._store = Store
-        mcp.singleton(Store, lambda: Store(url, prefix=prefix))
-        mcp.singleton(Bus, lambda: Bus(url, prefix=prefix))
+        mcp.add_group(STORES)
+        mcp.singleton(Store, functools.partial(_make_store, url=url, prefix=prefix))
+        mcp.singleton(Bus, functools.partial(_make_bus, url=url, prefix=prefix))
 
     async def start(self, section: BaseModel | None) -> None:
-        from .store import _masked
+        from .store import STORES, _masked
 
         settings = cast("StoreSettings", section)
         url = settings.url.get_secret_value()
         logging.getLogger("kubed.mcp.store").info(
             "store: %s, prefix %s", _masked(url), settings.prefix or self._name
         )
-        if _scheme(url) != "memory":
+        if STORES.for_url(url).closes:
             # Entered here, so an unreachable server fails the boot.
             await self._container.resolve(self._store)
 

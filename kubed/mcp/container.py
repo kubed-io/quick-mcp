@@ -81,6 +81,8 @@ WORKER: ContextVar[Container | None] = ContextVar("kubed_mcp_worker", default=No
 
 
 def name_of(key: Any) -> str:
+    if typing.get_origin(key) is not None:  # a subscripted key names its argument too
+        return repr(key)
     return getattr(key, "__qualname__", None) or repr(key)
 
 
@@ -148,6 +150,16 @@ def _evaluated(annotation: Any, namespace: dict[str, Any]) -> Any:
     if isinstance(annotation, typing.ForwardRef):
         annotation = annotation.__forward_arg__
     return eval(annotation, namespace) if isinstance(annotation, str) else annotation
+
+
+_LOOP = "{} needs the event loop to build: it can't be built before serving"
+
+
+def _needs_the_loop(factory: Any) -> bool:
+    """Whether ``factory`` is async, or is an async context manager class."""
+    if inspect.iscoroutinefunction(factory) or inspect.isasyncgenfunction(factory):
+        return True
+    return inspect.isclass(factory) and hasattr(factory, "__aenter__")
 
 
 class Container:
@@ -261,6 +273,60 @@ class Container:
                     "which has no registered type and no default"
                 )
         return kwargs
+
+    def build_now(self, factory: Any, path: tuple[Any, ...] = ()) -> Any:
+        """``factory`` called with its registered-type parameters, with no event loop.
+
+        For code that is not async, such as adding a plugin. What a parameter needs
+        must be a value, an override, a singleton already built, or a sync factory
+        whose result needs no entering; anything else is a ``LookupError`` that says so,
+        and an async factory is refused without being called. A singleton that a
+        ``resolve`` is building is refused too, so it is never built twice.
+        """
+        kwargs = {}
+        for parameter in _parameters(factory):
+            wanted = _key_of(parameter.annotation)
+            if self.knows(wanted):
+                kwargs[parameter.name] = self._now(wanted, path)
+            elif parameter.default is parameter.empty and parameter.kind not in (
+                parameter.VAR_POSITIONAL,
+                parameter.VAR_KEYWORD,
+            ):
+                raise TypeError(
+                    f"{name_of(factory)} needs {parameter.name!r}, "
+                    "which has no registered type and no default"
+                )
+        return factory(**kwargs)
+
+    def _now(self, key: Any, path: tuple[Any, ...]) -> Any:
+        if key in self.overrides:
+            return self.overrides[key]
+        if key in self.values:
+            return self.values[key]
+        if key in self.built:
+            return self.built[key]
+        if key in path:
+            raise TypeError(
+                " -> ".join(name_of(k) for k in (*path, key)) + " is a cycle"
+            )
+        recipe = self.recipes[key]
+        if recipe.lifetime == SESSION:
+            raise LookupError(
+                f"{name_of(key)} is a {SESSION}: it resolves only in a call"
+            )
+        lock = self.locks.get(key)
+        if recipe.lifetime == SINGLETON and lock is not None and lock.locked():
+            raise LookupError(f"{name_of(key)} is being built: it can't be built twice")
+        if _needs_the_loop(recipe.factory):
+            raise LookupError(_LOOP.format(name_of(key)))
+        built = self.build_now(recipe.factory, (*path, key))
+        if inspect.iscoroutine(built):
+            built.close()  # never awaited: say so by closing it, not by a warning
+        if inspect.isawaitable(built) or isinstance(built, AbstractAsyncContextManager):
+            raise LookupError(_LOOP.format(name_of(key)))
+        if recipe.lifetime == SINGLETON:
+            self.built[key] = built
+        return built
 
     async def resolve_outside_call(self, key: Any) -> Any:
         """``key`` for code outside any call: only what lives until shutdown."""

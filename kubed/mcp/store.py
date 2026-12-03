@@ -21,8 +21,18 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from ._builtins import StoreSettings, _scheme
+from .entrypoints import Group, Implementations
 
-__all__ = ["Store", "StoreConflict", "StoreSettings", "StoreUnavailable"]
+__all__ = [
+    "STORES",
+    "Engine",
+    "MemoryEngine",
+    "RedisEngine",
+    "Store",
+    "StoreConflict",
+    "StoreSettings",
+    "StoreUnavailable",
+]
 
 _log = logging.getLogger("kubed.mcp.store")
 
@@ -107,29 +117,98 @@ def _masked(url: str) -> str:
     return f"{scheme}://{authority}{path}{mark}{query}"
 
 
-async def _engine(url: str) -> Any:
-    """The client for ``url``: the shared burner-redis of this event loop on
-    ``memory://``, a new ``redis.asyncio`` client on ``redis://``, which the caller
-    closes."""
-    if _scheme(url) != "memory":
+class Engine:
+    """What a store engine is: the client a ``Store`` and ``Bus`` talk to.
+
+    A distribution registers a subclass in the entry-point group
+    ``stores.mcp.kubed.io``, named by each of its ``schemes``.
+    """
+
+    schemes: tuple[str, ...] = ()
+    # True when each ``Store`` owns its client and closes it on exit; the store then
+    # guards that client's errors as redis-py's, so it must be a redis-py client.
+    closes: bool = False
+
+    @classmethod
+    def check(cls) -> None:
+        """Import what the engine needs, or raise ``ImportError``."""
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
+        """The client for ``url``."""
+        raise NotImplementedError
+
+
+class MemoryEngine(Engine):
+    """The shared burner-redis of this event loop, one per URL."""
+
+    schemes = ("memory",)
+
+    @classmethod
+    def check(cls) -> None:
+        import burner_redis  # noqa: F401
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
+        import burner_redis
+
+        for key, (loop, client) in list(_engines.items()):
+            if loop.is_closed():
+                del _engines[key]
+                with contextlib.suppress(Exception):
+                    await client.aclose()
+        running = asyncio.get_running_loop()
+        entry = _engines.get((url, id(running)))
+        if entry is None or entry[0] is not running:
+            entry = _engines[(url, id(running))] = (running, burner_redis.BurnerRedis())
+        return entry[1]
+
+
+class RedisEngine(Engine):
+    """A new ``redis.asyncio`` client, which the caller closes."""
+
+    schemes = ("redis", "rediss")
+    closes = True
+
+    @classmethod
+    def check(cls) -> None:
+        import redis.asyncio  # noqa: F401
+
+    @classmethod
+    async def open(cls, url: str) -> Any:
         import redis.asyncio
 
         try:
             return redis.asyncio.Redis.from_url(url)
         except ValueError:  # redis-py's text can quote part of the password
             raise ValueError(f"the store URL {_masked(url)} can't be read") from None
-    import burner_redis
 
-    for key, (loop, client) in list(_engines.items()):
-        if loop.is_closed():
-            del _engines[key]
-            with contextlib.suppress(Exception):
-                await client.aclose()
-    running = asyncio.get_running_loop()
-    entry = _engines.get((url, id(running)))
-    if entry is None or entry[0] is not running:
-        entry = _engines[(url, id(running))] = (running, burner_redis.BurnerRedis())
-    return entry[1]
+
+def _dist_of(engine: type) -> str:
+    """The distribution that registers ``engine`` in ``STORES``, for a message."""
+    from importlib import metadata
+
+    for point in metadata.entry_points(group=STORES.name):
+        if point.value.partition(":")[0] == engine.__module__ and point.dist:
+            return point.dist.name
+    return "an added engine"
+
+
+STORES = Group(
+    "stores.mcp.kubed.io",
+    base=Engine,
+    scheme_attr="schemes",
+    required=True,
+    distribution="kubed-mcp",
+)
+
+
+async def _make_store(
+    engines: Implementations[Engine], *, url: str, prefix: str
+) -> Store:
+    """The server's ``Store``: its engine built by the container (ENT-1, ENT-10)."""
+    _scheme(url)
+    return Store(url, prefix=prefix, engine=await engines.load_url(url))
 
 
 def _ex(ttl: float | None) -> int | None:
@@ -195,25 +274,30 @@ class Store:
     DELETE: Any = _Sentinel("Store.DELETE")
     KEEP: Any = _Sentinel("Store.KEEP")
 
-    def __init__(self, url: str, *, prefix: str) -> None:
-        scheme = _scheme(url)
+    def __init__(self, url: str, *, prefix: str, engine: Engine | None = None) -> None:
+        _scheme(url)
+        engine = engine if engine is not None else STORES.for_url(url)
+        kind = engine if isinstance(engine, type) else type(engine)
         try:
-            if scheme == "memory":
-                import burner_redis  # noqa: F401
-            else:
-                import redis.asyncio  # noqa: F401
-        except ImportError:
-            raise ImportError("the store needs kubed-mcp[store]") from None
+            engine.check()
+        except ImportError as error:
+            if kind.__module__ == __name__:
+                raise ImportError("the store needs kubed-mcp[store]") from None
+            raise ImportError(
+                f"the store engine {kind.__qualname__} ({_dist_of(kind)}) "
+                f"can't import {error.name or 'a dependency'}"
+            ) from None
+        self._engine = engine
         self._url = url
         self._prefix = prefix
-        self._scheme = scheme
+        self._closes = engine.closes
         self._client: Any = None
         self._reported: set[str] = set()
 
     async def __aenter__(self) -> Store:
         async with self._guard():
-            self._client = await _engine(self._url)
-            if self._scheme != "memory":
+            self._client = await self._engine.open(self._url)
+            if self._closes:
                 try:
                     await self._client.ping()
                 except BaseException:
@@ -226,7 +310,7 @@ class Store:
 
     async def _close(self) -> None:
         client, self._client = self._client, None
-        if client is not None and self._scheme != "memory":
+        if client is not None and self._closes:
             with contextlib.suppress(Exception):
                 await client.aclose()
 
@@ -237,7 +321,7 @@ class Store:
         try:
             yield
         except Exception as error:
-            if self._scheme != "memory":
+            if self._closes:
                 from redis.exceptions import (
                     ConnectionError,
                     MaxConnectionsError,

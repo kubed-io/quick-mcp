@@ -142,7 +142,15 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
-    "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
+    "kubed.mcp.store": {
+        "Engine",
+        "MemoryEngine",
+        "RedisEngine",
+        "STORES",
+        "Store",
+        "StoreConflict",
+        "StoreUnavailable",
+    },
     "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
 }
 
@@ -288,8 +296,9 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
-        ("kubed.mcp.store", set(), {"_builtins"}),
-        ("kubed.mcp.bus", set(), {"_builtins", "store"}),
+        ("kubed.mcp.store", set(), {"_builtins", "entrypoints"}),
+        ("kubed.mcp.bus", set(), {"_builtins", "store", "entrypoints"}),
+        ("kubed.mcp.entrypoints", set(), set()),
     ],
 )
 def test_the_config_modules_import_only_pydantic_and_the_standard_library(
@@ -325,3 +334,19 @@ def test_the_config_modules_import_only_pydantic_and_the_standard_library(
     walk(tree.body)
     assert tops <= set(sys.stdlib_module_names) | {"__future__", "pydantic"} | extra
     assert set(relative) <= allowed
+
+
+def test_importing_the_store_loads_no_server_library() -> None:  # FAC-11
+    import subprocess
+
+    code = (
+        "import sys\n"
+        "import kubed.mcp.store, kubed.mcp.bus\n"
+        "bad = [m for m in ('anyio', 'redis', 'burner_redis', 'fastmcp')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
