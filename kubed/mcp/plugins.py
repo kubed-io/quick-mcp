@@ -545,7 +545,7 @@ def _namespace(namespace: str | None, server: str) -> str:
 
 @dataclass(frozen=True)
 class _File:
-    """One command or agent file, as read: kept so a build can re-parse it from
+    """One command, agent or rule file, as read: kept so a build can re-parse it from
     memory.
 
     ``path`` is root-relative, ``uri`` the ``prompt://``, ``agent://`` or ``rule://``
@@ -575,7 +575,7 @@ def _decoded(data: bytes) -> str:
 
 
 def _file_uri(scheme: str, namespace: str, place: Iterable[str]) -> str:
-    """The address of a command or agent file (PLUG-66): its ``place`` under the
+    """The address of a command, agent or rule file (PLUG-66): its ``place`` under the
     namespace, quoted as a skill's URI is with ``@`` kept too, so a renamed agent is
     ``<name>@<plugin>.md`` as a client copies it."""
     return f"{scheme}://{quote('/'.join((namespace, *place)), safe='/@')}"
@@ -965,8 +965,8 @@ _Key = tuple[Hashable, ...]
 
 
 class _FileResource(TextResource):
-    """A prompt's or agent's file whose row is its ``_meta`` alone, wherever it is
-    listed: FastMCP's ``get_meta`` would add a ``fastmcp`` key to it (PLUG-68)."""
+    """A prompt's, agent's or rule's file whose row is its ``_meta`` alone, wherever
+    it is listed: FastMCP's ``get_meta`` would add a ``fastmcp`` key to it (PLUG-68)."""
 
     def to_mcp_resource(self, **overrides: Any):
         return super().to_mcp_resource(**{"_meta": self.meta, **overrides})
@@ -1352,12 +1352,15 @@ def _enter(
     rules: list[_File] = []
     for file in served.read_rules:
         name = file.item.name
-        # The name decides: an address is its plugin's namespace and the same place
-        # the name is made from, so no other plugin's rule holds it alone.
+        # Either claim holds it: nested namespaces (``a``, ``a/b``) give one address two
+        # names, as only a namespace's first segment goes into a name (PLUG-63).
         holder = owners.get(f"rule:{name}")
         if holder is not None:
-            changed = True
             reason = f"rule {name} is already served by plugin {holder}"
+        elif (holder := owners.get(file.uri)) is not None:
+            reason = f"{file.uri} is already served by plugin {holder}"
+        if holder is not None:
+            changed = True
             _skip_rule(read, last, skipped, file.path, reason)
             continue
         rules.append(file)

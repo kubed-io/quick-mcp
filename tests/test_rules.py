@@ -498,3 +498,43 @@ async def test_a_rewritten_description_is_in_the_row(tmp_path):
         (row,) = await read_json(client, "rule://t/_index.json")
     assert row["description"] == "Yaml."
     assert row["_meta"]["io.kubed/rule"]["description"] == "Yaml."
+
+
+async def test_one_address_is_one_plugins_rule_across_nested_namespaces(tmp_path):
+    x = write(tmp_path / "x", {"rules/b/c.md": "FROM X.\n"})
+    y = write(tmp_path / "y", {"rules/c.md": "FROM Y.\n"})
+    mcp = served((x, "a"), (y, "a/b"))
+    x_p, y_p = mcp.plugins
+    assert x_p.rules == ("rule://a/b/c.md",)
+    assert y_p.rules == ()
+    reason = "rule://a/b/c.md is already served by plugin x"
+    assert ("rules/c.md", reason) in y_p.skipped
+    async with Client(mcp.server) as client:
+        assert await text_of(client, "rule://a/b/c.md") == "FROM X.\n"
+        rows = await read_json(client, "rule://a/b/_index.json")
+    assert [row["name"] for row in rows] == ["a_b_c"]
+
+
+async def test_a_view_that_admits_one_plugin_serves_only_its_rules(tmp_path):
+    a = write(tmp_path / "a", {"rules/a.md": "A.\n"})
+    b = write(tmp_path / "b", {"rules/b.md": "B.\n"})
+    mcp = served((a, "pa"), (b, "pb"))
+    mcp.plugin_view(lambda: View("a-only", lambda plugin: plugin.name == "a"))
+    async with Client(mcp.server) as client:
+        assert await text_of(client, "rule://pa/a.md") == "A.\n"
+        with pytest.raises(Exception, match="not found"):
+            await client.read_resource("rule://pb/b.md")
+        with pytest.raises(Exception, match="not found"):
+            await read_directory(client, uri="rule://pb")
+        rows = (await read_directory(client, uri="rule://pa"))["resources"]
+    assert [r["uri"] for r in rows] == ["rule://pa/a.md"]
+
+
+async def test_a_rule_folders_index_reads_under_a_rewriter(tmp_path):
+    mcp = served((write(tmp_path / "p", {"rules/go/a.md": "A.\n"}), None))
+    mcp.add_rewriter(lambda site, text: text)
+    async with Client(mcp.server) as client:
+        md = await text_of(client, "rule://t/go/_index.md")
+        rows = await read_json(client, "rule://t/go/_index.json")
+    assert "rule://t/go/a.md" in md
+    assert [row["uri"] for row in rows] == ["rule://t/go/a.md"]
