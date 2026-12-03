@@ -459,3 +459,19 @@ async def test_wait_for_refuses_a_timeout_that_is_not_a_bounded_number(bus, seco
     with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
         await bus.wait_for("t", lambda: calls.append(1), timeout=seconds)
     assert calls == []  # refused before it listened or checked
+
+
+async def test_a_listen_or_wait_for_on_a_closed_bus_opens_nothing(store_url):
+    from kubed.mcp.bus import Bus
+
+    async with Bus(store_url, prefix=f"t{uuid4().hex[:12]}") as closing:
+        pass
+    calls = []
+    assert await asyncio.wait_for(
+        closing.wait_for("t", lambda: calls.append(1), timeout=60), 5
+    ) is None
+    assert calls == []
+    async with closing.listen("t") as messages:
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(anext(messages), 5)
+    assert not closing._listeners

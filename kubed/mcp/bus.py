@@ -74,14 +74,17 @@ class Bus:
         self._store = Store(url, prefix=prefix)
         self._reported: set[str] = set()
         self._listeners: set[_Listener] = set()
+        self._closed = False
 
     async def __aenter__(self) -> Bus:
         await self._store.__aenter__()
+        self._closed = False
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        for listener in list(self._listeners):
-            await listener._close()
+        self._closed = True  # a listen begun from here on opens nothing
+        while self._listeners:
+            await self._listeners.pop()._close()
         await self._store.__aexit__(*exc)
 
     @property
@@ -106,6 +109,11 @@ class Bus:
         published from the moment the block is entered, which is once the server holds
         the subscription. Leaving the block, by exception or cancel too, ends it."""
         channel = self._channel(_topic(topic))
+        if self._closed:
+            ended = _Listener(None, topic, self)
+            ended._closed = True
+            yield ended
+            return
         pubsub = self._client.pubsub()
         listener = _Listener(pubsub, topic, self)
         self._listeners.add(listener)
@@ -164,6 +172,8 @@ class Bus:
         seconds = _seconds(timeout)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
+        if self._closed:
+            return None
         async with self.listen(topic) as listener:
             while True:
                 value = check()

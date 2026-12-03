@@ -355,22 +355,31 @@ async def test_a_listener_and_a_wait_for_end_when_their_server_stops(store_url):
     mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
     tasks: list[asyncio.Task] = []
     checks: list[int] = []
+    subscribed = asyncio.Event()
+    entered: list[int] = []
 
     async def follow(bus: Bus) -> None:
         async with bus.listen("t") as messages:
+            entered.append(1)
+            if len(entered) == 2:
+                subscribed.set()
             async for _ in messages:
                 pass
 
     async def wait(bus: Bus) -> None:
         def check():
             checks.append(1)
+            if len(checks) == 1:
+                entered.append(1)
+                if len(entered) == 2:
+                    subscribed.set()
 
         assert await bus.wait_for("t", check, timeout=60) is None
 
     @mcp.tool
     async def spawn(bus: Inject[Bus]) -> int:
         tasks.extend([asyncio.create_task(follow(bus)), asyncio.create_task(wait(bus))])
-        await asyncio.sleep(0.3)  # both are subscribed
+        await asyncio.wait_for(subscribed.wait(), 5)
         return 1
 
     async with Client(mcp.server) as client:
