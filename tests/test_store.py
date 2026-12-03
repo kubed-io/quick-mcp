@@ -11,9 +11,22 @@ from uuid import uuid4
 import pytest
 
 from kubed.mcp import Inject
-from kubed.mcp.store import STORES, Store, _ex, _masked
+from kubed.mcp.redis import Redis, RedisSettings
+from kubed.mcp.store import (
+    STORES,
+    Engine,
+    MemoryEngine,
+    RedisEngine,
+    Store,
+    StoreUnavailable,
+    _engines,
+    _ex,
+    _guarded,
+)
 
 pytestmark = pytest.mark.unit
+
+HOST = "127.0.0.1"
 
 
 async def test_a_value_reads_back_as_written(store):
@@ -62,7 +75,7 @@ async def test_a_ttl_that_is_not_seconds_above_zero_is_refused(store, ttl):
     with pytest.raises(ValueError, match=message):
         await store.touch("k", ttl)
     assert await store.get("k") == 1
-    assert await store._client.ttl(store._full("k")) == -1
+    assert await (await store._conn()).ttl(store._full("k")) == -1
 
 
 def test_ex_rounds_up_and_none_is_no_expiry():
@@ -74,11 +87,11 @@ def test_ex_rounds_up_and_none_is_no_expiry():
 
 async def test_a_ttl_is_written_in_whole_seconds_of_at_least_one(store):
     await store.put("k", 1, ttl=0.2)
-    assert 0 <= await store._client.ttl(store._full("k")) <= 1
+    assert 0 <= await (await store._conn()).ttl(store._full("k")) <= 1
     await store.put("k", 1, ttl=2.5)
-    assert 2 <= await store._client.ttl(store._full("k")) <= 3
+    assert 2 <= await (await store._conn()).ttl(store._full("k")) <= 3
     await store.put("k", 1)
-    assert await store._client.ttl(store._full("k")) == -1
+    assert await (await store._conn()).ttl(store._full("k")) == -1
 
 
 @pytest.mark.parametrize("key", ["", " a", "a b", "a\tb", "a\nb", "a\x00b", "a\x7fb"])
@@ -104,38 +117,71 @@ async def test_a_key_that_is_not_a_string_is_a_type_error(store):
             await call
 
 
-async def test_every_key_is_written_under_the_prefix(store_url):
+async def test_every_key_is_written_under_the_prefix(engine):
     first, second = f"pfx{uuid4().hex[:12]}", f"pfx{uuid4().hex[:12]}"
     async with (
-        Store(store_url, prefix=first) as one,
-        Store(store_url, prefix=second) as two,
+        Store(engine, prefix=first) as one,
+        Store(engine, prefix=second) as two,
     ):
         try:
             await one.put("k", 1)
             assert await two.get("k") is None
-            assert await one._client.get(f"{first}:k") == b"1"
+            assert await (await one._conn()).get(f"{first}:k") == b"1"
         finally:
             await one.delete("k")
 
 
-async def test_two_stores_on_one_memory_url_share_records():
-    async with Store("memory://shared", prefix="p") as one:
+async def test_two_stores_on_one_loop_share_records_by_prefix():
+    async with Store(MemoryEngine(), prefix="p") as one:
         async with (
-            Store("memory://shared", prefix="p") as two,
-            Store("memory://other", prefix="p") as other,
+            Store(MemoryEngine(), prefix="p") as two,
+            Store(MemoryEngine(), prefix="q") as other,
         ):
             await one.put("k", 1)
             assert await two.get("k") == 1
             assert await other.get("k") is None
         await one.put("k", 2)
         assert await one.get("k") == 2
-    async with Store("memory://shared", prefix="p") as again:
+    async with Store(MemoryEngine(), prefix="p") as again:
         assert await again.get("k") == 2
         await again.delete("k")
 
 
+async def test_a_store_built_on_one_loop_is_used_on_another():  # Review Focus 3
+    store = Store(MemoryEngine(), prefix="p")
+
+    async def work(store: Store) -> object:
+        await store.put("k", 1)
+        try:
+            return await store.get("k")
+        finally:
+            await store.delete("k")
+
+    assert await asyncio.to_thread(asyncio.run, work(store)) == 1
+
+    class Spy(MemoryEngine):
+        def __init__(self) -> None:
+            self.loops: list[int] = []
+
+        async def client(self):
+            self.loops.append(id(asyncio.get_running_loop()))
+            return await super().client()
+
+    spy = Spy()
+    spied = Store(spy, prefix="p")
+
+    async def one_get(store: Store) -> object:
+        return await store.get("k")
+
+    assert await spied.get("k") is None
+    assert await asyncio.to_thread(asyncio.run, one_get(spied)) is None
+    assert len(spy.loops) == 2 and spy.loops[0] != spy.loops[1]
+    assert spy.loops[0] == id(asyncio.get_running_loop())
+    assert (await spy.client()) is _engines[id(asyncio.get_running_loop())][1]
+
+
 async def test_a_value_that_does_not_parse_reads_as_missing(store, caplog):
-    await store._client.set(store._full("k"), b"{nope")
+    await (await store._conn()).set(store._full("k"), b"{nope")
     assert await store.get("k") is None and await store.get_many(["k"]) == [None]
     (record,) = [r for r in caplog.records if r.name == "kubed.mcp.store"]
     assert (record.levelno, record.getMessage()) == (
@@ -144,69 +190,87 @@ async def test_a_value_that_does_not_parse_reads_as_missing(store, caplog):
     )
 
 
-@pytest.mark.parametrize(
-    "url", ["http://example.com", "redis+sentinel://example.com", "memory", ""]
-)
-def test_an_unknown_scheme_is_refused(url):
-    with pytest.raises(
-        ValueError, match=r"unknown scheme '.*'; use memory://, redis:// or rediss://"
-    ):
-        Store(url, prefix="p")
-
-
-@pytest.mark.parametrize("url", ["memory://", "redis://example.com:6379/0"])
-def test_without_the_extra_building_a_store_names_it(monkeypatch, url):
+def _hide_the_engine_modules(monkeypatch) -> None:
     monkeypatch.setitem(sys.modules, "burner_redis", None)
     monkeypatch.setitem(sys.modules, "redis", None)
     monkeypatch.setitem(sys.modules, "redis.asyncio", None)
+
+
+ENGINE_FACTORIES = [
+    pytest.param(MemoryEngine, id="memory"),
+    pytest.param(lambda: RedisEngine(Redis(RedisSettings())), id="redis"),
+]
+
+
+@pytest.mark.parametrize("factory", ENGINE_FACTORIES)
+def test_without_the_extra_building_a_store_names_it(monkeypatch, factory):  # STO-12
+    _hide_the_engine_modules(monkeypatch)
     with pytest.raises(ImportError, match=r"^the store needs kubed-mcp\[store\]$"):
-        Store(url, prefix="p")
+        Store(factory(), prefix="p")
 
 
-@pytest.mark.parametrize(
-    ("url", "masked"),
-    [
-        ("memory://", "memory://"),
-        (
-            "redis://u:pw@cache.example.com:6379/0?password=pw",
-            "redis://***@cache.example.com:6379/0?password=***",
-        ),
-        ("redis://token@cache.example.com", "redis://***@cache.example.com"),
-        (
-            "rediss://cache.example.com/0?username=me&db=1",
-            "rediss://cache.example.com/0?username=***&db=1",
-        ),
-        (
-            "rediss://cache.example.com/0?ssl_password=pw&db=1",
-            "rediss://cache.example.com/0?ssl_password=***&db=1",
-        ),
-    ],
-)
-def test_a_url_is_masked_for_a_message(url, masked):
-    assert _masked(url) == masked
+def test_a_url_is_no_engine():  # Review Focus 1
+    from kubed.mcp.bus import Bus
+
+    with pytest.raises(TypeError, match=r"^Store takes an Engine, got str$"):
+        Store("memory://", prefix="p")
+    with pytest.raises(TypeError, match=r"^Bus takes an Engine, got str$"):
+        Bus("memory://", prefix="p")
 
 
-async def test_an_unreadable_url_is_a_value_error_without_its_password():
-    store = Store("redis://u:s3cr/et@127.0.0.1:1/0", prefix="p")
-    with pytest.raises(ValueError, match="can't be read") as raised:
-        await store.__aenter__()
-    error: BaseException | None = raised.value
-    while error is not None:
-        assert "s3cr" not in str(error)
-        error = error.__cause__ or (
-            None if error.__suppress_context__ else error.__context__
-        )
+class _Remote(Engine):
+    """A remote engine that is never asked for a client: for the guard alone."""
+
+    remote = True
+
+    @property
+    def where(self) -> str:
+        return "h:1"
+
+
+class _Local(_Remote):
+    remote = False
+
+
+async def test_a_store_unreachable_message_names_the_engine_not_a_credential():
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from redis.exceptions import MaxConnectionsError
+    from redis.exceptions import TimeoutError as RedisTimeoutError
+
+    cases = [
+        (RedisConnectionError("s3cret"), "can't be reached: ConnectionError"),
+        (RedisTimeoutError("s3cret"), "can't be reached: TimeoutError"),
+        (MaxConnectionsError("s3cret"), "has no free connection: the pool is full"),
+    ]
+    for noun in ("store", "bus"):
+        for error, tail in cases:
+            with pytest.raises(StoreUnavailable) as raised:
+                async with _guarded(_Remote(), noun):
+                    raise error
+            assert str(raised.value) == f"the {noun} at h:1 {tail}"
+            assert raised.value.__cause__ is None
+            assert raised.value.__suppress_context__ is True
+            assert "s3cret" not in str(raised.value)
+    for error, _ in cases:
+        with pytest.raises(type(error)) as raised:
+            async with _guarded(_Local(), "store"):
+                raise error
+        assert raised.value is error
 
 
 async def test_a_refused_redis_is_unavailable_without_its_password():
-    from kubed.mcp.store import StoreUnavailable
-
-    store = Store("redis://u:secret@127.0.0.1:1/0?password=secret", prefix="p")
-    with pytest.raises(StoreUnavailable) as raised:
-        await store.__aenter__()
-    text = str(raised.value)
-    assert "127.0.0.1:1" in text and "secret" not in text
-    assert raised.value.__cause__ is None
+    redis = Redis(RedisSettings(host=HOST, port=1, username="u", password="secret"))
+    store = Store(RedisEngine(redis), prefix="p")
+    try:
+        with pytest.raises(StoreUnavailable) as raised:
+            await store.__aenter__()
+        text = str(raised.value)
+        assert text == f"the store at {HOST}:1 can't be reached: ConnectionError"
+        assert "secret" not in text
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__ is True
+    finally:
+        await redis.aclose()
 
 
 async def test_update_writes_what_fn_returns(store):
@@ -255,7 +319,7 @@ async def test_delete_removes_the_key_and_returns_none(store):
 async def test_keep_writes_nothing_and_returns_the_value(store):
     await store.put("k", [1], ttl=100)
     assert await store.update("k", lambda v: Store.KEEP, ttl=5) == [1]
-    assert await store._client.ttl(store._full("k")) > 50
+    assert await (await store._conn()).ttl(store._full("k")) > 50
 
 
 def test_the_sentinels_are_distinct_and_named():
@@ -344,7 +408,7 @@ async def test_two_creates_leave_one_holder(store):
 
 
 async def test_update_compares_the_bytes_it_read(store):
-    await store._client.set(store._full("k"), b'{"b": 1,  "a": 2}')
+    await (await store._conn()).set(store._full("k"), b'{"b": 1,  "a": 2}')
     calls = []
     assert await store.update("k", lambda v: calls.append(v) or {**v, "c": 3}) == {
         "a": 2,
@@ -356,7 +420,7 @@ async def test_update_compares_the_bytes_it_read(store):
 
 async def test_a_value_that_does_not_parse_is_replaced_only_with_create(store):
     full = store._full("k")
-    await store._client.set(full, b"{nope")
+    await (await store._conn()).set(full, b"{nope")
     calls = []
 
     def fn(v):
@@ -365,7 +429,7 @@ async def test_a_value_that_does_not_parse_is_replaced_only_with_create(store):
 
     assert await store.update("k", fn) is None
     assert calls == []
-    assert await store._client.get(full) == b"{nope"
+    assert await (await store._conn()).get(full) == b"{nope"
     assert await store.update("k", fn, create=True) == {"ok": 1}
     assert calls == [None]
     assert await store.get("k") == {"ok": 1}
@@ -374,9 +438,9 @@ async def test_a_value_that_does_not_parse_is_replaced_only_with_create(store):
 async def test_update_sets_the_expiry_from_ttl(store):
     await store.put("k", 1)
     await store.update("k", lambda v: v + 1, ttl=100)
-    assert 0 < await store._client.ttl(store._full("k")) <= 100
+    assert 0 < await (await store._conn()).ttl(store._full("k")) <= 100
     await store.update("k", lambda v: v + 1)
-    assert await store._client.ttl(store._full("k")) == -1
+    assert await (await store._conn()).ttl(store._full("k")) == -1
 
 
 async def _listed(store, prefix=""):
@@ -384,7 +448,7 @@ async def _listed(store, prefix=""):
 
 
 async def _ttl(store, key):
-    return await store._client.ttl(store._full(key))
+    return await (await store._conn()).ttl(store._full(key))
 
 
 async def test_put_sets_the_expiry_and_a_write_without_ttl_keeps_it_forever(store):
@@ -427,11 +491,11 @@ async def test_keys_lists_the_keys_under_a_prefix(store):
     assert sorted(await _listed(store)) == ["a:1", "a:2", "b:1"]
 
 
-async def test_keys_take_their_prefix_literally(store_url):
+async def test_keys_take_their_prefix_literally(engine):
     tag = uuid4().hex[:10]
     async with (
-        Store(store_url, prefix=f"kb?{tag}") as odd,
-        Store(store_url, prefix=f"kbx{tag}") as plain,
+        Store(engine, prefix=f"kb?{tag}") as odd,
+        Store(engine, prefix=f"kbx{tag}") as plain,
     ):
         try:
             for key in ("a*b", "axb", "a[1]", "a\\b"):
@@ -460,45 +524,37 @@ async def test_keys_refuses_a_prefix_that_is_not_a_string(store):
         await _listed(store, 1)
 
 
-# --- the engines are the group stores.mcp.kubed.io (ENT-11) ---
+# --- the engines are the group stores.mcp.kubed.io (ENT-11, ENT-13) ---
 
 
-def test_the_three_builtin_schemes_are_the_groups_names():  # ENT-11
-    from kubed.mcp.store import STORES
-
-    assert STORES.names == ("memory", "redis", "rediss")
+def test_the_builtin_engines_are_memory_and_redis():  # ENT-13
+    assert STORES.names == ("memory", "redis")
+    assert STORES.scheme_attr is None
+    assert STORES.get("memory") is MemoryEngine
+    assert STORES.get("redis") is RedisEngine
+    assert issubclass(MemoryEngine, Engine) and issubclass(RedisEngine, Engine)
+    assert not MemoryEngine.remote and RedisEngine.remote
 
 
 def test_the_builtin_entries_are_in_the_distributions_metadata():  # ENT-11
     from importlib import metadata
 
     points = metadata.entry_points(group="stores.mcp.kubed.io")
-    assert {p.name for p in points} == {"memory", "redis", "rediss"}
+    assert {p.name for p in points} == {"memory", "redis"}
     assert {p.dist.name for p in points} == {"kubed-mcp"}
 
 
-def test_an_unknown_scheme_lists_the_installed_schemes():  # STO-2, ENT-11
+def test_an_unknown_engine_lists_the_installed_names():  # STO-16, ENT-11
     from kubed.mcp import StoreSettings
 
-    with pytest.raises(
-        ValueError, match=r"unknown scheme 'amqp'; use memory://, redis:// or rediss://"
-    ):
-        StoreSettings(url="amqp://x")
+    with pytest.raises(ValueError, match=r"unknown engine 'amqp'; use memory or redis"):
+        StoreSettings(engine="amqp")
 
 
-def test_the_engines_name_their_schemes():  # ENT-11
-    from kubed.mcp.store import STORES, Engine, MemoryEngine, RedisEngine
-
-    assert issubclass(MemoryEngine, Engine) and issubclass(RedisEngine, Engine)
-    assert STORES.for_url("memory://") is MemoryEngine
-    assert STORES.for_url("redis://h") is RedisEngine
-    assert STORES.for_url("rediss://h") is RedisEngine
-    assert not MemoryEngine.closes and RedisEngine.closes
-
-
-async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
+async def test_a_distribution_adds_an_engine(tmp_path, monkeypatch):  # ENT-11
     from entrypoint_dists import dist, installed
 
+    from kubed.mcp import StoreSettings
     from kubed.mcp import store as module
     from kubed.mcp.entrypoints import Group
 
@@ -511,25 +567,23 @@ async def test_a_distribution_adds_a_scheme(tmp_path, monkeypatch):  # ENT-11
         from kubed.mcp.store import MemoryEngine
 
         class CacheEngine(MemoryEngine):
-            schemes = ("mc", "memcached")
+            pass
         """,
     )
     installed(monkeypatch, tmp_path)
-    group = Group(
-        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
-    )
+    group = Group("stores.mcp.kubed.io", base=module.Engine, required=True)
     monkeypatch.setattr(module, "STORES", group)
     try:
         assert "memcache" in group.names
-        # entry name and a scheme the engine lists, neither imported to validate memory
-        for url in ("memcache://x", "mc://x"):
-            async with Store(url, prefix="p") as store:
-                await store.put("k", 1)
-                assert await store.get("k") == 1
-        with pytest.raises(
-            ValueError, match=r"unknown scheme 'amqp'; use .*memcache://"
-        ):
-            Store("amqp://x", prefix="p")
+        # the name validates with the engine's module never imported
+        assert StoreSettings(engine="memcache").engine == "memcache"
+        assert f"{prefix}eng" not in sys.modules
+        async with Store(group.get("memcache")(), prefix="p") as store:
+            await store.put("k", 1)
+            assert await store.get("k") == 1
+            await store.delete("k")
+        with pytest.raises(ValueError, match=r"unknown engine 'amqp'; use .*memcache"):
+            StoreSettings(engine="amqp")
     finally:
         for name in [n for n in sys.modules if n.startswith(prefix)]:
             del sys.modules[name]
@@ -563,7 +617,7 @@ def test_a_missing_dependency_names_a_third_party_engine(tmp_path, monkeypatch):
     )
     try:
         with pytest.raises(ImportError) as raised:
-            Store("needy://x", prefix="p")
+            Store(module.STORES.get("needy")(), prefix="p")
         text = str(raised.value)
         assert "NeedyEngine" in text and "kubed-needy" in text
         assert "not_installed_anywhere" in text and "kubed-mcp[store]" not in text
@@ -591,9 +645,9 @@ def test_the_store_group_is_required(monkeypatch):  # ENT-2, ENT-11
         ),
     )
     with pytest.raises(RuntimeError, match="install kubed-mcp "):
-        Store("memory://", prefix="p")
+        _ = module.STORES.names
     with pytest.raises(ValueError, match="install kubed-mcp "):
-        StoreSettings(url="memory://")
+        StoreSettings(engine="memory")
 
 
 def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
@@ -602,7 +656,7 @@ def test_a_server_that_never_opens_a_store_imports_no_engine():  # ENT-3
     code = (
         "import sys\n"
         "from kubed.mcp.store import StoreSettings, STORES\n"
-        "StoreSettings(url='redis://x'); STORES.names\n"
+        "StoreSettings(engine='redis'); STORES.names\n"
         "bad = [m for m in ('redis', 'burner_redis') if m in sys.modules]\n"
         "assert not bad, bad"
     )
@@ -636,14 +690,14 @@ def _engines_dist(tmp_path, monkeypatch, engine_src):
         b="raise RuntimeError('boom')\n",
     )
     installed(monkeypatch, tmp_path)
-    group = Group(
-        "stores.mcp.kubed.io", base=module.Engine, scheme_attr="schemes", required=True
-    )
+    group = Group("stores.mcp.kubed.io", base=module.Engine, required=True)
     monkeypatch.setattr(module, "STORES", group)
     return prefix
 
 
-async def test_a_scheme_works_beside_a_broken_sibling(tmp_path, monkeypatch):
+async def test_an_engine_works_beside_a_broken_sibling(tmp_path, monkeypatch):  # STO-16
+    from kubed.mcp import StoreSettings
+
     prefix = _engines_dist(
         tmp_path,
         monkeypatch,
@@ -651,15 +705,19 @@ async def test_a_scheme_works_beside_a_broken_sibling(tmp_path, monkeypatch):
         from kubed.mcp.store import MemoryEngine
 
         class CacheEngine(MemoryEngine):
-            schemes = ("mc",)
+            pass
         """,
     )
+    from kubed.mcp import store as module
+
     try:
-        async with Store("mc://x", prefix="p") as store:
+        assert StoreSettings(engine="memcache").engine == "memcache"
+        async with Store(module.STORES.get("memcache")(), prefix="p") as store:
             await store.put("k", 1)
             assert await store.get("k") == 1
-        with pytest.raises(ValueError, match=r"unknown scheme 'amqp'; use .*mc://"):
-            Store("amqp://x", prefix="p")
+            await store.delete("k")
+        with pytest.raises(ValueError, match=r"unknown engine 'amqp'; use .*memcache"):
+            StoreSettings(engine="amqp")
     finally:
         for name in [n for n in sys.modules if n.startswith(prefix)]:
             del sys.modules[name]
@@ -680,8 +738,6 @@ async def test_an_engine_is_built_by_the_container(tmp_path, monkeypatch):  # EN
         from kubed.mcp.store import MemoryEngine
 
         class CacheEngine(MemoryEngine):
-            schemes = ("mc",)
-
             def __init__(self, tag: 'Tag'):
                 tag.seen.append(self)
         """,
@@ -690,7 +746,7 @@ async def test_an_engine_is_built_by_the_container(tmp_path, monkeypatch):  # EN
         import importlib
 
         importlib.import_module(f"{prefix}eng").Tag = Tag
-        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        mcp = QuickMCP("t", config={"store": {"engine": "memcache"}})
         mcp.singleton(Tag, instance=Tag())
 
         @mcp.tool
@@ -719,14 +775,12 @@ async def test_an_engine_that_cannot_be_built_names_the_group_and_distribution(
         from kubed.mcp.store import MemoryEngine
 
         class CacheEngine(MemoryEngine):
-            schemes = ("mc",)
-
             def __init__(self, needs):
                 pass
         """,
     )
     try:
-        mcp = QuickMCP("t", config={"store": {"url": "mc://x"}})
+        mcp = QuickMCP("t", config={"store": {"engine": "memcache"}})
         with pytest.raises(TypeError) as caught:
             await mcp._container.resolve(Store)
         text = str(caught.value)

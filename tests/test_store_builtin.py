@@ -11,11 +11,22 @@ from uuid import uuid4
 import pytest
 from fastmcp import Client
 
-from kubed.mcp import Inject, QuickMCP, config_schema
+from kubed.mcp import ConfigError, Inject, QuickMCP, config_schema
 from kubed.mcp.bus import Bus
-from kubed.mcp.store import Store, StoreUnavailable, _masked
+from kubed.mcp.entrypoints import Implementations
+from kubed.mcp.redis import Redis
+from kubed.mcp.store import (
+    STORES,
+    Engine,
+    MemoryEngine,
+    RedisEngine,
+    Store,
+    StoreUnavailable,
+)
 
 pytestmark = pytest.mark.unit
+
+HOST = "127.0.0.1"
 
 
 def _found(error: BaseException, kind: type[BaseException]) -> BaseException:
@@ -34,42 +45,110 @@ def _found(error: BaseException, kind: type[BaseException]) -> BaseException:
     raise AssertionError(f"no {kind.__name__} in {error!r}")
 
 
+class _Fake(MemoryEngine):
+    """An added engine that takes the ``Redis`` resource by its annotation."""
+
+    def __init__(self, redis: Redis) -> None:
+        self.redis = redis
+
+
+class _Spy(MemoryEngine):
+    """A memory engine under another name: not remote, so never pinged."""
+
+
+class _UnpingedRedis(RedisEngine):
+    """The redis engine, not remote: built on the ``Redis`` resource, never pinged."""
+
+    remote = False
+
+
 def test_every_server_has_a_store_section_at_its_defaults():
     mcp = QuickMCP("t", environ={})
-    assert mcp.config.store.url.get_secret_value() == "memory://"
+    assert mcp.config.store.engine == "memory"
     assert mcp.config.store.prefix is None
-    assert "store" in config_schema()["properties"]
+    schema = config_schema()
+    assert "store" in schema["properties"]
+    assert "url" not in schema["$defs"]["StoreSettings"]["properties"]
 
 
-def test_an_unknown_scheme_is_a_load_error():
-    with pytest.raises(ValueError) as raised:
-        QuickMCP("t", environ={"STORE_URL": "http://example.com"})
-    text = str(raised.value)
-    assert "store.url (env STORE_URL)" in text
-    assert "unknown scheme 'http'; use memory://, redis:// or rediss://" in text
-    assert "example.com" not in text
+def test_an_unknown_engine_is_a_load_error(tmp_path):  # STO-16, Review Focus 2
+    path = tmp_path / "c.yaml"
+    path.write_text("store: {engine: nope}\n")
+    for kwargs, where in (
+        ({"environ": {"STORE_ENGINE": "nope"}}, "store.engine (env STORE_ENGINE)"),
+        (
+            {"environ": {}, "argv": ["--store-engine", "nope"]},
+            "store.engine (arg --store-engine)",
+        ),
+        ({"environ": {"CONFIG_FILE": str(path)}}, f"store.engine (file {path})"),
+    ):
+        with pytest.raises(ConfigError) as raised:
+            QuickMCP("t", **kwargs)
+        text = str(raised.value)
+        assert where in text
+        assert "unknown engine 'nope'; use memory or redis" in text
+    with pytest.raises(ConfigError) as raised:
+        QuickMCP("t", environ={"STORE_ENGINE": "Redis"})
+    assert "unknown engine 'Redis'; use memory or redis" in str(raised.value)
 
 
-def test_a_servers_own_store_url_says_to_hook_the_built_in():
+def test_the_store_url_is_gone():  # STO-15, Review Focus 5
+    with pytest.raises(ConfigError, match=r"store\.url"):
+        QuickMCP("t", config={"store": {"url": "redis://x"}})
+    mcp = QuickMCP("t", environ={"STORE_URL": "redis://x"})
+    assert mcp.config.store.engine == "memory"
+    assert not [k for k in mcp.config_sources if k.startswith("store.url")]
+    with pytest.raises(ConfigError) as raised:
+        QuickMCP("t", environ={"STORE_ENGINE": "redis://"})
+    assert "unknown engine 'redis://'; use memory or redis" in str(raised.value)
+
+
+async def test_the_redis_engine_uses_the_redis_resource():  # STO-17
+    mcp = QuickMCP("t", environ={"STORE_ENGINE": "redis"})
+    engines = await mcp.resolve(Implementations[Engine])
+    engine = await engines.load("redis")
+    redis = await mcp.resolve(Redis)
+    try:
+        assert type(engine) is RedisEngine
+        assert await engine.client() is await redis.client()
+        assert await engine.subscriber() is await redis.subscriber()
+        assert engine.where == redis.address
+    finally:
+        await redis.aclose()
+
+
+async def test_an_added_engine_takes_what_it_needs_by_annotation():  # ENT-13, ENT-1
+    with STORES.add("mc", _Fake):
+        mcp = QuickMCP("t", environ={"STORE_ENGINE": "mc"})
+
+        @mcp.tool
+        async def which(store: Inject[Store], redis: Inject[Redis]) -> list[bool]:
+            return [store._engine.redis is redis, type(store._engine) is _Fake]
+
+        async with Client(mcp.server) as client:
+            assert (await client.call_tool("which", {})).data == [True, True]
+
+
+def test_a_servers_own_store_engine_says_to_hook_the_built_in():
     from kubed.mcp import Config, Field, config
 
     @config()
     class Root(Config):
-        url: str = Field("x", doc="Mine.", env="STORE_URL")
+        engine: str = Field("x", doc="Mine.", env="STORE_ENGINE")
 
     with pytest.raises(ValueError) as raised:
         QuickMCP("t", sections=[Root], environ={})
     assert str(raised.value) == (
-        "The env var 'STORE_URL' is declared by both url and store.url"
+        "The env var 'STORE_ENGINE' is declared by both engine and store.engine"
         "; to keep your own, hook the built-in: hooks={'store': ...}"
     )
 
 
 @pytest.mark.parametrize("prefix", [None, "p"])
-async def test_a_tool_gets_the_servers_store(store_url, prefix):
+async def test_a_tool_gets_the_servers_store(store_environ, prefix):
     name = f"t{uuid4().hex[:12]}"
-    settings = {"url": store_url} | ({"prefix": prefix} if prefix else {})
-    mcp = QuickMCP(name, config={"store": settings})
+    environ = store_environ | ({"STORE_PREFIX": prefix} if prefix else {})
+    mcp = QuickMCP(name, environ=environ)
 
     @mcp.tool
     async def remember(store: Inject[Store]) -> dict:
@@ -88,17 +167,16 @@ async def test_a_tool_gets_the_servers_store(store_url, prefix):
 
 async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
     calls: list[str] = []
-    import kubed.mcp.store as module
 
-    real_engine, real_enter, real_init = (
-        module.MemoryEngine.open,
+    real_client, real_enter, real_init = (
+        MemoryEngine.client,
         Store.__aenter__,
         Store.__init__,
     )
 
-    async def engine(cls, url):
-        calls.append("engine")
-        return await real_engine(url)
+    async def client(self):
+        calls.append("client")
+        return await real_client(self)
 
     async def enter(self):
         calls.append("enter")
@@ -108,7 +186,7 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
         calls.append("init")
         real_init(self, *args, **kwargs)
 
-    monkeypatch.setattr(module.MemoryEngine, "open", classmethod(engine))
+    monkeypatch.setattr(MemoryEngine, "client", client)
     monkeypatch.setattr(Store, "__aenter__", enter)
     monkeypatch.setattr(Store, "__init__", init)
     mcp = QuickMCP("t", environ={})
@@ -116,10 +194,27 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
         pass
     assert calls == []
 
+    code = (
+        "import asyncio, sys\n"
+        "from fastmcp import Client\n"
+        "from kubed.mcp import QuickMCP\n"
+        "async def main():\n"
+        "    mcp = QuickMCP('t')\n"
+        "    async with Client(mcp.server):\n"
+        "        pass\n"
+        "asyncio.run(main())\n"
+        "bad = [m for m in ('burner_redis', 'redis') if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
 
-async def test_a_redis_store_is_pinged_at_start(store_url, monkeypatch):
-    if not store_url.startswith("redis"):
-        pytest.skip("memory:// is not pinged")
+
+async def test_a_redis_store_is_pinged_at_start(engine_name, store_environ, monkeypatch):
+    if engine_name == "memory":
+        pytest.skip("memory is not pinged")
     entered: list[str] = []
     real_enter = Store.__aenter__
 
@@ -128,86 +223,150 @@ async def test_a_redis_store_is_pinged_at_start(store_url, monkeypatch):
         return await real_enter(self)
 
     monkeypatch.setattr(Store, "__aenter__", enter)
-    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", environ=store_environ)
     async with Client(mcp.server):
         assert entered == ["enter"]
 
 
-async def test_a_refused_redis_fails_the_boot_without_its_password(caplog):
+async def test_an_unreachable_redis_fails_the_boot_naming_host_and_port_only(
+    caplog,
+):  # STO-18, Review Focus 4
     mcp = QuickMCP(
         "t",
-        config={"store": {"url": "redis://u:s3cret@127.0.0.1:1/0?password=s3cret"}},
+        environ={
+            "STORE_ENGINE": "redis",
+            "REDIS_HOST": HOST,
+            "REDIS_PORT": "1",
+            "REDIS_USERNAME": "u",
+            "REDIS_PASSWORD": "s3cret",
+        },
     )
     with caplog.at_level(logging.DEBUG), pytest.raises(BaseException) as caught:
         async with Client(mcp.server):
             pass
     error = _found(caught.value, StoreUnavailable)
-    assert str(error) == (
-        "the store at redis://***@127.0.0.1:1/0?password=*** can't be reached: "
-        "ConnectionError"
-    )
-    assert "s3cret" not in caplog.text and "s3cret" not in str(error)
+    assert str(error) == f"the store at {HOST}:1 can't be reached: ConnectionError"
+    assert error.__cause__ is None
+    assert error.__suppress_context__ is True
+    assert "s3cret" not in str(error) and "s3cret" not in caplog.text
+
+
+async def test_a_refused_credential_fails_the_boot(engine_name, store_environ, caplog):
+    if engine_name == "memory":
+        pytest.skip("memory takes no credential")
+    host, port = store_environ["REDIS_HOST"], store_environ["REDIS_PORT"]
+    environ = store_environ | {"REDIS_USERNAME": "nobody", "REDIS_PASSWORD": "s3cret"}
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", environ=environ)
+    with caplog.at_level(logging.DEBUG), pytest.raises(BaseException) as caught:
+        async with Client(mcp.server):
+            pass
+    error = _found(caught.value, StoreUnavailable)
+    assert str(error).startswith(f"the store at {host}:{port} can't be reached: ")
+    assert "s3cret" not in str(error) and "s3cret" not in caplog.text
 
 
 async def test_a_lost_connection_is_store_unavailable(store, monkeypatch):
-    if not store._url.startswith("redis"):
-        pytest.skip("memory:// has no connection to lose")
+    if not store._engine.remote:
+        pytest.skip("memory has no connection to lose")
     from redis.exceptions import ConnectionError
 
     async def lost(*args, **kwargs):
         raise ConnectionError("pw")
 
-    monkeypatch.setattr(store._client, "get", lost)
+    monkeypatch.setattr(await store._conn(), "get", lost)
     with pytest.raises(StoreUnavailable) as raised:
         await store.get("k")
     assert "pw" not in str(raised.value)
 
 
-async def test_the_start_line_names_the_store(caplog):
-    for environ, line in (
-        ({}, "store: memory://, prefix t"),
-        ({"STORE_PREFIX": "p"}, "store: memory://, prefix p"),
-    ):
-        caplog.clear()
-        with caplog.at_level(logging.INFO):
-            async with Client(QuickMCP("t", environ=environ).server):
-                pass
-        lines = [r for r in caplog.records if r.name == "kubed.mcp.store"]
-        assert [(r.levelno, r.getMessage()) for r in lines] == [(logging.INFO, line)]
+async def test_the_start_line_names_the_store(caplog):  # STO-20
+    def lines() -> list[tuple[int, str]]:
+        return [
+            (r.levelno, r.getMessage())
+            for r in caplog.records
+            if r.name == "kubed.mcp.store" and r.levelno >= logging.INFO
+        ]
 
-
-async def test_the_boot_line_hides_a_set_store_url(caplog):
     with caplog.at_level(logging.INFO):
-        mcp = QuickMCP("t", environ={"STORE_URL": "memory://x"})
+        async with Client(QuickMCP("t", environ={}).server):
+            pass
+    assert lines() == [(logging.INFO, "store: memory, prefix t")]
+    assert not [r for r in caplog.records if "://" in r.getMessage()]
+
+    caplog.clear()
+    with STORES.add("redis", _Spy, replace=True), caplog.at_level(logging.INFO):
+        environ = {"STORE_ENGINE": "redis", "STORE_PREFIX": "base"}
+        async with Client(QuickMCP("t", environ=environ).server):
+            pass
+    assert lines() == [(logging.INFO, "store: redis, prefix base")]
+    assert not [r for r in caplog.records if "://" in r.getMessage()]
+
+
+async def test_the_boot_line_hides_the_redis_password(caplog):
+    with caplog.at_level(logging.INFO):
+        mcp = QuickMCP("t", environ={"REDIS_PASSWORD": "s3cret"})
         async with Client(mcp.server):
             pass
-    assert "store.url=***" in caplog.text
-    assert "memory://x" not in caplog.text.replace("store: memory://x", "")
+    assert "redis.password=***" in caplog.text
+    assert "s3cret" not in caplog.text
 
 
-@pytest.mark.parametrize(
-    ("url", "shown"),
-    [
-        ("memory://other", "memory://other"),
-        ("redis://cache.example.com:6379/0", "redis://cache.example.com:6379/0"),
-        ("redis://:pw@cache.example.com/1", "redis://***@cache.example.com/1"),
-        ("rediss://u:pw@cache.example.com", "rediss://***@cache.example.com"),
-        ("redis://token@cache.example.com", "redis://***@cache.example.com"),
-        ("redis://u:pa/ss@cache.example.com/0", "redis://***@cache.example.com/0"),
-        ("redis://u:p?w#x@cache.example.com", "redis://***@cache.example.com"),
-        (
-            "redis://cache.example.com/0?password=pw&db=2",
-            "redis://cache.example.com/0?password=***&db=2",
-        ),
-    ],
-)
-def test_masked_hides_credentials(url, shown):
-    assert _masked(url) == shown
+async def test_the_redis_resource_closes_at_shutdown_and_the_store_is_built_again(
+    monkeypatch,
+):  # STO-19
+    closed: list[int] = []
+    real_aclose = Redis.aclose
+
+    async def aclose(self):
+        closed.append(1)
+        await real_aclose(self)
+
+    monkeypatch.setattr(Redis, "aclose", aclose)
+    kept: list[object] = []  # held, so an id is never reused by a later object
+    with STORES.add("redis", _UnpingedRedis, replace=True):
+        mcp = QuickMCP("t", environ={"STORE_ENGINE": "redis"})
+
+        @mcp.tool
+        async def ids(store: Inject[Store], redis: Inject[Redis]) -> list[int]:
+            kept.extend([store, redis])
+            return [id(store), id(redis)]
+
+        async with Client(mcp.server) as client:
+            first = (await client.call_tool("ids", {})).data
+        assert len(closed) == 1
+        async with Client(mcp.server) as client:
+            second = (await client.call_tool("ids", {})).data
+        assert len(closed) == 2
+    assert first[0] != second[0] and first[1] != second[1]
 
 
-async def test_the_store_closes_at_shutdown_and_is_built_again(store_url):
+async def test_store_prefix_is_the_servers_base():  # STO-21
+    assert QuickMCP("srv", environ={}).store_prefix == "srv"
+    mcp = QuickMCP("srv", environ={"STORE_PREFIX": "base"})
+    assert mcp.store_prefix == "base"
+    with pytest.raises(AttributeError):
+        mcp.store_prefix = "x"
+
+    @mcp.tool
+    async def written(store: Inject[Store]) -> bool:
+        await store.put("k", 1)
+        try:
+            return await (await store._conn()).get("base:k") == b"1"
+        finally:
+            await store.delete("k")
+
+    @mcp.tool
+    async def channel(bus: Inject[Bus]) -> str:
+        return bus._channel("t")
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("written", {})).data is True
+        assert (await client.call_tool("channel", {})).data == "base:bus:t"
+
+
+async def test_the_store_closes_at_shutdown_and_is_built_again(store_environ, engine):
     name = f"t{uuid4().hex[:12]}"
-    mcp = QuickMCP(name, config={"store": {"url": store_url}})
+    mcp = QuickMCP(name, environ=store_environ)
     stores: list[Store] = []
 
     @mcp.tool
@@ -225,18 +384,18 @@ async def test_the_store_closes_at_shutdown_and_is_built_again(store_url):
         async with Client(mcp.server) as client:
             first = (await client.call_tool("put", {})).data
             again = (await client.call_tool("probe", {})).data
-        assert stores[0]._client is None
+        assert not hasattr(stores[0], "_client")
         async with Client(mcp.server) as client:
             second = (await client.call_tool("probe", {})).data
             third = (await client.call_tool("probe", {})).data
     finally:
-        async with Store(store_url, prefix=name) as cleanup:
+        async with Store(engine, prefix=name) as cleanup:
             await cleanup.delete("k")
     assert first == again["id"] and second["id"] == third["id"]
     assert first != second["id"]
     assert stores[0] is not stores[2]
     assert second["value"] == 1
-    assert stores[2]._client is None
+    assert not hasattr(stores[2], "_client")
 
 
 def test_importing_the_store_imports_no_engine():
@@ -252,10 +411,10 @@ def test_importing_the_store_imports_no_engine():
     assert out.returncode == 0, out.stderr
 
 
-async def test_a_tool_waits_for_a_change_another_tool_makes(store_url, bounded):
+async def test_a_tool_waits_for_a_change_another_tool_makes(store_environ, bounded):
     # Hotline's shape end to end: Inject[Store] and Inject[Bus] from one server's section.
     name = f"t{uuid4().hex[:12]}"
-    mcp = QuickMCP(name, config={"store": {"url": store_url}})
+    mcp = QuickMCP(name, environ=store_environ)
 
     @mcp.tool
     async def start(store: Inject[Store]) -> dict:
@@ -289,8 +448,8 @@ async def test_a_tool_waits_for_a_change_another_tool_makes(store_url, bounded):
     assert first["channel"] == f"{name}:bus:t"
 
 
-async def test_the_buses_channels_follow_the_sections_prefix(store_url):
-    mcp = QuickMCP("t", config={"store": {"url": store_url, "prefix": "shared"}})
+async def test_the_buses_channels_follow_the_sections_prefix(store_environ):
+    mcp = QuickMCP("t", environ=store_environ | {"STORE_PREFIX": "shared"})
 
     @mcp.tool
     async def channel(bus: Inject[Bus]) -> str:
@@ -314,19 +473,21 @@ async def test_a_server_that_never_asks_for_a_bus_builds_none(monkeypatch):
     assert built == []
 
 
-async def test_a_redis_start_builds_the_store_not_the_bus(store_url, monkeypatch):
-    if store_url == "memory://":
-        pytest.skip("memory:// builds nothing at start")
+async def test_a_redis_start_builds_the_store_not_the_bus(
+    engine_name, store_environ, monkeypatch
+):
+    if engine_name == "memory":
+        pytest.skip("memory builds nothing at start")
     built: list[str] = []
     monkeypatch.setattr(Bus, "__aenter__", _recording(Bus.__aenter__, built))
     monkeypatch.setattr(Store, "__aenter__", _recording(Store.__aenter__, built))
-    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", environ=store_environ)
     async with Client(mcp.server):
         assert built == ["Store"]
 
 
-async def test_the_bus_closes_at_shutdown_and_is_built_again(store_url):
-    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+async def test_the_bus_closes_at_shutdown_and_is_built_again(store_environ):
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", environ=store_environ)
 
     seen: list[Bus] = []
 
@@ -340,7 +501,7 @@ async def test_the_bus_closes_at_shutdown_and_is_built_again(store_url):
             await client.call_tool("which", {})
     first, second = seen
     assert first is not second
-    assert first._store._client is None
+    assert first._closed
 
 
 def _recording(original, built):
@@ -351,8 +512,8 @@ def _recording(original, built):
     return enter
 
 
-async def test_a_listener_and_a_wait_for_end_when_their_server_stops(store_url):
-    mcp = QuickMCP(f"t{uuid4().hex[:12]}", config={"store": {"url": store_url}})
+async def test_a_listener_and_a_wait_for_end_when_their_server_stops(store_environ):
+    mcp = QuickMCP(f"t{uuid4().hex[:12]}", environ=store_environ)
     tasks: list[asyncio.Task] = []
     checks: list[int] = []
     subscribed = asyncio.Event()

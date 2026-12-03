@@ -72,7 +72,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
     assert (s.transport, s.host, s.port) == ("stdio", "127.0.0.1", 8000)
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
-    assert mcp.config.store.url.get_secret_value() == "memory://"
+    assert mcp.config.store.engine == "memory"
     assert mcp.config.store.prefix is None
     assert set(config_schema()["properties"]) == {
         "$schema",
@@ -108,7 +108,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         ("delivery.via", "DELIVERY_VIA", "--delivery-via"),
         ("delivery.max", "DELIVERY_MAX", "--delivery-max"),
         ("logging.level", "LOG_LEVEL", "--log-level"),
-        ("store.url", "STORE_URL", "--store-url"),
+        ("store.engine", "STORE_ENGINE", "--store-engine"),
         ("store.prefix", "STORE_PREFIX", "--store-prefix"),
     ],
 )

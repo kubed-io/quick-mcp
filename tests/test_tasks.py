@@ -31,6 +31,8 @@ from kubed.mcp.tasks import Docket, TasksComponent
 
 pytestmark = pytest.mark.unit
 
+REDIS_HOST_NAME = "localhost"
+
 
 def settings_of(mcp):
     (ext,) = [
@@ -47,11 +49,11 @@ def with_tool(mcp):
     return mcp
 
 
-def test_the_section_defaults_to_the_stores_url_and_prefix():
+def test_the_section_defaults_by_store_engine_and_prefix():
     mcp = QuickMCP(
         "t",
         components=[TasksComponent()],
-        environ={"STORE_URL": "memory://x", "STORE_PREFIX": "p"},
+        environ={"STORE_PREFIX": "p"},
     )
     s = settings_of(mcp)
     assert (
@@ -61,7 +63,7 @@ def test_the_section_defaults_to_the_stores_url_and_prefix():
         s.minimum_check_interval,
         s.execution_ttl,
     ) == (
-        "memory://x",
+        "memory://",
         "p-tasks",
         10,
         timedelta(seconds=0.05),
@@ -71,6 +73,17 @@ def test_the_section_defaults_to_the_stores_url_and_prefix():
         settings_of(QuickMCP("t", components=[TasksComponent()], environ={})).name
         == "t-tasks"
     )
+    on_redis = QuickMCP(
+        "t",
+        components=[TasksComponent()],
+        environ={
+            "STORE_ENGINE": "redis",
+            "REDIS_HOST": REDIS_HOST_NAME,
+            "REDIS_PORT": "6380",
+            "REDIS_DB": "3",
+        },
+    )
+    assert settings_of(on_redis).url == f"redis://{REDIS_HOST_NAME}:6380/3"
 
 
 @pytest.mark.parametrize(
@@ -250,26 +263,25 @@ async def _listed(store):
     return [key async for key in store.keys("")]
 
 
-async def test_the_store_never_sees_dockets_keys(store_url):
-    # On memory:// the Store and Docket are separate in-process backends, so that leg
+async def test_the_store_never_sees_dockets_keys(engine, store_environ):
+    # On memory the Store and Docket are separate in-process backends, so that leg
     # only smoke-tests the flow; the redis leg proves the property.
     prefix = f"t{uuid4().hex[:12]}"
     mcp = with_tool(
         QuickMCP(
             "t",
             components=[TasksComponent()],
-            environ={"STORE_URL": store_url, "STORE_PREFIX": prefix},
+            environ=store_environ | {"STORE_PREFIX": prefix},
         )
     )
     async with Client(mcp.server) as client:
         assert (await client.call_tool("answer")).data == 42
-        async with Store(store_url, prefix=prefix) as store:
+        async with Store(engine, prefix=prefix) as store:
             await store.put("stream", 1)
             assert await _listed(store) == ["stream"]
-            if store_url != "memory://":
-                own = [
-                    k async for k in store._client.scan_iter(match=f"{prefix}-tasks:*")
-                ]
+            if engine.remote:
+                conn = await store._conn()
+                own = [k async for k in conn.scan_iter(match=f"{prefix}-tasks:*")]
                 assert own, "Docket wrote no keys under its own prefix"
             assert (await client.call_tool("answer")).data == 42
             await store.delete("stream")

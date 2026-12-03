@@ -1,13 +1,12 @@
-"""A bus of "this changed" messages on the store's URL.
+"""A bus of "this changed" messages on the store's engine.
 
 A ``Bus`` publishes JSON messages on topics and hands them to whoever is listening at
-that moment, on burner-redis (``memory://``) or Redis pub/sub (``redis://``). Nothing is
+that moment, on burner-redis (``memory``) or Redis pub/sub (``redis``). Nothing is
 kept: a message sent while nobody listens is gone, and a listener that starts later
-never hears it. ``memory://`` reaches only this process; ``redis://`` reaches every
-process on the same Redis and prefix, and takes one connection per listener (the pool
-holds 100 by default; ``?max_connections=N`` on the URL raises it). It imports
-no engine at module level: the ``Store`` it holds does, when the ``Bus`` is built, and
-needs ``kubed-mcp[store]``.
+never hears it. ``memory`` reaches only this process; ``redis`` reaches every process
+on the same Redis and prefix, and takes one connection per listener (the pool holds
+100 by default). It imports no engine at module level: the ``Store`` it holds does,
+when the ``Bus`` is built, and needs ``kubed-mcp[store]``.
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from .entrypoints import Implementations
-from .store import Engine, Store, StoreUnavailable, _channel, _dump, _masked
+from .store import Engine, Store, StoreUnavailable, _channel, _dump, _guarded
 
 __all__ = ["Bus"]
 
@@ -58,39 +57,45 @@ def _seconds(timeout: Any) -> float:
 
 
 class Bus:
-    """Publish, listen and wait on topics, under ``prefix``, on the engine of ``url``.
+    """Publish, listen and wait on topics, under ``prefix``, on ``engine``.
 
-    Enter it with ``async with``. It holds a client of its own, apart from any
-    ``Store``'s (on ``memory://`` the one engine every store on that URL shares), so a
-    subscription never takes a connection from a store's pool. A message is a JSON value
-    that is not None. A message sent while nobody listens is gone; ``memory://`` reaches
-    this process only; ``redis://`` takes a connection per listener.
-    Each open ``listen`` or ``wait_for`` holds one connection for its wait, the default
-    pool is 100 per process (redis-py's default), and ``?max_connections=N`` on the URL
-    raises it.
+    Enter it with ``async with``: on a remote engine that pings the server. Every client
+    it uses, the ping's included, is the engine's ``subscriber()``, apart from any
+    ``Store``'s (on ``memory`` the one burner-redis every store of the loop shares), so
+    a subscription never takes a connection from a store's pool. A message is a JSON
+    value that is not None. A message sent while nobody listens is gone; ``memory``
+    reaches this process only; ``redis`` takes a connection per listener. Each open
+    ``listen`` or ``wait_for`` holds one connection for its wait, and the pool is 100
+    per process (redis-py's default).
     Leaving the Bus ends every listener still open.
     """
 
-    def __init__(self, url: str, *, prefix: str, engine: Engine | None = None) -> None:
-        self._store = Store(url, prefix=prefix, engine=engine)
+    def __init__(self, engine: Engine, *, prefix: str) -> None:
+        if not isinstance(engine, Engine):
+            raise TypeError(f"Bus takes an Engine, got {type(engine).__name__}")
+        self._store = Store(engine, prefix=prefix)
         self._reported: set[str] = set()
         self._listeners: set[_Listener] = set()
         self._closed = False
 
     async def __aenter__(self) -> Bus:
-        await self._store.__aenter__()
+        engine = self._store._engine
+        if engine.remote:
+            async with _guarded(engine, "store"):
+                await (await self._subscriber()).ping()
         self._closed = False
         return self
 
     async def __aexit__(self, *exc: object) -> None:
+        """Ends every listener still open; the engine owns the clients, so nothing
+        else is closed."""
         self._closed = True  # a listen begun from here on opens nothing
         while self._listeners:
             await self._listeners.pop()._close()
-        await self._store.__aexit__(*exc)
 
-    @property
-    def _client(self) -> Any:
-        return self._store._client
+    async def _subscriber(self) -> Any:
+        """The engine's subscriber client for the running loop."""
+        return await self._store._engine.subscriber()
 
     def _channel(self, topic: str) -> str:
         return _channel(self._store._prefix, topic)
@@ -101,8 +106,8 @@ class Bus:
         ``TypeError``."""
         channel = self._channel(_topic(topic))
         data = _dump(topic, message, "message")
-        async with self._store._guard():
-            return int(await self._client.publish(channel, data))
+        async with _guarded(self._store._engine, "store"):
+            return int(await (await self._subscriber()).publish(channel, data))
 
     @asynccontextmanager
     async def listen(self, topic: str) -> AsyncIterator[_Listener]:
@@ -115,11 +120,11 @@ class Bus:
             ended._closed = True
             yield ended
             return
-        pubsub = self._client.pubsub()
+        pubsub = (await self._subscriber()).pubsub()
         listener = _Listener(pubsub, topic, self)
         self._listeners.add(listener)
         try:
-            async with self._store._guard():
+            async with _guarded(self._store._engine, "store"):
                 await pubsub.subscribe(channel)
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + _SUBSCRIBE_TIMEOUT
@@ -136,7 +141,7 @@ class Bus:
         except TimeoutError:
             await listener._close()
             raise StoreUnavailable(
-                f"the store at {_masked(self._store._url)} can't be reached: "
+                f"the store at {self._store._engine.where} can't be reached: "
                 "TimeoutError"
             ) from None
         except BaseException:
@@ -168,7 +173,7 @@ class Bus:
         after ``check`` read its state is found. There is no final ``check`` at the
         deadline, and ``timeout=0`` calls it once. ``check``'s exceptions propagate.
         ``timeout`` does not bound a ``check`` that never returns. It holds one
-        connection on ``redis://`` while it waits."""
+        connection on ``redis`` while it waits."""
         _topic(topic)
         seconds = _seconds(timeout)
         loop = asyncio.get_running_loop()
@@ -219,7 +224,7 @@ class _Listener:
             if deadline is not None:
                 wait = min(max(deadline - loop.time(), 0.0), _POLL)
             try:
-                async with self._bus._store._guard():
+                async with _guarded(self._bus._store._engine, "store"):
                     reply = await self._pubsub.get_message(
                         ignore_subscribe_messages=True, timeout=wait
                     )
@@ -251,6 +256,8 @@ class _Listener:
             await self._pubsub.aclose()
 
 
-async def _make_bus(engines: Implementations[Engine], *, url: str, prefix: str) -> Bus:
+async def _make_bus(
+    engines: Implementations[Engine], *, engine: str, prefix: str
+) -> Bus:
     """The server's ``Bus``: its engine built by the container (ENT-1, ENT-10)."""
-    return Bus(url, prefix=prefix, engine=await engines.load_url(url))
+    return Bus(await engines.load(engine), prefix=prefix)

@@ -14,7 +14,7 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, field_validator
 
 from ._config import Config, Field, config
 from .components import Component
@@ -31,33 +31,6 @@ from .telemetry import (
 
 if TYPE_CHECKING:
     from .app import QuickMCP
-
-
-def _scheme(url: str) -> str:
-    """The store URL's scheme, one the group ``stores.mcp.kubed.io`` answers: an entry
-    name, else a scheme an engine lists. Any other is a ``ValueError`` listing the
-    installed names."""
-    from .store import STORES
-
-    scheme = url.partition("://")[0] if "://" in url else ""
-    try:
-        STORES.for_url(url)
-    except LookupError:
-        names = [f"{name}://" for name in STORES.schemes]
-        listed = (
-            ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
-        )
-        raise ValueError(f"unknown scheme {scheme!r}; use {listed}") from None
-    return scheme
-
-
-def _checked(url: str) -> str:
-    """``_scheme`` for a config value: a stale install is a ``ValueError`` the config
-    layer names the field of."""
-    try:
-        return _scheme(url)
-    except RuntimeError as error:
-        raise ValueError(str(error)) from None
 
 
 @config("serving")
@@ -199,18 +172,19 @@ class HealthSettings(Config):
 
 @config("store")
 class StoreSettings(Config):
-    """Where the server's ``Store`` keeps its values, and under what prefix.
+    """Which engine the server's ``Store`` keeps its values on, and under what prefix.
 
-    ``memory://`` keeps them in the process; ``redis://`` and ``rediss://`` keep them on
-    a Redis server. Both need ``kubed-mcp[store]``. The store is opened when a tool asks
-    for it, and at start-up on Redis, so an unreachable server fails the boot.
+    ``memory`` keeps them in the process; ``redis`` keeps them on the server the
+    ``redis`` section names. Both need ``kubed-mcp[store]``. The store is built when a
+    tool asks for it, and at start-up on ``redis``, so an unreachable server fails the
+    boot.
     """
 
-    url: SecretStr = Field(
-        SecretStr("memory://"),
-        doc="The store's engine: memory://, redis:// or rediss://, with credentials.",
-        env="STORE_URL",
-        arg="--store-url",
+    engine: str = Field(
+        "memory",
+        doc="The store's engine, by name: memory or redis.",
+        env="STORE_ENGINE",
+        arg="--store-engine",
     )
     prefix: str | None = Field(
         None,
@@ -220,10 +194,20 @@ class StoreSettings(Config):
         arg="--store-prefix",
     )
 
-    @field_validator("url", mode="after")
+    @field_validator("engine", mode="after")
     @classmethod
-    def _known_scheme(cls, value: SecretStr) -> SecretStr:
-        _checked(value.get_secret_value())
+    def _known_engine(cls, value: str) -> str:
+        """A name the group ``stores.mcp.kubed.io`` holds, read without importing an
+        engine. A stale install is a ``ValueError`` the config layer names the field
+        of."""
+        from . import store
+
+        try:
+            names = store.STORES.names
+        except RuntimeError as error:
+            raise ValueError(str(error)) from None
+        if value not in names:
+            raise ValueError(f"unknown engine {value!r}; use {' or '.join(names)}")
         return value
 
 
@@ -517,41 +501,48 @@ class _RedisComponent(Component):
 class _StoreComponent(Component):
     """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
 
-    Both take the section's URL and prefix. The ``Store`` is opened at start on Redis;
-    the ``Bus`` is built on first use. Nothing is opened for ``memory://`` until a tool
-    asks. The engine's module is imported when either is built, inside the factory.
+    Both take the section's engine and ``mcp.store_prefix``. The ``Store`` is built at
+    start on a remote engine, which pings it; the ``Bus`` is built on first use. Nothing
+    is built for ``memory`` until a tool asks. The engine's module is imported when
+    either is built, inside the factory.
     """
 
     section = StoreSettings
 
-    def __init__(self, name: str) -> None:
-        self._name = name
+    def __init__(self) -> None:
         self._container: Any = None
         self._store: type | None = None
+        self._prefix = ""
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from .bus import Bus, _make_bus
         from .store import STORES, Store, _make_store
 
         settings = cast("StoreSettings", section)
-        url = settings.url.get_secret_value()
-        prefix = settings.prefix or self._name
+        self._prefix = mcp.store_prefix
         self._container = mcp._container
         self._store = Store
         mcp.add_group(STORES)
-        mcp.singleton(Store, functools.partial(_make_store, url=url, prefix=prefix))
-        mcp.singleton(Bus, functools.partial(_make_bus, url=url, prefix=prefix))
+        mcp.singleton(
+            Store,
+            functools.partial(
+                _make_store, engine=settings.engine, prefix=self._prefix
+            ),
+        )
+        mcp.singleton(
+            Bus,
+            functools.partial(_make_bus, engine=settings.engine, prefix=self._prefix),
+        )
 
     async def start(self, section: BaseModel | None) -> None:
-        from .store import STORES, _masked
+        from .store import STORES
 
-        settings = cast("StoreSettings", section)
-        url = settings.url.get_secret_value()
+        engine = cast("StoreSettings", section).engine
         logging.getLogger("kubed.mcp.store").info(
-            "store: %s, prefix %s", _masked(url), settings.prefix or self._name
+            "store: %s, prefix %s", engine, self._prefix
         )
-        if STORES.for_url(url).closes:
-            # Entered here, so an unreachable server fails the boot.
+        if STORES.get(engine).remote:
+            # Built here, so a failed ping fails the boot.
             await self._container.resolve(self._store)
 
 
@@ -567,5 +558,5 @@ def _builtin_components(
         _OpenAPIComponent(),
         _HealthComponent(),
         _RedisComponent(),
-        _StoreComponent(name),
+        _StoreComponent(),
     )

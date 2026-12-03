@@ -6,6 +6,8 @@ import asyncio
 import inspect
 import logging
 import os
+from typing import Any
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -148,38 +150,91 @@ def logs_kept():
         lg.propagate = propagate
 
 
+def _redis_parts(url: str) -> dict[str, Any]:
+    """``RedisSettings``' parts from a ``redis://`` or ``rediss://`` URL."""
+    split = urlsplit(url)
+    path = split.path.lstrip("/")
+    parts: dict[str, Any] = {
+        "host": split.hostname or "localhost",
+        "port": split.port or 6379,
+        "db": int(path) if path else 0,
+    }
+    if split.username:
+        parts["username"] = unquote(split.username)
+    if split.password is not None:
+        parts["password"] = unquote(split.password)
+    if split.scheme == "rediss":
+        parts["ssl"] = True
+    return parts
+
+
 @pytest.fixture(params=["memory", "redis"])
-def store_url(request) -> str:
-    """The URL a ``Store`` test runs on: ``memory://``, and the Redis that
+def engine_name(request) -> str:
+    """The store engine a test runs on: ``memory``, and ``redis`` on the Redis that
     ``STORE_TEST_REDIS_URL`` names, which skips its leg when it is unset."""
-    if request.param == "memory":
-        return "memory://"
-    url = os.environ.get("STORE_TEST_REDIS_URL")
-    if not url:
+    if request.param == "redis" and not os.environ.get("STORE_TEST_REDIS_URL"):
         pytest.skip("STORE_TEST_REDIS_URL is not set")
-    return url
+    return request.param
 
 
 @pytest.fixture
-async def store(store_url):
+def store_environ(engine_name) -> dict[str, str]:
+    """The ``environ=`` of a server on ``engine_name``: ``STORE_ENGINE``, and on
+    ``redis`` the ``REDIS_*`` parts of ``STORE_TEST_REDIS_URL``."""
+    environ = {"STORE_ENGINE": engine_name}
+    if engine_name == "redis":
+        parts = _redis_parts(os.environ["STORE_TEST_REDIS_URL"])
+        environ |= {
+            "REDIS_HOST": parts["host"],
+            "REDIS_PORT": str(parts["port"]),
+            "REDIS_DB": str(parts["db"]),
+        }
+        if "username" in parts:
+            environ["REDIS_USERNAME"] = parts["username"]
+        if "password" in parts:
+            environ["REDIS_PASSWORD"] = parts["password"]
+        if parts.get("ssl"):
+            environ["REDIS_SSL"] = "true"
+    return environ
+
+
+@pytest.fixture
+async def engine(engine_name):
+    """The ``Engine`` a test runs on: a ``MemoryEngine``, or a ``RedisEngine`` whose
+    ``Redis`` is closed after the test."""
+    from kubed.mcp.redis import Redis, RedisSettings
+    from kubed.mcp.store import MemoryEngine, RedisEngine
+
+    if engine_name == "memory":
+        yield MemoryEngine()
+        return
+    redis = Redis(RedisSettings(**_redis_parts(os.environ["STORE_TEST_REDIS_URL"])))
+    try:
+        yield RedisEngine(redis)
+    finally:
+        await redis.aclose()
+
+
+@pytest.fixture
+async def store(engine):
     """An entered ``Store`` under a prefix of its own, its keys deleted after the test."""
     from kubed.mcp.store import Store
 
     prefix = f"t{uuid4().hex[:12]}"
-    async with Store(store_url, prefix=prefix) as entered:
+    async with Store(engine, prefix=prefix) as entered:
         yield entered
-        client = entered._client
+        client = await entered._conn()
         keys = [key async for key in client.scan_iter(match=f"{prefix}:*")]
         if keys:
             await client.delete(*keys)
 
 
 @pytest.fixture
-async def bus(store_url):
+async def bus(engine):
     """An entered ``Bus`` under a prefix of its own. Nothing is kept, so nothing is deleted."""
     from kubed.mcp.bus import Bus
 
-    async with Bus(store_url, prefix=f"t{uuid4().hex[:12]}") as entered:
+    async with Bus(engine, prefix=f"t{uuid4().hex[:12]}") as entered:
         yield entered
 
 

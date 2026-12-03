@@ -16,8 +16,8 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture
 async def bus(store):
-    """A ``Bus`` on the store's URL and prefix: what its ``notify=`` reaches."""
-    async with Bus(store._url, prefix=store._prefix) as entered:
+    """A ``Bus`` on the store's engine and prefix: what its ``notify=`` reaches."""
+    async with Bus(store._engine, prefix=store._prefix) as entered:
         yield entered
 
 
@@ -136,14 +136,14 @@ async def test_a_burst_of_notified_updates_wakes_the_waiter_for_the_last(store, 
 
 async def test_one_servers_notify_never_wakes_anothers_waiter(store, silent):  # Review Focus 10
     other_prefix = f"other{uuid4().hex[:8]}"
-    async with Bus(store._url, prefix=other_prefix) as other, other.listen("changed:k") as messages:
+    async with Bus(store._engine, prefix=other_prefix) as other, other.listen("changed:k") as messages:
         await store.put("k", 1, notify=True)
         await silent(messages)
 
 
-async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store, store_url, caplog):  # Review Focus 13
-    if store_url == "memory://":
-        pytest.skip("only redis:// has a connection to lose")
+async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store, engine, monkeypatch, caplog):  # Review Focus 13
+    if not engine.remote:
+        pytest.skip("only redis has a connection to lose")
     from redis.exceptions import ConnectionError as RedisConnectionError
 
     class NoPublish:
@@ -156,21 +156,22 @@ async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store
         async def publish(self, *_):
             raise RedisConnectionError("pw")
 
-    real = store._client
-    store._client = NoPublish(real)
-    try:
-        with caplog.at_level(logging.WARNING, logger="kubed.mcp.store"):
-            await store.put("k", 1, notify=True)  # no raise
-        assert await store.get("k") == 1
-    finally:
-        store._client = real
+    real = await store._conn()
+
+    async def conn():
+        return NoPublish(real)
+
+    monkeypatch.setattr(store, "_conn", conn)
+    with caplog.at_level(logging.WARNING, logger="kubed.mcp.store"):
+        await store.put("k", 1, notify=True)  # no raise
+    assert await store.get("k") == 1
     warnings = [r for r in caplog.records if r.name == "kubed.mcp.store"]
     assert [r.levelno for r in warnings] == [logging.WARNING]
     assert warnings[0].getMessage() == "store: notify for 'k' failed: StoreUnavailable"
     assert "pw" not in caplog.text
 
 
-async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stands(store, caplog):
+async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stands(store, monkeypatch, caplog):
     class Broken:
         def __init__(self, inner):
             self._inner = inner
@@ -181,14 +182,15 @@ async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stand
         async def publish(self, *_):
             raise ValueError("pw")
 
-    real = store._client
-    store._client = Broken(real)
-    try:
-        with caplog.at_level(logging.WARNING, logger="kubed.mcp.store"):
-            await store.put("k", 1, notify=True)  # no raise
-        assert await store.get("k") == 1
-    finally:
-        store._client = real
+    real = await store._conn()
+
+    async def conn():
+        return Broken(real)
+
+    monkeypatch.setattr(store, "_conn", conn)
+    with caplog.at_level(logging.WARNING, logger="kubed.mcp.store"):
+        await store.put("k", 1, notify=True)  # no raise
+    assert await store.get("k") == 1
     warnings = [r for r in caplog.records if r.name == "kubed.mcp.store"]
     assert [r.levelno for r in warnings] == [logging.WARNING]
     assert warnings[0].getMessage() == "store: notify for 'k' failed: ValueError"
