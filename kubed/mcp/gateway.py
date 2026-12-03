@@ -77,7 +77,7 @@ def prefix() -> str | None:
 # An address of a served scheme, with or without a prefix before it.
 _SERVED = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?({_SCHEME_ALTS})://")
 # The methods besides resources/read that name a plugin address.
-_EXTENSION_METHODS = ("skills/get", "resources/directory/read")
+_EXTENSION_METHODS = ("skills/get", "rules/get", "resources/directory/read")
 
 
 def _plain(uri: str, prefix: str | None) -> str:

@@ -278,3 +278,34 @@ async def test_rules_list_and_get_answer_under_local(tmp_path):
         got = await request(client, "rules/get", uri=URI)
     assert [e["uri"] for e in listing["rules"]] == ["rule://t/AGENTS.md", URI]
     assert got["rule"]["uri"] == URI
+
+
+# -- behind a gateway (GW-4, GW-8, GW-12) ----------------------------------------------
+
+LIB = {
+    "rules/yaml.md": "---\ndescription: See skill://lib/guide/SKILL.md.\n---\nBody.\n"
+}
+
+
+async def test_rules_get_takes_the_prefix(tmp_path):
+    mcp = QuickMCP("t", config={}, header_prefix=None)
+    mcp.add_plugin(write(tmp_path / "lib", LIB), namespace="lib")
+    async with over_http(mcp, header="kb+") as client:
+        for sent in ("kb+rule://lib/yaml.md", "kb+rule://lib/x/../yaml.md"):
+            got = (await request(client, "rules/get", uri=sent))["rule"]
+            assert got["uri"] == "rule://lib/yaml.md"  # structured, never prefixed
+            described = got["frontmatter"]["description"]
+            assert described == "See kb+skill://lib/guide/SKILL.md."
+        listed = (await request(client, "rules/list"))["rules"]
+        assert [r["uri"] for r in listed] == ["rule://lib/yaml.md"]
+
+
+async def test_a_prefixed_miss_names_the_uri_as_sent(tmp_path):
+    mcp = QuickMCP("t", config={}, header_prefix=None)
+    mcp.add_plugin(write(tmp_path / "lib", LIB), namespace="lib")
+    sent = "kb+rule://lib/missing.md"
+    async with over_http(mcp, header="kb+") as client:
+        error = await error_of(client, "rules/get", uri=sent)
+    assert error.code == INVALID_PARAMS
+    assert error.message == f"Unknown rule URI: {sent}"
+    assert error.data == {"uri": sent}

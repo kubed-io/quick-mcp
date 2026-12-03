@@ -2415,6 +2415,7 @@ LISTINGS = [
     "prompts/list",
     "resources/list",
     "resources/templates/list",
+    "rules/list",
     "skills/list",
     "tools/list",
 ]
@@ -2441,7 +2442,8 @@ def listings_served(
     if delivery is not None:
         config["delivery"] = delivery
     mcp = QuickMCP(name, config=config, **options)
-    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+    tree = {**KIT_TREE, "rules/style.md": "Two spaces.\n"}
+    mcp.add_plugin(write(tmp_path / "kit", tree), namespace="lib")
     mcp.tool(lambda: "pong", name="ping")
 
     @mcp.resource("data://items/{id}")
@@ -2458,6 +2460,7 @@ async def list_everything(client: Client) -> None:
     await client.list_prompts()
     await request(client, "skills/list")
     await request(client, "agents/list")
+    await request(client, "rules/list")
 
 
 def methods(points: list) -> list[tuple[str, int]]:
@@ -2564,10 +2567,12 @@ async def test_a_get_and_a_directory_read_record_nothing(
         (entry,) = (await request(client, "skills/list"))["skills"]
         await request(client, "skills/get", uri=entry["uri"])
         await request(client, "agents/get", name=agent["name"])
+        (rule,) = (await request(client, "rules/list"))["rules"]
+        await request(client, "rules/get", uri=rule["uri"])
         await request(client, "resources/directory/read", uri="skill://lib/guide")
     discover = [("server/discover", 1)] if mode == "auto" else []
     assert methods(duration_points(metered, name)) == sorted(
-        [("agents/list", 1), ("skills/list", 1), *discover]
+        [("agents/list", 1), ("rules/list", 1), ("skills/list", 1), *discover]
     )
 
 
