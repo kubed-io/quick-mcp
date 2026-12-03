@@ -234,6 +234,12 @@ def test_a_leading_bom_makes_the_header_body(tmp_path):
     header = "---\ntrigger: glob\n---\nBody.\n"
     plugin = rules_plugin(tmp_path, {"plain.md": header, "bom.md": "\ufeff" + header})
     assert plugin.rules == ("rule://t/bom.md",)
+    parsed = parse_rule("\ufeff" + header, "bom")
+    assert (parsed.trigger, parsed.globs, dict(parsed.frontmatter)) == (
+        "always_on",
+        (),
+        {},
+    )
     assert [path for path, _ in plugin.skipped] == ["rules/plain.md"]
 
 

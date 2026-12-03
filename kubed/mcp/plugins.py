@@ -2658,7 +2658,7 @@ class Plugins:
         # The first plugin with a skill brings the Skills extension (PLUG-20), the
         # first plugin the prompts provider, the files provider (PLUG-66), the agents
         # extension (PLUG-27), which binds resources/directory/read, NameTheIndex
-        # (PLUG-68), and the resource tools (DLV-6).
+        # (PLUG-68), the resource tools (DLV-6), and the rules extension (RUL-15).
         if self._skills is None and any(each.catalogue for each in served):
             self._skills = _Skills(self)
             skills.serve(self._server, self._skills)
@@ -2677,10 +2677,13 @@ class Plugins:
             self._agents = _Agents(self)
             self._server.add_extension(self._agents)
             self._server.add_middleware(
-                AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS, RULES_ID: {}})
+                AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS})
             )
             skills._name_the_index(self._server)
         # Its own guard: the rules extension does not depend on the agents one.
         if self._rules is None:
             self._rules = _Rules(self)
             self._server.add_extension(self._rules)
+            self._server.add_middleware(
+                AdvertiseLegacyExtensions({RULES_ID: self._rules.settings()})
+            )

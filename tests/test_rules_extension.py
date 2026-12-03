@@ -206,6 +206,10 @@ async def test_the_view_scopes_list_and_get(tmp_path):
     async with Client(mcp.server) as client:
         listing = await request(client, "rules/list")
         error = await error_of(client, "rules/get", uri="rule://two/b.md")
+        (admitted,) = await client.read_resource("rule://one/a.md")
+        with pytest.raises(Exception, match="not found"):
+            await client.read_resource("rule://two/b.md")
+    assert read_bytes(admitted) == b"A.\n"
     assert [e["uri"] for e in listing["rules"]] == ["rule://one/a.md"]
     assert error.error.message == "Unknown rule URI: rule://two/b.md"
 
@@ -261,6 +265,14 @@ async def test_the_extension_is_declared_for_plugins_that_hold_no_rule(tmp_path,
     assert extensions["io.kubed/rules"] == {}
 
 
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_a_rules_only_server_declares_the_extension(tmp_path, mode):
+    root = write(tmp_path / "p", {"rules/a.md": "A.\n"})
+    async with Client(served((root, None)).server, mode=mode) as client:
+        extensions = client.session.server_capabilities.extensions or {}
+    assert extensions["io.kubed/rules"] == {}
+
+
 async def test_a_rules_only_plugin_gets_the_extension(tmp_path):
     root = write(tmp_path / "p", {"rules/a.md": "A.\n"})
     mcp = served((root, None))
@@ -311,7 +323,7 @@ async def test_a_prefixed_miss_names_the_uri_as_sent(tmp_path):
     assert error.data == {"uri": sent}
 
 
-async def test_a_prefixed_list_prefixes_the_frontmatter_text_alone(tmp_path):
+async def test_a_prefixed_list_prefixes_text_not_the_uri(tmp_path):
     files = {
         "rules/p.md": "---\nglobs: '**/*.py'\ndescription: See skill://lib/g/SKILL.md.\n---\nB.\n"
     }
