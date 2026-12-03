@@ -75,6 +75,10 @@ _CALL: ContextVar[_Call | None] = ContextVar("kubed_mcp_call", default=None)
 # middleware (a background task's worker): found through the request's Context.
 SERVING: weakref.WeakKeyDictionary[Any, Container] = weakref.WeakKeyDictionary()
 
+# The container a ``work`` function's worker resolves from: set by the tasks component
+# before its Docket's worker task is created, so every task the worker runs inherits it.
+WORKER: ContextVar[Container | None] = ContextVar("kubed_mcp_worker", default=None)
+
 
 def name_of(key: Any) -> str:
     return getattr(key, "__qualname__", None) or repr(key)
@@ -257,6 +261,16 @@ class Container:
                     "which has no registered type and no default"
                 )
         return kwargs
+
+    async def resolve_outside_call(self, key: Any) -> Any:
+        """``key`` for code outside any call: only what lives until shutdown."""
+        lifetime = self.lifetime_of(key)
+        if lifetime in (TRANSIENT, SESSION):
+            raise LookupError(
+                f"{name_of(key)} is a {lifetime}: mcp.resolve() outside a call "
+                "resolves only what lives until shutdown"
+            )
+        return await self.resolve(key)
 
     async def call(self, fn: Any) -> Any:
         """``fn`` called as a factory is: its registered-type parameters resolved."""

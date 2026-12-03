@@ -8,11 +8,12 @@ gives the extension its arguments from the ``tasks`` section. It imports no
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -21,7 +22,7 @@ from pydantic import BaseModel, SecretStr, field_validator
 from ._builtins import StoreSettings, _scheme
 from ._config import Config, Field, config
 from .components import Component
-from .container import TRANSIENT, Recipe, name_of
+from .container import TRANSIENT, WORKER, Recipe, name_of
 
 if TYPE_CHECKING:
     from docket import Docket
@@ -153,29 +154,48 @@ def _extension_class() -> type:
                 if self._encryption_key is None
                 else SecretStr(self._encryption_key)
             )
+            # A work function runs outside any request: its worker's tasks, created
+            # inside the lifespan below, inherit the container to resolve from.
+            # (Set, not reset: a lifespan may exit in another context than it entered.)
+            before = WORKER.get()
+            WORKER.set(self._container)
             try:
                 async with super().lifespan():
-                    # No await before the worker's first step reads its resolution.
+                    # No await before the worker's first step reads its resolution
+                    # and its Docket's tasks.
                     self._set_resolution()
-                    container = self._container
                     docket = self.server._docket  # type: ignore[attr-defined]
-                    if docket is None:
-                        container.register(docket_class, Recipe(_no_docket, TRANSIENT))
-                    else:
-                        container.provide(docket_class, docket)
-                    try:
+                    if docket is not None:
+                        for fn in self._work:
+                            docket.register(fn)
+                    own = (
+                        _own_docket(self.server, self.docket_settings, self._work)
+                        if docket is None and self._work
+                        else nullcontext()
+                    )
+                    async with own, self._serving_docket():
                         yield
-                    finally:
-                        # Still inside the Docket's lifespan: FastMCP's drain cancels
-                        # the worker when this block exits.
-                        try:
-                            await self._run_before_drain()
-                        finally:
-                            container.register(
-                                docket_class, Recipe(_not_serving, TRANSIENT)
-                            )
             finally:
+                WORKER.set(before)
                 tasks_settings.encryption_key = earlier
+
+        @asynccontextmanager
+        async def _serving_docket(self):
+            container = self._container
+            docket = self.server._docket  # type: ignore[attr-defined]
+            if docket is None:
+                container.register(docket_class, Recipe(_no_docket, TRANSIENT))
+            else:
+                container.provide(docket_class, docket)
+            try:
+                yield
+            finally:
+                # Still inside the Docket's lifespan: FastMCP's drain cancels
+                # the worker when this block exits.
+                try:
+                    await self._run_before_drain()
+                finally:
+                    container.register(docket_class, Recipe(_not_serving, TRANSIENT))
 
         async def _run_before_drain(self) -> None:
             for fn in self._before_drain:
@@ -213,6 +233,48 @@ def _extension_class() -> type:
             worker.scheduling_resolution = interval
 
     return _Tasks
+
+
+@asynccontextmanager
+async def _own_docket(
+    server: Any, settings: Any, work: Sequence[Callable[..., Any]]
+) -> AsyncIterator[None]:
+    """A Docket and a Worker for ``work`` alone, as ``docket_lifespan`` runs them for
+    task tools (QUE-3): FastMCP starts none when the server has no task tool."""
+    from docket import Docket as docket_class
+    from docket import Worker
+
+    async with docket_class(
+        name=settings.name, url=settings.url, execution_ttl=settings.execution_ttl
+    ) as docket:
+        server._docket = docket
+        try:
+            for fn in work:
+                docket.register(fn)
+            options: dict[str, Any] = {
+                "concurrency": settings.concurrency,
+                "redelivery_timeout": settings.redelivery_timeout,
+                "reconnection_delay": settings.reconnection_delay,
+                "minimum_check_interval": settings.minimum_check_interval,
+                "parent_task_spans": settings.parent_task_spans,
+            }
+            if settings.worker_name:
+                options["name"] = settings.worker_name
+            async with Worker(docket, **options) as worker:
+                worker.scheduling_resolution = settings.minimum_check_interval
+                server._worker = worker
+                try:
+                    running = asyncio.create_task(worker.run_forever())
+                    try:
+                        yield
+                    finally:
+                        running.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await running
+                finally:
+                    server._worker = None
+        finally:
+            server._docket = None
 
 
 def _not_serving() -> Any:

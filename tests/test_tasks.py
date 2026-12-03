@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+import time
 from datetime import timedelta
 from uuid import uuid4
 
 import anyio
 import pytest
+from docket import Perpetual
 from fastmcp import Client
 from fastmcp.utilities.tests import asgi_server
 from fastmcp_tasks import TasksExtension
@@ -482,3 +484,158 @@ async def test_a_session_dependency_is_refused_before_the_drain(caplog):
         pass
     assert ran == ["ok"]
     assert "wants_session raised LookupError" in caplog.text
+
+
+# --- work (TSK-9, QUE-3) ---
+
+DONE: dict[str, asyncio.Event] = {}
+ticks: list[float] = []
+
+
+EVERY_100MS = Perpetual(every=timedelta(milliseconds=100), automatic=True)
+NEVER = Perpetual()
+
+
+async def tick(perpetual: Perpetual = EVERY_100MS) -> None:
+    ticks.append(time.monotonic())
+
+
+async def once(done: str) -> None:
+    DONE[done].set()
+
+
+@pytest.mark.parametrize("task_tool", [True, False])
+async def test_an_automatic_perpetual_in_work_runs_from_the_start(task_tool):
+    ticks.clear()
+    mcp = QuickMCP("t", components=[TasksComponent(work=[tick])], environ={})
+    if task_tool:
+        with_tool(mcp)
+    with anyio.fail_after(10):
+        async with Client(mcp.server):
+            while len(ticks) < 2:
+                await asyncio.sleep(0.05)
+    assert len(ticks) >= 2
+
+
+async def test_work_alone_starts_a_docket():  # QUE-3
+    seen = []
+    mcp = QuickMCP("t", components=[TasksComponent(work=[once])], environ={})
+
+    @mcp.tool
+    async def probe() -> bool:
+        seen.append(await lookup(Docket)() is mcp.server._docket)
+        return True
+
+    with anyio.fail_after(10):
+        async with Client(mcp.server) as client:
+            assert mcp.server._docket is not None
+            assert mcp.server._worker is not None
+            await client.call_tool("probe")
+        assert seen == [True]
+        assert mcp.server._docket is None
+        assert mcp.server._worker is None
+
+
+async def test_work_is_known_by_name():
+    DONE["a"] = asyncio.Event()
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent(work=[once])], environ={}))
+
+    @mcp.tool
+    async def enqueue(docket: Inject[Docket]) -> bool:
+        await docket.add("once")(done="a")
+        return True
+
+    with anyio.fail_after(10):
+        async with Client(mcp.server) as client:
+            await client.call_tool("enqueue")
+            await asyncio.wait_for(DONE["a"].wait(), 5)
+
+
+async def test_work_docket_refuses_fails_the_boot():
+    async def two(a: Perpetual = NEVER, b: Perpetual = NEVER) -> None:  # two Perpetuals
+        pass
+
+    for tool in (True, False):
+        mcp = QuickMCP("t", components=[TasksComponent(work=[two])], environ={})
+        if tool:
+            with_tool(mcp)
+        with pytest.raises(Exception, match="Perpetual"):
+            with anyio.fail_after(10):
+                async with Client(mcp.server):
+                    pass
+
+
+def test_work_that_is_not_callable_is_a_type_error():
+    with pytest.raises(TypeError, match="work= takes callables"):
+        TasksComponent(work=[3])
+
+
+async def test_the_own_worker_turns_at_the_check_interval():
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent(work=[once])],
+        environ={"TASKS_CHECK_INTERVAL": "0.2"},
+    )
+    async with Client(mcp.server):
+        worker = mcp.server._worker
+        assert (
+            worker.minimum_check_interval
+            == worker.scheduling_resolution
+            == timedelta(seconds=0.2)
+        )
+
+
+@pytest.mark.parametrize("task_tool", [True, False])
+async def test_a_work_fn_takes_the_servers_singleton(task_tool):
+    hub = Hub()
+    got: list[object] = []
+    DONE["turn"] = asyncio.Event()
+
+    async def turn(n: int, hub: Inject[Hub]) -> None:
+        got.append((n, hub))
+        DONE["turn"].set()
+
+    mcp = QuickMCP("t", components=[TasksComponent(work=[turn])], environ={})
+    mcp.singleton(Hub, lambda: hub)
+    if task_tool:
+        with_tool(mcp)
+
+    @mcp.tool
+    async def enqueue(docket: Inject[Docket]) -> bool:
+        await docket.add(turn)(n=3)
+        return True
+
+    with anyio.fail_after(10):
+        async with Client(mcp.server) as client:
+            await client.call_tool("enqueue")
+            await asyncio.wait_for(DONE["turn"].wait(), 5)
+    assert got == [(3, hub)]
+
+
+async def test_a_work_fn_asking_for_a_transient_fails(caplog):
+    caplog.set_level(logging.ERROR)
+    DONE["bad"] = asyncio.Event()
+    ran = []
+
+    async def bad(hub: Inject[Hub]) -> None:
+        ran.append(hub)
+
+    async def good() -> None:
+        DONE["bad"].set()
+
+    mcp = QuickMCP("t", components=[TasksComponent(work=[bad, good])], environ={})
+    mcp.transient(Hub, lambda: Hub())
+
+    @mcp.tool
+    async def enqueue(docket: Inject[Docket]) -> bool:
+        await docket.add(bad)()
+        await docket.add(good)()
+        return True
+
+    with anyio.fail_after(10):
+        async with Client(mcp.server) as client:
+            await client.call_tool("enqueue")
+            await asyncio.wait_for(DONE["bad"].wait(), 5)
+            await asyncio.sleep(0.2)
+    assert ran == []
+    assert "is a transient: mcp.resolve() outside a call" in caplog.text

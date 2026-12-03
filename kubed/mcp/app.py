@@ -41,7 +41,6 @@ from .container import (
     Container,
     Recipe,
     _Call,
-    name_of,
 )
 from .delivery import (
     _RESOLVERS,
@@ -717,12 +716,7 @@ class QuickMCP:
         """
         call = _CALL.get()
         if call is None or call.container is not self._container:
-            lifetime = self._container.lifetime_of(key)
-            if lifetime in (TRANSIENT, SESSION):
-                raise LookupError(
-                    f"{name_of(key)} is a {lifetime}: mcp.resolve() outside a call "
-                    "resolves only what lives until shutdown"
-                )
+            return cast(T, await self._container.resolve_outside_call(key))
         return cast(T, await self._container.resolve(key))
 
     async def end_session(self, value: Any) -> None:
