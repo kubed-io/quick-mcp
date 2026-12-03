@@ -86,7 +86,9 @@ from .delivery import BinaryPointer, SkillCount, _resolved
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
-from .rules import Rule, parse_rule, rule_meta
+from .rules import EXTENSION_ID as RULES_ID
+from .rules import Rule, RulesExtension, parse_rule, rule_meta
+from .rules import entry as rule_entry
 
 __all__ = [
     "AgentFile",
@@ -922,6 +924,20 @@ class _Agents(AgentsExtension):
         return type(self)(self._plugins)
 
 
+class _Rules(RulesExtension):
+    """The server's one rules extension: the rules of the request's build (RUL-15)."""
+
+    def __init__(self, plugins: Plugins) -> None:
+        super().__init__()
+        self._plugins = plugins
+
+    async def _entries(self) -> Mapping[str, Mapping[str, Any]]:
+        return (await self._plugins.pinned()).build.rules
+
+    def clone(self) -> _Rules:
+        return type(self)(self._plugins)
+
+
 @dataclass(frozen=True)
 class _State:
     """What is served: its generation, and the plugins of the set, in order.
@@ -983,6 +999,7 @@ class _Material:
     text: str
     resource: _FileResource
     row: Mapping[str, Any]
+    item: Prompt | Agent | Rule | None = None  # as built, which ``file.item`` is not
 
 
 def _material(
@@ -1018,7 +1035,7 @@ def _material(
         meta=meta,
     )
     row = skills._wire(resource.to_mcp_resource())
-    return _Material(served, file, text, resource, row)
+    return _Material(served, file, text, resource, row, item)
 
 
 def _as_served(file: _File, text: str | None) -> str:
@@ -1105,6 +1122,22 @@ class _Build:
     )
     entries: tuple[skills.SkillFileResource, ...] = ()
     owners: Mapping[str, Plugin] = field(default_factory=lambda: MappingProxyType({}))
+    # Each rule's entry (RUL-16) by its address, made from the text served.
+    rules: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+
+def _rule_entries(materials: Iterable[_Material]) -> Mapping[str, Mapping[str, Any]]:
+    """The entry of each rule among ``materials``, by address, over the bytes a read of
+    it returns (RUL-16)."""
+    return MappingProxyType(
+        {
+            m.file.uri: rule_entry(m.item, m.file.uri, m.text.encode("utf-8"))
+            for m in materials
+            if isinstance(m.item, Rule)
+        }
+    )
 
 
 @dataclass(frozen=True)
@@ -1870,6 +1903,7 @@ class Plugins:
         self._prompts: _Prompts | None = None
         self._files: _Files | None = None
         self._agents: _Agents | None = None
+        self._rules: _Rules | None = None
         self._tools: _ResourceTools | None = None
         self._pointer: BinaryPointer | None = None
         self._state = _State(0, ())
@@ -2253,6 +2287,7 @@ class Plugins:
                 folders=MappingProxyType(_folder_rows(read)),
                 entries=self._rows(plain),
                 owners=_owners(admitted, plain, read),
+                rules=_rule_entries(read),
             )
         rewrite = _Rewrite(chain, view.key, plugins)
         catalogue: dict[str, skills.Skill] = {}
@@ -2323,6 +2358,7 @@ class Plugins:
             folders=MappingProxyType(folders),
             entries=self._rows(catalogue),
             owners=_owners(admitted, catalogue, materials),
+            rules=_rule_entries(materials),
         )
 
     def _rows(
@@ -2640,7 +2676,9 @@ class Plugins:
         if self._agents is None:
             self._agents = _Agents(self)
             self._server.add_extension(self._agents)
+            self._rules = _Rules(self)
+            self._server.add_extension(self._rules)
             self._server.add_middleware(
-                AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS})
+                AdvertiseLegacyExtensions({EXTENSION_ID: SETTINGS, RULES_ID: {}})
             )
             skills._name_the_index(self._server)

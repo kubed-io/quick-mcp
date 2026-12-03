@@ -6,17 +6,35 @@ A rule is Markdown with an optional YAML header. Its trigger is the first of
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import copy
+import hashlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import yaml
+from fastmcp.server.extensions import MethodBinding, ServerExtension
+from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
+from pydantic import Field
 
+from mcp.shared.exceptions import MCPError
+
+from .agents import complete
 from .prompts import _survives_json, split_frontmatter
 from .skills import _heading
 
-__all__ = ["META_KEY", "TRIGGERS", "Rule", "parse_rule", "rule_meta"]
+__all__ = [
+    "EXTENSION_ID",
+    "META_KEY",
+    "TRIGGERS",
+    "Rule",
+    "RulesExtension",
+    "entry",
+    "parse_rule",
+    "rule_meta",
+]
 
+EXTENSION_ID = "io.kubed/rules"
 META_KEY = "io.kubed/rule"
 TRIGGERS = ("always_on", "glob", "model_decision", "manual")
 GLOB_KEYS = ("globs", "paths", "glob", "applyTo")
@@ -118,3 +136,66 @@ def rule_meta(rule: Rule) -> dict[str, dict[str, Any]]:
     if rule.description is not None:
         meta["description"] = rule.description
     return {META_KEY: meta}
+
+
+def entry(rule: Rule, uri: str, data: bytes) -> dict[str, Any]:
+    """A rule's entry in ``rules/list`` and ``rules/get`` (RUL-16): ``data`` is the
+    bytes a read of ``uri`` returns, which its digest and size describe."""
+    found: dict[str, Any] = {"uri": uri, "name": rule.name}
+    if rule.description is not None:
+        found["description"] = rule.description
+    found["trigger"] = rule.trigger
+    found["globs"] = list(rule.globs)
+    found["frontmatter"] = copy.deepcopy(dict(rule.frontmatter))
+    found["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    found["size"] = len(data)
+    return found
+
+
+class GetRuleParams(RequestParams):
+    uri: str = Field(min_length=1)
+
+
+class RulesExtension(ServerExtension):
+    """``rules/list`` and ``rules/get`` over entries by URI (RUL-15 to RUL-18).
+
+    A subclass serves entries from elsewhere by overriding ``_entries()``.
+    """
+
+    identifier = EXTENSION_ID
+
+    def __init__(self, entries: Mapping[str, Mapping] | None = None) -> None:
+        self.entries: Mapping[str, Mapping] = entries if entries is not None else {}
+
+    def settings(self) -> dict:
+        return {}
+
+    def methods(self) -> Sequence[MethodBinding]:
+        return (
+            MethodBinding("rules/list", PaginatedRequestParams, self.list_rules),
+            MethodBinding("rules/get", GetRuleParams, self.get_rule),
+        )
+
+    def clone(self) -> RulesExtension:
+        return type(self)(self.entries)
+
+    async def _entries(self) -> Mapping[str, Mapping]:
+        """The entries this request is served, by URI."""
+        return self.entries
+
+    async def list_rules(self, ctx: Any, params: PaginatedRequestParams) -> dict:
+        if params.cursor is not None:
+            # One page, so no cursor was ever issued.
+            raise MCPError(code=INVALID_PARAMS, message="Invalid rules cursor")
+        found = await self._entries()
+        return complete(rules=[copy.deepcopy(dict(found[u])) for u in sorted(found)])
+
+    async def get_rule(self, ctx: Any, params: GetRuleParams) -> dict:
+        found = (await self._entries()).get(params.uri)
+        if found is None:
+            raise MCPError(
+                code=INVALID_PARAMS,
+                message=f"Unknown rule URI: {params.uri}",
+                data={"uri": params.uri},
+            )
+        return complete(rule=copy.deepcopy(dict(found)))
