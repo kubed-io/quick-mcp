@@ -88,7 +88,11 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
     calls: list[str] = []
     import kubed.mcp.store as module
 
-    real_engine, real_enter = module._engine, Store.__aenter__
+    real_engine, real_enter, real_init = (
+        module._engine,
+        Store.__aenter__,
+        Store.__init__,
+    )
 
     async def engine(url):
         calls.append("engine")
@@ -98,8 +102,13 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
         calls.append("enter")
         return await real_enter(self)
 
+    def init(self, *args, **kwargs):
+        calls.append("init")
+        real_init(self, *args, **kwargs)
+
     monkeypatch.setattr(module, "_engine", engine)
     monkeypatch.setattr(Store, "__aenter__", enter)
+    monkeypatch.setattr(Store, "__init__", init)
     mcp = QuickMCP("t", environ={})
     async with Client(mcp.server):
         pass
@@ -182,6 +191,8 @@ async def test_the_boot_line_hides_a_set_store_url(caplog):
         ("redis://:pw@cache.example.com/1", "redis://***@cache.example.com/1"),
         ("rediss://u:pw@cache.example.com", "rediss://***@cache.example.com"),
         ("redis://token@cache.example.com", "redis://***@cache.example.com"),
+        ("redis://u:pa/ss@cache.example.com/0", "redis://***@cache.example.com/0"),
+        ("redis://u:p?w#x@cache.example.com", "redis://***@cache.example.com"),
         (
             "redis://cache.example.com/0?password=pw&db=2",
             "redis://cache.example.com/0?password=***&db=2",
@@ -195,29 +206,35 @@ def test_masked_hides_credentials(url, shown):
 async def test_the_store_closes_at_shutdown_and_is_built_again(store_url):
     name = f"t{uuid4().hex[:12]}"
     mcp = QuickMCP(name, config={"store": {"url": store_url}})
-    seen: list[Store] = []
+    stores: list[Store] = []
 
     @mcp.tool
-    async def probe(store: Inject[Store]) -> object:
-        seen.append(store)
-        return await store.get("k")
+    async def probe(store: Inject[Store]) -> dict:
+        stores.append(store)
+        return {"id": id(store), "value": await store.get("k")}
 
     @mcp.tool
-    async def put(store: Inject[Store]) -> bool:
+    async def put(store: Inject[Store]) -> int:
+        stores.append(store)
         await store.put("k", 1)
-        return True
+        return id(store)
 
     try:
         async with Client(mcp.server) as client:
-            await client.call_tool("put", {})
+            first = (await client.call_tool("put", {})).data
+            again = (await client.call_tool("probe", {})).data
+        assert stores[0]._client is None
         async with Client(mcp.server) as client:
-            assert (await client.call_tool("probe", {})).data == 1
-            await client.call_tool("probe", {})
-        assert seen[0] is seen[1]
+            second = (await client.call_tool("probe", {})).data
+            third = (await client.call_tool("probe", {})).data
     finally:
         async with Store(store_url, prefix=name) as cleanup:
             await cleanup.delete("k")
-    assert seen[0]._client is None
+    assert first == again["id"] and second["id"] == third["id"]
+    assert first != second["id"]
+    assert stores[0] is not stores[2]
+    assert second["value"] == 1
+    assert stores[2]._client is None
 
 
 def test_importing_the_store_imports_no_engine():

@@ -93,10 +93,15 @@ def _masked(url: str) -> str:
     scheme, sep, rest = url.partition("://")
     if not sep or scheme == "memory":
         return url
-    end = next((i for i, c in enumerate(rest) if c in "/?#"), len(rest))
-    authority, tail = rest[:end], rest[end:]
-    if "@" in authority:
-        authority = "***@" + authority.rpartition("@")[2]
+    if "@" in rest:
+        # Up to the last "@" is userinfo, whatever it holds: a password may carry an
+        # unescaped "/", "?" or "#".
+        authority, tail = "***@", rest.rpartition("@")[2]
+        end = next((i for i, c in enumerate(tail) if c in "/?#"), len(tail))
+        authority, tail = authority + tail[:end], tail[end:]
+    else:
+        end = next((i for i, c in enumerate(rest) if c in "/?#"), len(rest))
+        authority, tail = rest[:end], rest[end:]
     path, mark, query = tail.partition("?")
     query = re.sub(r"(?i)((?:^|&)(?:password|username)=)[^&#]*", r"\1***", query)
     return f"{scheme}://{authority}{path}{mark}{query}"
