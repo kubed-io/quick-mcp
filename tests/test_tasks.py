@@ -93,6 +93,11 @@ _EMPTY_KEY = "encryption_key= is empty: pass None to leave the snapshots unencry
             "check_interval= takes a number of seconds, got bool",
         ),
         ({"execution_ttl": 0}, f"execution_ttl= {_NOT_ABOVE_0} 0"),
+        ({"execution_ttl": 1e15}, f"execution_ttl= {_NOT_ABOVE_0} 1000000000000000.0"),
+        (
+            {"check_interval": 10**400},
+            f"check_interval= {_NOT_ABOVE_0} {10**400!r}",
+        ),
         (
             {"execution_ttl": None},
             "execution_ttl= takes a number of seconds, got NoneType",
