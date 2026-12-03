@@ -8,6 +8,7 @@ gives the extension its arguments from the ``tasks`` section. It imports no
 
 from __future__ import annotations
 
+import copy
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -20,6 +21,7 @@ from pydantic import BaseModel, SecretStr, field_validator
 from ._builtins import StoreSettings, _scheme
 from ._config import Config, Field, config
 from .components import Component
+from .container import TRANSIENT, Recipe, name_of
 
 if TYPE_CHECKING:
     from docket import Docket
@@ -101,6 +103,7 @@ class TasksSettings(Config):
 def _extension_class() -> type:
     """``_Tasks``, the ``TasksExtension`` subclass, made on first use."""
     try:
+        from docket import Docket as docket_class
         from fastmcp_tasks import TasksExtension
         from fastmcp_tasks.settings import tasks_settings
     except ImportError as error:
@@ -124,6 +127,18 @@ def _extension_class() -> type:
             self._before_drain = before_drain
             self._work = work
 
+        def clone(self):
+            # The base deep-copies everything but its credential provider; the
+            # container and a bound method's instance must stay the same objects.
+            kept = {id(self._container): self._container}
+            for each in (*self._before_drain, *self._work):
+                kept[id(each)] = each
+            provider = self._credential_provider
+            kept[id(provider)] = provider
+            extension = copy.deepcopy(self, kept)
+            extension._server_ref = None
+            return extension
+
         @asynccontextmanager
         async def lifespan(self):
             # TasksExtension takes no key: fastmcp-tasks reads this process-wide
@@ -139,9 +154,37 @@ def _extension_class() -> type:
                 async with super().lifespan():
                     # No await before the worker's first step reads its resolution.
                     self._set_resolution()
-                    yield
+                    container = self._container
+                    docket = self.server._docket  # type: ignore[attr-defined]
+                    if docket is None:
+                        container.register(docket_class, Recipe(_no_docket, TRANSIENT))
+                    else:
+                        container.provide(docket_class, docket)
+                    try:
+                        yield
+                    finally:
+                        # Still inside the Docket's lifespan: FastMCP's drain cancels
+                        # the worker when this block exits.
+                        try:
+                            await self._run_before_drain()
+                        finally:
+                            container.register(
+                                docket_class, Recipe(_not_serving, TRANSIENT)
+                            )
             finally:
                 tasks_settings.encryption_key = earlier
+
+        async def _run_before_drain(self) -> None:
+            for fn in self._before_drain:
+                try:
+                    await self._container.call(fn)
+                except Exception as error:  # noqa: BLE001  # TSK-5: never raised
+                    # The type only: the text may carry what the fn held.
+                    _log.error(
+                        "tasks: before_drain %s raised %s",
+                        name_of(fn),
+                        type(error).__name__,
+                    )
 
         def _set_resolution(self) -> None:
             server = self.server
@@ -167,6 +210,20 @@ def _extension_class() -> type:
             worker.scheduling_resolution = interval
 
     return _Tasks
+
+
+def _not_serving() -> Any:
+    raise LookupError(
+        "Docket resolves only while the server serves: "
+        "FastMCP starts it after the components"
+    )
+
+
+def _no_docket() -> Any:
+    raise LookupError(
+        "FastMCP started no Docket: the server has no task=True tool "
+        "and the tasks component no work"
+    )
 
 
 def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:
@@ -204,6 +261,9 @@ class TasksComponent(Component):
         url = (settings.url or store.url).get_secret_value()
         name = settings.name or f"{store.prefix or mcp.server.name}-tasks"
         key = settings.encryption_key
+        from docket import Docket as docket_class
+
+        mcp._container.register(docket_class, Recipe(_not_serving, TRANSIENT))
         mcp.add_extension(
             _extension_class()(
                 url=url,

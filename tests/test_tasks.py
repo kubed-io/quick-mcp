@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 from datetime import timedelta
 from uuid import uuid4
 
+import anyio
 import pytest
 from fastmcp import Client
 from fastmcp.utilities.tests import asgi_server
@@ -15,9 +17,11 @@ from fastmcp_tasks.client import call_tool_task
 from pydantic import SecretStr
 
 import kubed.mcp.tasks
-from kubed.mcp import QuickMCP
+from kubed.mcp import Inject, QuickMCP
+from kubed.mcp.components import Component
+from kubed.mcp.inject import lookup
 from kubed.mcp.store import Store
-from kubed.mcp.tasks import TasksComponent
+from kubed.mcp.tasks import Docket, TasksComponent
 
 pytestmark = pytest.mark.unit
 
@@ -284,3 +288,175 @@ def test_the_encryption_key_has_its_flag():
         argv=["--tasks-encryption-key", "abc"],
     )
     assert mcp.config.tasks.encryption_key.get_secret_value() == "abc"
+
+
+class Hub:
+    pass
+
+
+def _tasks_ext(mcp):
+    (ext,) = [
+        e for e in mcp.server._extensions.values() if isinstance(e, TasksExtension)
+    ]
+    return ext
+
+
+async def test_before_drain_ends_a_waiting_task():
+    gate, order, running = asyncio.Event(), [], asyncio.Event()
+
+    async def release():
+        order.append("before_drain")
+        gate.set()
+
+    mcp = QuickMCP("t", components=[TasksComponent(before_drain=[release])], environ={})
+
+    @mcp.tool(task=True)
+    async def wait() -> int:
+        running.set()
+        await gate.wait()
+        order.append("ended")
+        return 1
+
+    with anyio.fail_after(5):
+        async with (
+            asgi_server(mcp.server) as running_server,
+            Client(running_server.transport()) as client,
+        ):
+            await call_tool_task(client, "wait")
+            await running.wait()
+    assert order == ["before_drain", "ended"]
+
+
+async def test_a_raising_before_drain_is_logged_and_the_next_runs(caplog):
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.tasks")
+    ran = []
+
+    async def boom():
+        raise RuntimeError("secret-detail")
+
+    async def ok():
+        ran.append(1)
+
+    mcp = with_tool(
+        QuickMCP("t", components=[TasksComponent(before_drain=[boom, ok])], environ={})
+    )
+    async with Client(mcp.server):
+        pass
+    assert ran == [1]
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert errors[0].getMessage().endswith("boom raised RuntimeError")
+    assert "tasks: before_drain" in errors[0].getMessage()
+    assert "secret-detail" not in caplog.text
+
+
+async def test_a_before_drain_fn_takes_an_injected_singleton():
+    seen = []
+    hub = Hub()
+
+    async def stop_hub(hub: Inject[Hub]):
+        seen.append(hub)
+
+    mcp = QuickMCP(
+        "t", components=[TasksComponent(before_drain=[stop_hub])], environ={}
+    )
+    mcp.singleton(Hub, lambda: hub)
+    async with Client(mcp.server):
+        assert seen == []
+    assert seen == [hub]
+
+
+async def test_docket_starts_after_the_components_and_stops_before_them():  # TSK-2
+    order = []
+
+    class Recorder(Component):
+        async def start(self, section):
+            order.append("start")
+
+        async def stop(self):
+            order.append("stop")
+
+    async def drain():
+        order.append("before_drain")
+
+    mcp = with_tool(
+        QuickMCP(
+            "t",
+            components=[Recorder(), TasksComponent(before_drain=[drain])],
+            environ={},
+        )
+    )
+    async with Client(mcp.server):
+        pass
+    assert order == ["start", "before_drain", "stop"]
+
+
+async def test_a_tool_takes_the_servers_docket():  # QUE-2
+    done = asyncio.Event()
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+
+    async def work():
+        done.set()
+
+    @mcp.tool
+    async def enqueue(docket: Inject[Docket]) -> bool:
+        assert docket is mcp.server._docket
+        await docket.add(work, key="k")()
+        return True
+
+    async with Client(mcp.server) as client:
+        docket = mcp.server._docket
+        docket.register(work)
+        assert (await client.call_tool("enqueue")).data is True
+        with anyio.fail_after(5):
+            await done.wait()
+
+
+async def test_docket_does_not_resolve_before_serving():
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    with pytest.raises(LookupError, match="only while the server serves"):
+        await mcp._container.resolve(Docket)
+    async with Client(mcp.server):
+        assert await mcp._container.resolve(Docket) is mcp.server._docket
+    with pytest.raises(LookupError, match="only while the server serves"):
+        await mcp._container.resolve(Docket)
+
+
+async def test_with_no_task_tool_docket_says_why():
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={})
+
+    @mcp.tool
+    async def ask() -> str:
+        await lookup(Docket)()
+        return "x"
+
+    async with Client(mcp.server) as client:
+        with pytest.raises(Exception, match="no task=True tool"):
+            await client.call_tool("ask")
+
+
+async def test_without_the_component_docket_names_it():
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(
+        LookupError, match=r"pass kubed.mcp.tasks.TasksComponent\(\) in components="
+    ):
+        await mcp._container.resolve(Docket)
+
+
+def test_clone_keeps_the_container_and_before_drain_by_reference():
+    class Owner:
+        async def stop(self):
+            pass
+
+    owner = Owner()
+    mcp = QuickMCP(
+        "t", components=[TasksComponent(before_drain=[owner.stop])], environ={}
+    )
+    ext = _tasks_ext(mcp)
+    copy_ = ext.clone()
+    assert copy_ is not ext
+    assert copy_._container is ext._container
+    assert all(
+        a is b for a, b in zip(copy_._before_drain, ext._before_drain, strict=True)
+    )
+    assert copy_._before_drain[0].__self__ is owner

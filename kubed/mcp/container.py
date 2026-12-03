@@ -34,6 +34,12 @@ import anyio
 SINGLETON, SESSION, TRANSIENT = "singleton", "session", "transient"
 _RANK = {TRANSIENT: 0, SESSION: 1, SINGLETON: 2}
 
+# What an unregistered key's LookupError adds, keyed by "module.qualname", so this
+# module imports nothing for the types it names.
+_HINTS = {
+    "docket.docket.Docket": ("pass kubed.mcp.tasks.TasksComponent() in components="),
+}
+
 
 @dataclass(frozen=True)
 class Recipe:
@@ -178,7 +184,11 @@ class Container:
         if key in self.values:
             return self.values[key]
         if key not in self.recipes:
-            raise LookupError(f"{name_of(key)} is not registered with this QuickMCP")
+            hint = _HINTS.get(f"{getattr(key, '__module__', '')}.{name_of(key)}")
+            raise LookupError(
+                f"{name_of(key)} is not registered with this QuickMCP"
+                + (f": {hint}" if hint else "")
+            )
         if key in path:
             cycle = " -> ".join(name_of(k) for k in (*path, key))
             raise TypeError(f"{cycle} is a cycle")
@@ -216,25 +226,43 @@ class Container:
         return await self._once(session, key, recipe, path)
 
     async def _build(self, key, recipe: Recipe, path, stack: AsyncExitStack) -> Any:
+        kwargs = await self._arguments(
+            recipe.factory,
+            path,
+            lambda wanted: self._check_order(key, recipe, wanted),
+        )
+        built = recipe.factory(**kwargs)
+        if inspect.isawaitable(built):
+            built = await built
+        if isinstance(built, AbstractAsyncContextManager):
+            built = await stack.enter_async_context(built)
+        return built
+
+    async def _arguments(self, factory: Any, path, check=None) -> dict[str, Any]:
+        """``factory``'s parameters of a registered type, resolved; any other
+        parameter must have a default."""
         kwargs = {}
-        for parameter in _parameters(recipe.factory):
+        for parameter in _parameters(factory):
             wanted = _key_of(parameter.annotation)
             if self.knows(wanted):
-                self._check_order(key, recipe, wanted)
+                if check is not None:
+                    check(wanted)
                 kwargs[parameter.name] = await self.resolve(wanted, path)
             elif parameter.default is parameter.empty and parameter.kind not in (
                 parameter.VAR_POSITIONAL,
                 parameter.VAR_KEYWORD,
             ):
                 raise TypeError(
-                    f"{name_of(recipe.factory)} needs {parameter.name!r}, "
+                    f"{name_of(factory)} needs {parameter.name!r}, "
                     "which has no registered type and no default"
                 )
-        built = recipe.factory(**kwargs)
+        return kwargs
+
+    async def call(self, fn: Any) -> Any:
+        """``fn`` called as a factory is: its registered-type parameters resolved."""
+        built = fn(**await self._arguments(fn, ()))
         if inspect.isawaitable(built):
             built = await built
-        if isinstance(built, AbstractAsyncContextManager):
-            built = await stack.enter_async_context(built)
         return built
 
     def _check_order(self, key: Any, recipe: Recipe, wanted: Any) -> None:
