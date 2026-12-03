@@ -329,7 +329,7 @@ class QuickMCP:
         self._distribution = distribution
         self._schema = loaded_config.schema
         # Whether the server named its own version, which the document then shows.
-        self._versioned = "version" in fastmcp_options
+        self._versioned = fastmcp_options.get("version") is not None
         # Before the components register, so a route they declare is recorded.
         self._routes = _Routes()
         self._container = Container()

@@ -11,14 +11,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 import yaml
-from fastmcp.exceptions import NotFoundError
 from pydantic import BaseModel, TypeAdapter
 from starlette.routing import Route
 
 if TYPE_CHECKING:
     from .app import QuickMCP
 
-__all__ = ["OpenAPI", "tool"]
+__all__ = ["OpenAPI", "Param", "tool"]
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -308,7 +307,7 @@ class OpenAPI:
             version = registry.version
             self._doc = await self._build()
             self._built_at = version
-        return self._doc
+        return copy.deepcopy(self._doc)
 
     def config_schema(self) -> dict[str, Any]:
         """The config's JSON Schema as the server composed it, a new dict each call.
@@ -338,6 +337,8 @@ class OpenAPI:
         return self._mcp._provided.get(_builtins.OpenAPISettings)
 
     async def _tool(self, route: _Route, name: str) -> Any:
+        from fastmcp.exceptions import NotFoundError
+
         try:
             found = await self._mcp.get_tool(name)
         except NotFoundError:

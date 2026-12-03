@@ -480,14 +480,22 @@ async def test_an_oidc_proxy_is_open_id_connect():
     assert doc["paths"]["/x"]["get"]["security"] == [{"oidc": []}]
 
 
-async def test_the_document_is_kept_until_the_routes_change():
+async def test_the_document_is_kept_until_the_routes_change(monkeypatch):
     mcp = flows_server()
     api = OpenAPI(mcp)
+    builds = []
+    build = api._build
+
+    async def counted():
+        builds.append(1)
+        return await build()
+
+    monkeypatch.setattr(api, "_build", counted)
     first = await api.document()
-    assert await api.document() is first
+    assert await api.document() == first and len(builds) == 1
     mcp.route("GET", "/later")(handler)
     second = await api.document()
-    assert second is not first and "/later" in second["paths"]
+    assert len(builds) == 2 and "/later" in second["paths"]
 
 
 async def test_the_written_document_says_0_0_0():
@@ -527,3 +535,11 @@ async def test_a_version_equal_to_fastmcps_own_is_the_servers():
     assert (await built(mcp))["info"]["version"] == fastmcp.__version__
     unversioned = QuickMCP("t", environ={}, distribution="kubed-mcp")
     assert (await built(unversioned))["info"]["version"] != fastmcp.__version__
+    unset = QuickMCP("t", environ={}, version=None, distribution="kubed-mcp")
+    assert (await built(unset))["info"]["version"] == (await built(unversioned))["info"]["version"]
+
+
+async def test_a_callers_change_to_the_document_is_not_served():
+    openapi = OpenAPI(QuickMCP("t", environ={}))
+    (await openapi.document())["info"]["title"] = "changed"
+    assert (await openapi.document())["info"]["title"] != "changed"

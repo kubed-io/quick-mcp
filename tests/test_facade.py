@@ -115,7 +115,7 @@ OWN = {
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
     "kubed.mcp.auth": set(),
     "kubed.mcp.request": {"Values", "request_values"},
-    "kubed.mcp.openapi": {"OpenAPI", "tool"},
+    "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.skills": {
         "EntryOnlySkillProvider",
         "FolderNotFound",
@@ -216,6 +216,11 @@ def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
         ],
         "missing_from_dir": [],
     }
+
+
+def test_importing_kubed_mcp_openapi_imports_no_fastmcp() -> None:
+    lines = _run("import sys, kubed.mcp.openapi\nassert 'fastmcp' not in sys.modules")
+    assert json.loads(lines[-1])["missing_from_dir"] == []
 
 
 def test_the_first_fastmcp_name_used_imports_it() -> None:
