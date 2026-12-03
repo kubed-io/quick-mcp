@@ -230,3 +230,48 @@ def test_the_section_has_its_names() -> None:
         HealthSettings(ready_timeout=0)
     got = QuickMCP("t", environ={"HEALTH_READY_TTL": "0"}).config.health
     assert got.ready_ttl == 0
+
+
+def test_a_route_on_a_probes_path_fails_the_start() -> None:
+    mcp = _server()
+
+    @mcp.server.custom_route("/health", methods=["GET"])
+    async def mine(request):
+        raise AssertionError
+
+    with (
+        pytest.raises(
+            ValueError,
+            match="route GET /health is served twice: the health built-in owns it",
+        ),
+        TestClient(mcp.server.http_app()),
+    ):
+        pass
+
+
+def test_a_server_with_no_clash_starts() -> None:
+    mcp = _server(Backend())
+
+    @mcp.server.custom_route("/ping", methods=["GET"], include_in_schema=False)
+    async def ping(request):
+        raise AssertionError
+
+    with TestClient(mcp.server.http_app()) as client:
+        assert client.get("/health").status_code == 200
+
+
+def test_an_invalid_health_model_is_failed_not_a_500(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Bad(Component):
+        def health(self, section):
+            return BackendHealth.model_construct(url=object())
+
+    with (
+        caplog.at_level(logging.ERROR, logger="kubed.mcp.health"),
+        TestClient(_server(Bad()).server.http_app()) as client,
+    ):
+        answer = client.get("/health")
+    assert answer.status_code == 200
+    assert answer.json()["components"] == {"Bad": {"status": "failed", "detail": None}}
+    assert "Bad health() raised" in caplog.text

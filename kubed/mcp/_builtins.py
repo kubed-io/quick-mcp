@@ -339,9 +339,29 @@ class _HealthComponent(Component):
 
     section = HealthSettings
 
+    def __init__(self) -> None:
+        self._mcp: QuickMCP | None = None
+        self._owned: list[Any] = []
+
+    async def start(self, section: BaseModel | None) -> None:
+        # A route another part put on a probe's path would be shadowed: refuse the boot.
+        if self._mcp is None:
+            return
+        from .health import _PROBES
+
+        for route in getattr(self._mcp.server, "_additional_http_routes", ()):
+            path = getattr(route, "path", None)
+            if path in _PROBES and route.endpoint not in self._owned:
+                methods = sorted(set(route.methods or ()) - {"HEAD"}) or ["GET"]
+                raise ValueError(
+                    f"route {methods[0]} {path} is served twice: "
+                    "the health built-in owns it"
+                )
+
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from starlette.responses import JSONResponse, Response
 
+        self._mcp = mcp
         from .health import Started, _Health, _health_model, _keys, _quiet_probes
         from .openapi import _declare
 
@@ -362,6 +382,7 @@ class _HealthComponent(Component):
             """What each component reports; 200 for as long as the server serves."""
             return JSONResponse(probes.report())
 
+        self._owned = [started, health]
         _declare(
             mcp,
             "GET",

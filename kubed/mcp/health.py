@@ -96,6 +96,8 @@ class _Health:
         for key, component, section in _keys(mcp._parts):
             try:
                 reported = component.health(section)
+                if isinstance(reported, BaseModel):
+                    reported = reported.model_dump(mode="json")
             except Exception as error:  # noqa: BLE001  # logged by type only, never its text
                 log.error(
                     "%s health() raised %s",
@@ -106,11 +108,7 @@ class _Health:
                 continue
             if reported is None:
                 continue
-            components[key] = (
-                reported.model_dump(mode="json")
-                if isinstance(reported, BaseModel)
-                else reported
-            )
+            components[key] = reported
         return {
             "status": "ok",
             "name": mcp.server.name,
