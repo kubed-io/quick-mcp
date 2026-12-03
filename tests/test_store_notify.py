@@ -127,9 +127,10 @@ async def test_a_burst_of_notified_updates_wakes_the_waiter_for_the_last(store, 
         return record if record["n"] >= 20 else None
 
     waiter = asyncio.create_task(bus.wait_for("changed:c", check, timeout=5))
-    await asyncio.gather(*(
-        store.update("c", lambda r: {"n": r["n"] + 1}, notify=True) for _ in range(20)
-    ))
+    # One after another: 20 writers racing on one key may each lose more than the
+    # update's retries on redis (StoreConflict, STO), which is not what this tests.
+    for _ in range(20):
+        await store.update("c", lambda r: {"n": r["n"] + 1}, notify=True)
     assert await bounded(waiter) == {"n": 20}
 
 
