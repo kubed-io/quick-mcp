@@ -257,4 +257,9 @@ class Implementations(Generic[B]):
         if not self._container.knows(cls):
             lifetime = SINGLETON if self._group.lifetime == "singleton" else TRANSIENT
             self._container.register(cls, Recipe(cls, lifetime))
-        return await self._container.resolve(cls)
+        try:
+            return await self._container.resolve(cls)
+        except TypeError as error:  # a lifetime clash: say whose lifetime it is
+            raise TypeError(
+                f"{self._group.name} is a {self._group.lifetime} group: {error}"
+            ) from error

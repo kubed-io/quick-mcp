@@ -643,6 +643,9 @@ class Plain(Backend):
     kind = "plain"
 
 
+_KEYED_INIT = Keyed.__init__
+
+
 class Service:
     def __init__(self, backends: Implementations[Backend]) -> None:
         self.backends = backends
@@ -685,7 +688,7 @@ async def test_an_implementation_is_built_by_annotation_with_nothing_wrapped(
     @mcp.tool
     async def run(backends: Inject[Implementations[Backend]]) -> bool:
         built = await backends.load("keyed")
-        return built.store is store and not hasattr(Keyed.__init__, "__wrapped__")
+        return built.store is store and Keyed.__init__ is _KEYED_INIT
 
     async with Client(mcp.server) as client:
         assert (await client.call_tool("run", {})).data is True
@@ -796,3 +799,69 @@ async def test_mcp_resolve_of_implementations_is_a_singleton_outside_a_call(
     assert isinstance(
         await (await mcp.resolve(Implementations[Backend])).load("plain"), Plain
     )
+
+
+class Sess:
+    pass
+
+
+class NeedsSess(Backend):
+    kind = "needs"
+
+    def __init__(self, sess: Sess) -> None:
+        self.sess = sess
+
+
+async def test_a_load_time_lifetime_clash_names_the_group(served):  # ENT-10, DI-9
+    mcp, group = served()
+    mcp.transient(Sess)
+    group.add("needs", NeedsSess)
+    backends = await mcp.resolve(Implementations[Backend])
+    with pytest.raises(
+        TypeError, match=rf"{GROUP} is a singleton group.*NeedsSess.*Sess"
+    ):
+        await backends.load("needs")
+
+
+_MODULE = """
+from test_entrypoints import Backend, Store
+
+
+class Echo(Backend):
+    kind = "echo"
+
+    def __init__(self, store: Store) -> None:
+        self.store = store
+"""
+
+
+async def test_an_installed_entry_point_loads_through_implementations(
+    tmp_path, monkeypatch
+):  # ENT-9, ENT-10
+    prefix = dist(tmp_path, "demo-x", GROUP, {"echo": "@echo:Echo"}, echo=_MODULE)
+    installed(monkeypatch, tmp_path)
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Store)
+    mcp.add_group(Group(GROUP, base=Backend, name_attr="kind"))
+
+    @mcp.tool
+    async def run(backends: Inject[Implementations[Backend]]) -> str:
+        built = await backends.load("echo")
+        return f"{type(built).__name__} {isinstance(built.store, Store)}"
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("run", {})).data == "Echo True"
+    assert _imported(prefix)
+
+
+async def test_add_group_resolve_and_names_import_nothing(tmp_path, monkeypatch):
+    prefix = dist(tmp_path, "demo-x", GROUP, {"echo": "@echo:Echo"}, echo=_MODULE)
+    installed(monkeypatch, tmp_path)
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Store)
+    mcp.add_group(Group(GROUP, base=Backend, name_attr="kind"))
+    backends = await mcp.resolve(Implementations[Backend])
+    assert backends.names == ("echo",)
+    assert not _imported(prefix)
+    await backends.load("echo")
+    assert _imported(prefix)
