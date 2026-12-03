@@ -160,11 +160,32 @@ class OpenAPISettings(Config):
     )
 
 
+@config("health")
+class HealthSettings(Config):
+    """How the readiness probe runs the components' ``ready()``."""
+
+    ready_timeout: float = Field(
+        5,
+        gt=0,
+        doc="Seconds each component's ready() gets before it counts as failed.",
+        env="HEALTH_READY_TIMEOUT",
+        arg="--health-ready-timeout",
+    )
+    ready_ttl: float = Field(
+        2,
+        ge=0,
+        doc="Seconds an answer of the readiness probe is reused; 0 reuses none.",
+        env="HEALTH_READY_TTL",
+        arg="--health-ready-ttl",
+    )
+
+
 BUILTINS: tuple[type[BaseModel], ...] = (
     ServingSettings,
     TelemetrySettings,
     DeliverySettings,
     OpenAPISettings,
+    HealthSettings,
 )
 
 
@@ -313,11 +334,64 @@ class _OpenAPIComponent(Component):
             )
 
 
-def _builtin_components(name: str) -> tuple[Component, Component, Component, Component]:
+class _HealthComponent(Component):
+    """Takes ``health``: the public ``/started`` and ``/health`` probes."""
+
+    section = HealthSettings
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from starlette.responses import JSONResponse, Response
+
+        from .health import Started, _Health, _health_model, _keys, _quiet_probes
+        from .openapi import _declare
+
+        probes = _Health(mcp, cast(HealthSettings, section))
+        shape = _health_model(
+            {key: part.health_model for key, part, _ in _keys(mcp._parts)}
+        )
+
+        async def started(request: Any) -> Response:
+            """Whether every component has started: 503 until it has."""
+            live = mcp._live > 0
+            return JSONResponse(
+                {"status": "started" if live else "starting"},
+                status_code=200 if live else 503,
+            )
+
+        async def health(request: Any) -> Response:
+            """What each component reports; 200 for as long as the server serves."""
+            return JSONResponse(probes.report())
+
+        _declare(
+            mcp,
+            "GET",
+            "/started",
+            started,
+            response=Started,
+            responses={503: ("Starting", Started)},
+            public=True,
+            tags=("probes",),
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/health",
+            health,
+            response=shape,
+            public=True,
+            tags=("probes",),
+        )
+        _quiet_probes()
+
+
+def _builtin_components(
+    name: str,
+) -> tuple[Component, Component, Component, Component, Component]:
     """The built-in components of the server named ``name``, made for it alone."""
     return (
         _ServingComponent(),
         _TelemetryComponent(name),
         _DeliveryComponent(),
         _OpenAPIComponent(),
+        _HealthComponent(),
     )

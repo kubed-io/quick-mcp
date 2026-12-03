@@ -145,12 +145,16 @@ def _with_teardown(
     parts: Sequence[tuple[Component, BaseModel | None]],
     boot_line: str,
     on_enter: Callable[[], None],
+    on_started: Callable[[], None] = lambda: None,
+    on_stopped: Callable[[], None] = lambda: None,
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
     On every entry: ``on_enter`` runs, the boot line is logged, each component starts
     in order, FastMCP's session-state store is warmed, the server's ``lifespan`` runs,
-    the started components stop in reverse, and the container is torn down last. A
+    the started components stop in reverse, and the container is torn down last.
+    ``on_started`` runs once every start has returned, and ``on_stopped`` before the
+    stops, also when the server's ``lifespan`` raised. A
     start that raises stops those already started, tears the container down and fails
     the boot with its error.
     """
@@ -161,6 +165,7 @@ def _with_teardown(
             on_enter()
             _BOOT.info("%s", boot_line)
             started = await _start_all(parts)
+            on_started()
             try:
                 _warm_state_store(server)
                 if lifespan is None:
@@ -169,6 +174,7 @@ def _with_teardown(
                     async with lifespan(server) as state:
                         yield state
             finally:
+                on_stopped()
                 await _stop_all(started)
         finally:
             await container.aclose()
@@ -345,6 +351,10 @@ class QuickMCP:
             )
             for c in (*_builtin_components(name), *checked)
         ]
+        # Before the components register: the probes read them.
+        self._parts = parts
+        # The lifespan entries whose every start has returned and haven't begun to stop.
+        self._live = 0
         lifespan = fastmcp_options.pop("lifespan", None)
         self.server = FastMCP(
             name,
@@ -354,6 +364,8 @@ class QuickMCP:
                 parts=parts,
                 boot_line=loaded_config.boot_line,
                 on_enter=self._serving_starts,
+                on_started=self._started,
+                on_stopped=self._stopped,
             ),
             **fastmcp_options,
         )
@@ -470,6 +482,12 @@ class QuickMCP:
         """Records a pydantic model as a component of the schema, and returns it."""
         self._routes.schema(model)
         return model
+
+    def _started(self) -> None:
+        self._live += 1
+
+    def _stopped(self) -> None:
+        self._live -= 1
 
     def _serving_starts(self) -> None:
         """Serving has started: ``run()`` was called, the HTTP app built

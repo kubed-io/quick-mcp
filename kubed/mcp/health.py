@@ -1,0 +1,138 @@
+"""The probes' models and logic: ``/started``, ``/health`` and their access lines."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, create_model
+
+from ._config import _STAMP
+from .components import Component, Readiness
+
+if TYPE_CHECKING:
+    from ._builtins import HealthSettings
+    from .app import QuickMCP
+
+log = logging.getLogger(__name__)
+
+clock = time.monotonic
+
+# The probes' paths, whose access lines are left out of the log (HLT-6).
+_PROBES = frozenset({"/started", "/health", "/ready"})
+
+
+class Started(BaseModel):
+    """Whether every component has started."""
+
+    status: Literal["starting", "started"]
+
+
+class Ready(BaseModel):
+    """Each component's readiness and the worst of them."""
+
+    status: Literal["ok", "degraded", "failed"]
+    components: dict[str, Readiness]
+
+
+def _keys(
+    parts: Sequence[tuple[Component, BaseModel | None]],
+) -> list[tuple[str, Component, BaseModel | None]]:
+    """Each component with its key: its ``name``, else its section's, else its class.
+
+    A later component of a key already taken gets ``-2``, ``-3``.
+    """
+    taken: dict[str, int] = {}
+    keyed: list[tuple[str, Component, BaseModel | None]] = []
+    for component, section in parts:
+        key = component.name
+        if key is None and section is not None:
+            key = getattr(type(section), _STAMP, None)
+        if key is None:
+            key = type(component).__name__
+        taken[key] = taken.get(key, 0) + 1
+        if taken[key] > 1:
+            key = f"{key}-{taken[key]}"
+        keyed.append((key, component, section))
+    return keyed
+
+
+def _health_model(keyed: Mapping[str, type[BaseModel] | None]) -> type[BaseModel]:
+    """The ``/health`` answer: a ``components`` model with an optional field per key."""
+    fields: dict[str, Any] = {
+        key: ((model if model is not None else dict[str, Any]) | None, None)
+        for key, model in keyed.items()
+    }
+    components = create_model(
+        "HealthComponents",
+        __config__=ConfigDict(populate_by_name=True),
+        **fields,
+    )
+    return create_model(
+        "Health",
+        status=(Literal["ok"], ...),
+        name=(str, ...),
+        version=(str, ...),
+        components=(components, Field(...)),
+    )
+
+
+class _Health:
+    """What ``/health`` reports for one server."""
+
+    def __init__(self, mcp: QuickMCP, settings: HealthSettings) -> None:
+        self._mcp = mcp
+        self.settings = settings
+
+    def report(self) -> dict[str, Any]:
+        from .openapi import _about
+
+        mcp = self._mcp
+        given = mcp.server.version if mcp._versioned else None
+        version = given or _about(mcp.distribution).version or "0.0.0"
+        components: dict[str, Any] = {}
+        for key, component, section in _keys(mcp._parts):
+            try:
+                reported = component.health(section)
+            except Exception as error:  # noqa: BLE001  # logged by type only, never its text
+                log.error(
+                    "%s health() raised %s",
+                    type(component).__name__,
+                    type(error).__name__,
+                )
+                components[key] = {"status": "failed", "detail": None}
+                continue
+            if reported is None:
+                continue
+            components[key] = (
+                reported.model_dump(mode="json")
+                if isinstance(reported, BaseModel)
+                else reported
+            )
+        return {
+            "status": "ok",
+            "name": mcp.server.name,
+            "version": version,
+            "components": components,
+        }
+
+
+class _ProbeFilter(logging.Filter):
+    """Drops uvicorn's access line for a probe's path."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            return args[2].split("?", 1)[0] not in _PROBES
+        return True
+
+
+def _quiet_probes() -> None:
+    """Adds the probes' filter to ``uvicorn.access``, once per process."""
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _ProbeFilter) for f in access.filters):
+        access.addFilter(_ProbeFilter())
+
+

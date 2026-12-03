@@ -1,0 +1,232 @@
+"""Component health and the ``/started`` and ``/health`` probes."""
+
+from __future__ import annotations
+
+import logging
+
+import anyio
+import httpx2 as httpx
+import pytest
+from openapi_spec_validator import validate
+from pydantic import BaseModel, ValidationError
+from starlette.testclient import TestClient
+
+from kubed.mcp import (
+    Component,
+    Config,
+    Field,
+    HealthSettings,
+    QuickMCP,
+    Readiness,
+    config,
+)
+from kubed.mcp.health import _quiet_probes
+from kubed.mcp.openapi import OpenAPI
+
+pytestmark = pytest.mark.unit
+
+
+@config("backend")
+class BackendSettings(Config):
+    url: str = Field("https://backend.example.com", doc="Where it is.")
+
+
+class BackendHealth(BaseModel):
+    url: str
+
+
+class Backend(Component):
+    section = BackendSettings
+    health_model = BackendHealth
+
+    def health(self, section):
+        return BackendHealth(url=section.url)
+
+
+class Plain(Component):
+    def health(self, section):
+        return {"up": True}
+
+
+class Plain2(Plain):
+    pass
+
+
+Plain2.__name__ = "Plain"
+
+
+class Raising(Component):
+    def health(self, section):
+        raise RuntimeError("secret")
+
+
+class Named(Component):
+    name = "backends"
+
+    def health(self, section):
+        return {"n": 1}
+
+
+class Unnamed(Component):
+    def health(self, section):
+        return {"n": 2}
+
+
+def _server(*components, **options) -> QuickMCP:
+    return QuickMCP("t", environ={}, components=list(components), **options)
+
+
+def test_started_is_503_until_every_start_has_returned() -> None:
+    app = _server(Backend()).server.http_app()
+    client = TestClient(app)
+    first = client.get("/started")
+    assert (first.status_code, first.json()) == (503, {"status": "starting"})
+    with TestClient(app) as running:
+        answer = running.get("/started")
+        assert (answer.status_code, answer.json()) == (200, {"status": "started"})
+    assert client.get("/started").status_code == 503
+
+
+async def test_a_start_still_running_keeps_started_at_503() -> None:
+    gate = anyio.Event()
+
+    class Slow(Component):
+        async def start(self, section):
+            await gate.wait()
+
+    app = _server(Slow()).server.http_app()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        done = anyio.Event()
+
+        async def enter() -> None:
+            async with app.router.lifespan_context(app):
+                await done.wait()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(enter)
+            await anyio.sleep(0.05)
+            assert (await client.get("/started")).status_code == 503
+            gate.set()
+            await anyio.sleep(0.05)
+            assert (await client.get("/started")).status_code == 200
+            done.set()
+
+
+def test_health_reports_each_component() -> None:
+    mcp = _server(Backend(), version="1.2.3")
+    with TestClient(mcp.server.http_app()) as client:
+        answer = client.get("/health")
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "status": "ok",
+        "name": "t",
+        "version": "1.2.3",
+        "components": {"backend": {"url": "https://backend.example.com"}},
+    }
+
+
+def test_a_component_without_a_section_is_keyed_by_its_class() -> None:
+    mcp = _server(Plain(), Plain2())
+    with TestClient(mcp.server.http_app()) as client:
+        components = client.get("/health").json()["components"]
+    assert components == {"Plain": {"up": True}, "Plain-2": {"up": True}}
+
+
+def test_a_name_keys_a_component_over_its_class() -> None:
+    mcp = _server(Named(), Unnamed())
+    with TestClient(mcp.server.http_app()) as client:
+        components = client.get("/health").json()["components"]
+    assert components == {"backends": {"n": 1}, "Unnamed": {"n": 2}}
+
+
+def test_a_health_that_raises_is_failed_and_logged_by_type(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mcp = _server(Raising())
+    with (
+        caplog.at_level(logging.ERROR, logger="kubed.mcp.health"),
+        TestClient(mcp.server.http_app()) as client,
+    ):
+        answer = client.get("/health")
+    assert answer.json()["components"] == {
+        "Raising": {"status": "failed", "detail": None}
+    }
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert [r.getMessage() for r in errors] == ["Raising health() raised RuntimeError"]
+    assert "secret" not in caplog.text
+
+
+def test_health_never_calls_ready() -> None:
+    class Hung(Component):
+        async def ready(self, section):
+            raise AssertionError("ready was called")
+
+        def health(self, section):
+            return {"ok": 1}
+
+    with TestClient(_server(Hung()).server.http_app()) as client:
+        answer = client.get("/health")
+    assert answer.status_code == 200
+    assert answer.json()["components"] == {"Hung": {"ok": 1}}
+
+
+def test_the_default_members_report_nothing() -> None:
+    assert Component().health(None) is None
+    assert anyio.run(Component().ready, None) is None
+    assert Readiness(status="ok").detail is None
+
+
+async def test_the_probes_are_described_and_public() -> None:
+    mcp = _server(Backend())
+    doc = await OpenAPI(mcp).document()
+    validate(doc)
+    started = doc["paths"]["/started"]["get"]
+    assert sorted(started["responses"]) == ["200", "503"]
+    ok = doc["paths"]["/health"]["get"]["responses"]["200"]
+    ref = ok["content"]["application/json"]["schema"]["$ref"]
+    assert ref == "#/components/schemas/Health"
+    health = doc["components"]["schemas"]["Health"]
+    components = doc["components"]["schemas"][
+        health["properties"]["components"]["$ref"].rsplit("/", 1)[1]
+    ]
+    assert "backend" in components["properties"]
+    assert "BackendHealth" in str(components["properties"]["backend"])
+    assert "BackendHealth" in doc["components"]["schemas"]
+    assert doc["paths"]["/health"]["get"]["tags"] == ["probes"]
+
+
+def test_the_probes_log_no_access_line() -> None:
+    _quiet_probes()
+    _quiet_probes()
+    access = logging.getLogger("uvicorn.access")
+    assert len([f for f in access.filters if type(f).__name__ == "_ProbeFilter"]) == 1
+
+    def record(path: str) -> logging.LogRecord:
+        return logging.LogRecord(
+            "uvicorn.access",
+            logging.INFO,
+            __file__,
+            1,
+            '%s - "%s %s HTTP/%s" %d',
+            ("127.0.0.1:1", "GET", path, "1.1", 200),
+            None,
+        )
+
+    assert not access.filter(record("/ready?x=1"))
+    assert not access.filter(record("/started"))
+    assert not access.filter(record("/health"))
+    assert access.filter(record("/flows/a"))
+
+
+def test_the_section_has_its_names() -> None:
+    mcp = _server()
+    schema = mcp.config.health
+    assert (schema.ready_timeout, schema.ready_ttl) == (5, 2)
+    props = HealthSettings.model_json_schema()["properties"]
+    assert props["ready_timeout"]["env"] == "HEALTH_READY_TIMEOUT"
+    assert props["ready_ttl"]["arg"] == "--health-ready-ttl"
+    with pytest.raises(ValidationError):
+        HealthSettings(ready_timeout=0)
+    got = QuickMCP("t", environ={"HEALTH_READY_TTL": "0"}).config.health
+    assert got.ready_ttl == 0
