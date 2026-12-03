@@ -128,7 +128,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
-    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings"},
+    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
 }
 
 
