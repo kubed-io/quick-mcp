@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import signal
+import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
@@ -462,3 +466,90 @@ def test_a_clash_between_same_named_classes_names_their_modules():
 
     with pytest.raises(ValueError, match=r"both .*one\.<locals>\.Dump and .*Dump"):
         Cli("t", build=_build, components=[one(), one()])
+
+
+def test_an_entry_point_without_a_version_falls_back(monkeypatch, capsys):
+    from importlib import metadata
+
+    class Dist:
+        version = None
+
+    class Point:
+        dist = Dist()
+
+    monkeypatch.setattr(metadata, "entry_points", lambda **selection: [Point()])
+    assert Cli("nope", build=_build)(["--version"]) == 0
+    assert capsys.readouterr().out == "nope unknown\n"
+
+
+# -- the real entrypoint, in a process of its own -----------------------------
+
+CLI_SERVER = Path(__file__).with_name("cli_server.py")
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _run(*args: str, stdin=subprocess.DEVNULL, **env: str):
+    return subprocess.run(
+        [sys.executable, str(CLI_SERVER), *args],
+        env={**os.environ, **env},
+        stdin=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_a_refused_start_on_http_exits_with_its_code():  # Review Focus 5
+    process = _run("--transport", "http", "--port", str(_free_port()), GATE="closed")
+    assert process.returncode == 3, process.stderr
+    assert "cli-server: gate closed" in process.stderr
+    assert "Traceback" not in process.stderr
+
+
+def test_a_refused_start_on_http_keeps_a_code_uvicorn_does_not_own():
+    # uvicorn's own failed-startup code is 3, so 4 shows the Refused code is the one kept
+    process = _run(
+        "--transport", "http", "--port", str(_free_port()), GATE="closed", GATE_CODE="4"
+    )
+    assert process.returncode == 4, process.stderr
+    assert "cli-server: gate closed" in process.stderr
+
+
+def test_a_refused_start_on_stdio_exits_with_its_code():
+    process = _run(GATE="closed")
+    assert process.returncode == 3, process.stderr
+    assert "cli-server: gate closed" in process.stderr
+
+
+def test_the_entrypoint_serves_and_stops_cleanly():
+    from test_shutdown import served
+
+    with served(script=CLI_SERVER) as server:
+        seconds, err = server.stop()
+    # uvicorn stops cleanly, then re-raises the signal, so the exit is SIGTERM's
+    assert server.process.returncode == -signal.SIGTERM, err
+    assert "Traceback" not in err
+    assert seconds < 15
+
+
+def test_the_entrypoint_exits_2_on_a_config_error():
+    process = _run(PORT="x")
+    assert process.returncode == 2, process.stderr
+    assert process.stderr.count("cli-server: ") == 1
+    assert process.stdout == ""
+
+
+def test_kubed_mcp_exports_the_cli_names():
+    import kubed.mcp
+    from kubed.mcp import LoggingSettings, Logs
+
+    assert kubed.mcp.Cli is kubed.mcp.cli.Cli
+    assert kubed.mcp.Command is kubed.mcp.cli.Command
+    assert kubed.mcp.Refused is kubed.mcp.cli.Refused
+    assert kubed.mcp.ConfigError is kubed.mcp._config.ConfigError
+    assert (Logs, LoggingSettings) == (kubed.mcp.Logs, kubed.mcp.LoggingSettings)

@@ -250,7 +250,7 @@ def _version(prog: str, distribution: str | None = None) -> str:
 
     if distribution is None:
         for point in metadata.entry_points(group="console_scripts", name=prog):
-            if point.dist is not None:
+            if point.dist is not None and point.dist.version:
                 return point.dist.version
     try:
         return metadata.version(prog if distribution is None else distribution)
