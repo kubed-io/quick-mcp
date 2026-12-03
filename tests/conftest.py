@@ -194,6 +194,22 @@ def within():
 
 
 @pytest.fixture
+def records_of(caplog):
+    """``records_of("kubed.mcp.skills", ...)``: the captured records of those loggers
+    (and their children) only. A test counts its own logger's records, never the root's:
+    the GC watcher logs a real pause on a slow runner, on whatever test is running."""
+
+    def pick(*names: str) -> list[logging.LogRecord]:
+        return [
+            r
+            for r in caplog.records
+            if any(r.name == n or r.name.startswith(n + ".") for n in names)
+        ]
+
+    return pick
+
+
+@pytest.fixture
 def silent():
     async def check(messages, seconds: float = 0.3):
         """Nothing arrives on ``messages`` within ``seconds``. Use it last: it cancels a read."""
