@@ -164,7 +164,7 @@ async def test_list_resources_is_resources_list_less_ui(tmp_path):
     assert rows_ == [r for r in expected if not r["uri"].startswith("ui://")]
     uris = [r["uri"] for r in rows_]
     assert ENTRY in uris and "state://own" in uris
-    assert any(uri.startswith("prompts://") for uri in uris)
+    assert any(uri.startswith("prompt://") for uri in uris)
     assert not any("{" in uri for uri in uris)  # no template
 
 

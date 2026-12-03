@@ -580,6 +580,7 @@ def test_the_registry_is_the_plugins_served():
             prompts=("greet",),
             agents=("helper",),
             agent_files=(AgentFile("helper", "agents/helper.md"),),
+            rules=("rule://t/a.md",),
         ),
     )
 

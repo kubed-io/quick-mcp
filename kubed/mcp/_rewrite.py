@@ -19,7 +19,7 @@ from urllib.parse import unquote
 if TYPE_CHECKING:
     from .plugins import Plugin
 
-Kind = Literal["skill", "command", "agent", "index"]
+Kind = Literal["skill", "command", "agent", "rule", "index"]
 
 
 @dataclass(frozen=True)

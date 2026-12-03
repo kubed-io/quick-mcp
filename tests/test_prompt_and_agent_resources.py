@@ -101,8 +101,8 @@ async def test_a_file_is_at_its_path_below_its_folder(tmp_path):
     mcp = served((root, "kit"))
     seen = addresses(mcp)
     commands, agents = await addressed(mcp, seen)
-    assert commands == ["prompts://kit/db/migrate.md", "prompts://kit/x.prompt.md"]
-    assert agents == ["agents://kit/review/security.md"]
+    assert commands == ["prompt://kit/db/migrate.md", "prompt://kit/x.prompt.md"]
+    assert agents == ["agent://kit/review/security.md"]
     assert mcp.plugins[0].prompts == ("kit_db_migrate", "kit_x")
 
 
@@ -124,11 +124,11 @@ async def test_a_listed_file_outside_its_folder_is_at_its_root_path(tmp_path):
     mcp = served((root, "kit"))
     seen = addresses(mcp)
     commands, agents = await addressed(mcp, seen)
-    assert sorted(commands) == ["prompts://kit/db/y.md", "prompts://kit/extra/x.md"]
+    assert sorted(commands) == ["prompt://kit/db/y.md", "prompt://kit/extra/x.md"]
     assert mcp.plugins[0].prompts == ("kit_x", "kit_y")  # names stay the stem
     assert sorted(agents) == [
-        "agents://kit/more/scout.md",
-        "agents://kit/sub/helper.md",
+        "agent://kit/more/scout.md",
+        "agent://kit/sub/helper.md",
     ]
 
 
@@ -136,12 +136,12 @@ async def test_a_renamed_agent_is_at_its_served_name(tmp_path):
     mcp = served(*alpha_beta(tmp_path))
     seen = addresses(mcp)
     _, agents = await addressed(mcp, seen)
-    assert agents == ["agents://t/review.md", "agents://t/review@beta.md"]
+    assert agents == ["agent://t/review.md", "agent://t/review@beta.md"]
 
     staging = mcp.plugin_set()
     staging.keep(mcp.plugins[1])
     mcp.serve(staging)
-    assert (await addressed(mcp, seen))[1] == ["agents://t/review.md"]
+    assert (await addressed(mcp, seen))[1] == ["agent://t/review.md"]
 
 
 def test_an_address_two_files_want_skips_the_later(tmp_path, caplog):
@@ -160,11 +160,11 @@ def test_an_address_two_files_want_skips_the_later(tmp_path, caplog):
     assert plugin.prompts == ("kit_extra_a",)
     assert (
         "extra/a.md",
-        "prompts://kit/extra/a.md is already served by commands/extra/a.md",
+        "prompt://kit/extra/a.md is already served by commands/extra/a.md",
     ) in plugin.skipped
     base = root.resolve()
     assert (
-        f"prompts://kit/extra/a.md is already served by {base / 'commands/extra/a.md'}"
+        f"prompt://kit/extra/a.md is already served by {base / 'commands/extra/a.md'}"
         f"; {base / 'extra/a.md'} is skipped"
     ) in caplog.messages
 
@@ -199,7 +199,7 @@ def test_an_agent_address_two_files_want_skips_the_later(tmp_path):
     )
     plugin = served((root, "kit")).plugins[0]
     assert plugin.agents == ("kit_one",)
-    assert ("x.md", "agents://kit/x.md is already served by agents/x.md") in (
+    assert ("x.md", "agent://kit/x.md is already served by agents/x.md") in (
         plugin.skipped
     )
 
@@ -222,7 +222,7 @@ def test_a_later_plugins_address_refuses_it(tmp_path):
     mcp = served((alpha, "kit"))
     with pytest.raises(
         PluginError,
-        match=r"prompts://kit/extra/a\.md is already served by plugin alpha",
+        match=r"prompt://kit/extra/a\.md is already served by plugin alpha",
     ):
         mcp.add_plugin(beta, namespace="kit")
     assert [plugin.name for plugin in mcp.plugins] == ["alpha"]
@@ -250,7 +250,7 @@ def test_a_kept_plugins_address_refuses_it(tmp_path):
     with pytest.raises(
         PluginError,
         match=r"^plugin .* is not served: "
-        r"prompts://kit/extra/a\.md is already served by plugin alpha$",
+        r"prompt://kit/extra/a\.md is already served by plugin alpha$",
     ):
         staging.keep(kept)
 
@@ -274,11 +274,11 @@ def test_a_later_plugins_agent_address_skips_the_agent(tmp_path, caplog):
     assert plugin.agents == ("kit_w",)  # kit_z never claimed its name
     assert (
         "agents/x.md",
-        "agents://kit/x.md is already served by plugin alpha",
+        "agent://kit/x.md is already served by plugin alpha",
     ) in plugin.skipped
     assert (
         "plugin beta: agent file agents/x.md is skipped: "
-        "agents://kit/x.md is already served by plugin alpha"
+        "agent://kit/x.md is already served by plugin alpha"
     ) in caplog.text
     assert caplog.text.count("agent file agents/x.md is skipped") == 1
 
@@ -320,7 +320,7 @@ def test_an_agent_skipped_for_its_address_reenters_unchanged(tmp_path, caplog):
     said = [m for m in caplog.messages if "agent file agents/x.md is skipped" in m]
     assert said == [
         "plugin beta: agent file agents/x.md is skipped: "
-        "agents://kit/x.md is already served by plugin alpha"
+        "agent://kit/x.md is already served by plugin alpha"
     ]
     assert mcp.plugins[1] is second
 
@@ -335,7 +335,7 @@ def test_a_kept_plugins_agent_address_skips_the_agent(tmp_path):
     assert entered.agents == ()
     assert (
         "agents/x.md",
-        "agents://kit/x.md is already served by plugin alpha",
+        "agent://kit/x.md is already served by plugin alpha",
     ) in entered.skipped
 
 
@@ -351,7 +351,7 @@ def test_an_agents_address_another_of_its_own_takes_skips_it(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         plugin = own_address_twice(tmp_path).plugins[1]
     assert plugin.agents == ("review@beta",)
-    reason = "agents://t/review@beta.md is already served by agents/review.md"
+    reason = "agent://t/review@beta.md is already served by agents/review.md"
     assert ("agents/review@beta.md", reason) in plugin.skipped
     assert (
         f"plugin beta: agent file agents/review@beta.md is skipped: {reason}"
@@ -380,16 +380,16 @@ def test_a_renamed_agents_taken_address_skips_it(tmp_path):
     assert beta.agents == ()
     assert (
         "agents/review.md",
-        "agents://t/review@beta.md is already served by plugin alpha",
+        "agent://t/review@beta.md is already served by plugin alpha",
     ) in beta.skipped
 
 
 @pytest.mark.parametrize(
     ("path", "said", "address"),
     [
-        ("commands/_index.md", "prompt", "prompts://kit/_index.md"),
-        ("commands/_index.json/x.md", "prompt", "prompts://kit/_index.json/x.md"),
-        ("agents/_index.md", "agent file", "agents://kit/_index.md"),
+        ("commands/_index.md", "prompt", "prompt://kit/_index.md"),
+        ("commands/_index.json/x.md", "prompt", "prompt://kit/_index.json/x.md"),
+        ("agents/_index.md", "agent file", "agent://kit/_index.md"),
     ],
 )
 def test_a_file_at_an_index_address_is_skipped(tmp_path, caplog, path, said, address):
@@ -419,9 +419,9 @@ FLOW = {  # selenium-flow's shape, served with no namespace on a server named so
     "agents/explorer.md": agent_md("explorer", "Explores a site."),
 }
 FLOW_FILES = {
-    "commands/build_flow.md": "prompts://selenium-flow/build_flow.md",
-    "commands/repair_flow.md": "prompts://selenium-flow/repair_flow.md",
-    "agents/explorer.md": "agents://selenium-flow/explorer.md",
+    "commands/build_flow.md": "prompt://selenium-flow/build_flow.md",
+    "commands/repair_flow.md": "prompt://selenium-flow/repair_flow.md",
+    "agents/explorer.md": "agent://selenium-flow/explorer.md",
 }
 
 
@@ -458,23 +458,23 @@ async def test_they_are_never_listed(tmp_path):
 
 async def test_the_namespace_is_the_top_folder(tmp_path):
     async with Client(flow(tmp_path).server) as client:
-        rows = await rows_of(client, "prompts://selenium-flow")
-        agents = await rows_of(client, "agents://selenium-flow")
-        index_md = await read_text(client, "prompts://selenium-flow/_index.md")
-        index_json = await read_json(client, "prompts://selenium-flow/_index.json")
+        rows = await rows_of(client, "prompt://selenium-flow")
+        agents = await rows_of(client, "agent://selenium-flow")
+        index_md = await read_text(client, "prompt://selenium-flow/_index.md")
+        index_json = await read_json(client, "prompt://selenium-flow/_index.json")
     assert [r["uri"] for r in rows] == [
-        "prompts://selenium-flow/build_flow.md",
-        "prompts://selenium-flow/repair_flow.md",
+        "prompt://selenium-flow/build_flow.md",
+        "prompt://selenium-flow/repair_flow.md",
     ]
     assert rows[0]["name"] == "build_flow"
     assert rows[0]["description"] == "Build a flow."
     assert rows[0]["mimeType"] == "text/markdown"
     assert [(r["uri"], r["name"], r["description"]) for r in agents] == [
-        ("agents://selenium-flow/explorer.md", "explorer", "Explores a site.")
+        ("agent://selenium-flow/explorer.md", "explorer", "Explores a site.")
     ]
     assert index_md == (
-        "prompts://selenium-flow/build_flow.md: Build a flow.\n"
-        "prompts://selenium-flow/repair_flow.md: Repair a flow.\n"
+        "prompt://selenium-flow/build_flow.md: Build a flow.\n"
+        "prompt://selenium-flow/repair_flow.md: Repair a flow.\n"
     )
     assert index_json == rows
 
@@ -490,21 +490,21 @@ def kit_with(tmp_path, name: str, files: dict[str, str]):
 async def test_a_nested_file_makes_its_folders(tmp_path):
     root = kit_with(tmp_path, "p", {"commands/db/migrate.md": command_md("Migrate.")})
     async with Client(served((root, "kit")).server) as client:
-        top = await rows_of(client, "prompts://kit")
-        db = await rows_of(client, "prompts://kit/db")
-        db_md = await read_text(client, "prompts://kit/db/_index.md")
+        top = await rows_of(client, "prompt://kit")
+        db = await rows_of(client, "prompt://kit/db")
+        db_md = await read_text(client, "prompt://kit/db/_index.md")
     assert top == [
         {
-            "uri": "prompts://kit/db",
+            "uri": "prompt://kit/db",
             "mimeType": "inode/directory",
             "name": "kit/db",
             "description": "A folder of prompts in kit",
         }
     ]
     assert [(r["uri"], r["name"]) for r in db] == [
-        ("prompts://kit/db/migrate.md", "kit_db_migrate")
+        ("prompt://kit/db/migrate.md", "kit_db_migrate")
     ]
-    assert db_md == "prompts://kit/db/migrate.md: Migrate.\n"
+    assert db_md == "prompt://kit/db/migrate.md: Migrate.\n"
 
 
 async def test_a_namespace_above_is_a_folder_only_with_a_plugin_under_it(tmp_path):
@@ -512,22 +512,22 @@ async def test_a_namespace_above_is_a_folder_only_with_a_plugin_under_it(tmp_pat
     top = kit_with(tmp_path, "top", {"commands/b.md": command_md()})
     async with Client(served((tools, "kit/tools")).server) as client:
         with pytest.raises(MCPError) as caught:
-            await read_directory(client, uri="prompts://kit")
-        under = await rows_of(client, "prompts://kit/tools")
+            await read_directory(client, uri="prompt://kit")
+        under = await rows_of(client, "prompt://kit/tools")
     assert (caught.value.error.code, caught.value.error.message) == (
         INVALID_PARAMS,
         "Directory not found",
     )
-    assert [r["uri"] for r in under] == ["prompts://kit/tools/a.md"]
+    assert [r["uri"] for r in under] == ["prompt://kit/tools/a.md"]
 
     async with Client(served((tools, "kit/tools"), (top, "kit")).server) as client:
-        rows = await rows_of(client, "prompts://kit")
+        rows = await rows_of(client, "prompt://kit")
     assert [(r["uri"], r["name"]) for r in rows] == [
-        ("prompts://kit/b.md", "kit_b"),
-        ("prompts://kit/tools", "kit/tools"),
+        ("prompt://kit/b.md", "kit_b"),
+        ("prompt://kit/tools", "kit/tools"),
     ]
     assert rows[1] == {
-        "uri": "prompts://kit/tools",
+        "uri": "prompt://kit/tools",
         "mimeType": "inode/directory",
         "name": "kit/tools",
         "description": "A folder of prompts in kit/tools",
@@ -537,32 +537,32 @@ async def test_a_namespace_above_is_a_folder_only_with_a_plugin_under_it(tmp_pat
 async def test_an_agent_folder_is_a_folder_of_agents(tmp_path):
     root = kit_with(tmp_path, "p", {"agents/review/security.md": agent_md("security")})
     async with Client(served((root, "kit")).server) as client:
-        top = await rows_of(client, "agents://kit")
-        review = await rows_of(client, "agents://kit/review")
+        top = await rows_of(client, "agent://kit")
+        review = await rows_of(client, "agent://kit/review")
     assert top == [
         {
-            "uri": "agents://kit/review",
+            "uri": "agent://kit/review",
             "mimeType": "inode/directory",
             "name": "kit/review",
             "description": "A folder of agents in kit",
         }
     ]
     assert [(r["uri"], r["name"]) for r in review] == [
-        ("agents://kit/review/security.md", "kit_review_security")
+        ("agent://kit/review/security.md", "kit_review_security")
     ]
 
 
 async def test_an_address_is_percent_quoted(tmp_path):
     root = kit_with(tmp_path, "p", {"commands/caf\u00e9/x.md": command_md("X.")})
     async with Client(served((root, "kit")).server) as client:
-        text = await read_text(client, "prompts://kit/caf%C3%A9/x.md")
-        top = await rows_of(client, "prompts://kit")
-        folder = await rows_of(client, "prompts://kit/caf%C3%A9")
+        text = await read_text(client, "prompt://kit/caf%C3%A9/x.md")
+        top = await rows_of(client, "prompt://kit")
+        folder = await rows_of(client, "prompt://kit/caf%C3%A9")
     assert text == command_md("X.")
     assert [(r["uri"], r["name"]) for r in top] == [
-        ("prompts://kit/caf%C3%A9", "kit/caf\u00e9")
+        ("prompt://kit/caf%C3%A9", "kit/caf\u00e9")
     ]
-    assert [r["uri"] for r in folder] == ["prompts://kit/caf%C3%A9/x.md"]
+    assert [r["uri"] for r in folder] == ["prompt://kit/caf%C3%A9/x.md"]
 
 
 @pytest.mark.parametrize(
@@ -580,9 +580,9 @@ async def test_a_file_and_a_folder_at_one_uri_keep_the_files_row(
     first = kit_with(tmp_path, "a", {"commands/x.md": command_md("The file.")})
     second = kit_with(tmp_path, "b", files)
     async with Client(served((first, "kit"), (second, namespace)).server) as client:
-        top = await rows_of(client, "prompts://kit")
-        text = await read_text(client, "prompts://kit/x.md")
-    at = [r for r in top if r["uri"] == "prompts://kit/x.md"]
+        top = await rows_of(client, "prompt://kit")
+        text = await read_text(client, "prompt://kit/x.md")
+    at = [r for r in top if r["uri"] == "prompt://kit/x.md"]
     assert len(at) == 1
     assert (at[0]["mimeType"], at[0]["description"]) == ("text/markdown", "The file.")
     assert text == command_md("The file.")
@@ -591,10 +591,10 @@ async def test_a_file_and_a_folder_at_one_uri_keep_the_files_row(
 async def test_a_folder_read_names_its_index(tmp_path):
     async with Client(flow(tmp_path).server) as client:
         with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompts://selenium-flow")
+            await client.read_resource("prompt://selenium-flow")
     assert caught.value.error.message == (
-        "Resource not found: 'prompts://selenium-flow'. prompts://selenium-flow is a "
-        "folder: read prompts://selenium-flow/_index.md to list it."
+        "Resource not found: 'prompt://selenium-flow'. prompt://selenium-flow is a "
+        "folder: read prompt://selenium-flow/_index.md to list it."
     )
 
 
@@ -604,14 +604,14 @@ async def test_a_plugin_the_view_leaves_out_has_no_files(tmp_path):
     mcp = served((first, "kit"), (second, "lab"))
     mcp.plugin_view(lambda: View("kit", lambda plugin: plugin.namespace == "kit"))
     async with Client(mcp.server) as client:
-        assert await read_text(client, "prompts://kit/x.md") == command_md()
+        assert await read_text(client, "prompt://kit/x.md") == command_md()
         with pytest.raises(MCPError) as file:
-            await client.read_resource("prompts://lab/x.md")
+            await client.read_resource("prompt://lab/x.md")
         with pytest.raises(MCPError) as index:
-            await client.read_resource("prompts://lab/_index.md")
+            await client.read_resource("prompt://lab/_index.md")
         with pytest.raises(MCPError) as folder:
-            await read_directory(client, uri="prompts://lab")
-    assert file.value.error.message == "Resource not found: 'prompts://lab/x.md'"
+            await read_directory(client, uri="prompt://lab")
+    assert file.value.error.message == "Resource not found: 'prompt://lab/x.md'"
     assert index.value.error.message.startswith("Resource not found")
     assert folder.value.error.message == "Directory not found"
 
@@ -626,13 +626,13 @@ async def test_a_rewriters_text_is_what_reads(tmp_path):
 
     mcp.add_rewriter(make)
     async with Client(mcp.server) as client:
-        text = await read_text(client, "prompts://selenium-flow/build_flow.md")
-        index_md = await read_text(client, "prompts://selenium-flow/_index.md")
-        rows = await rows_of(client, "prompts://selenium-flow")
-        index_json = await read_json(client, "prompts://selenium-flow/_index.json")
+        text = await read_text(client, "prompt://selenium-flow/build_flow.md")
+        index_md = await read_text(client, "prompt://selenium-flow/_index.md")
+        rows = await rows_of(client, "prompt://selenium-flow")
+        index_json = await read_json(client, "prompt://selenium-flow/_index.json")
     assert text.startswith("---\ndescription: Make a flow.")
-    assert ("index", "prompts://selenium-flow/_index.json") in seen
-    assert ("index", "agents://selenium-flow/_index.md") in seen
+    assert ("index", "prompt://selenium-flow/_index.json") in seen
+    assert ("index", "agent://selenium-flow/_index.md") in seen
     assert "Make a flow." in index_md
     assert rows[0]["description"] == "Make a flow."
     assert index_json == rows
@@ -657,15 +657,15 @@ async def test_an_index_site_is_its_folder_in_the_first_plugin(tmp_path):
 
     mcp.add_rewriter(record)
     await listed(mcp)
-    assert {uri: at for uri, at in sites.items() if uri.startswith("prompts://")} == {
-        "prompts://kit/_index.md": ("p", "commands"),
-        "prompts://kit/_index.json": ("p", "commands"),
-        "prompts://kit/db/_index.md": ("p", "commands/db"),
-        "prompts://kit/db/_index.json": ("p", "commands/db"),
-        "prompts://lab/_index.md": ("q", ""),
-        "prompts://lab/_index.json": ("q", ""),
-        "prompts://lab/extra/_index.md": ("q", "extra"),
-        "prompts://lab/extra/_index.json": ("q", "extra"),
+    assert {uri: at for uri, at in sites.items() if uri.startswith("prompt://")} == {
+        "prompt://kit/_index.md": ("p", "commands"),
+        "prompt://kit/_index.json": ("p", "commands"),
+        "prompt://kit/db/_index.md": ("p", "commands/db"),
+        "prompt://kit/db/_index.json": ("p", "commands/db"),
+        "prompt://lab/_index.md": ("q", ""),
+        "prompt://lab/_index.json": ("q", ""),
+        "prompt://lab/extra/_index.md": ("q", "extra"),
+        "prompt://lab/extra/_index.json": ("q", "extra"),
     }
 
 
@@ -695,41 +695,41 @@ async def test_a_renamed_agents_index_site_is_where_its_file_was_read(tmp_path):
 
     mcp.add_rewriter(record)
     await listed(mcp)
-    assert sites["agents://kit/tools/_index.md"] == ("beta", "agents")
-    assert sites["agents://kit/_index.md"] == ("alpha", "agents")
+    assert sites["agent://kit/tools/_index.md"] == ("beta", "agents")
+    assert sites["agent://kit/_index.md"] == ("alpha", "agents")
 
 
 async def test_a_failed_prompt_has_no_file(tmp_path):
     mcp = flow(tmp_path)
 
     def fail(site, text):
-        if site.uri == "prompts://selenium-flow/build_flow.md":
+        if site.uri == "prompt://selenium-flow/build_flow.md":
             raise ValueError("no")
         return text
 
     mcp.add_rewriter(fail)
     async with Client(mcp.server) as client:
         with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompts://selenium-flow/build_flow.md")
-        index = await read_json(client, "prompts://selenium-flow/_index.json")
+            await client.read_resource("prompt://selenium-flow/build_flow.md")
+        index = await read_json(client, "prompt://selenium-flow/_index.json")
     assert caught.value.error.message.startswith("Resource not found")
-    assert [r["uri"] for r in index] == ["prompts://selenium-flow/repair_flow.md"]
+    assert [r["uri"] for r in index] == ["prompt://selenium-flow/repair_flow.md"]
 
 
 async def test_a_failed_index_is_missing_but_its_folder_is_not(tmp_path):
     mcp = flow(tmp_path)
 
     def fail(site, text):
-        if site.uri == "prompts://selenium-flow/_index.md":
+        if site.uri == "prompt://selenium-flow/_index.md":
             raise ValueError("no")
         return text
 
     mcp.add_rewriter(fail)
     async with Client(mcp.server) as client:
         with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompts://selenium-flow/_index.md")
-        rows = await rows_of(client, "prompts://selenium-flow")
-        index = await read_json(client, "prompts://selenium-flow/_index.json")
+            await client.read_resource("prompt://selenium-flow/_index.md")
+        rows = await rows_of(client, "prompt://selenium-flow")
+        index = await read_json(client, "prompt://selenium-flow/_index.json")
     assert caught.value.error.message.startswith("Resource not found")
     assert index == rows
     assert len(rows) == 2
@@ -748,7 +748,7 @@ def crlf(tmp_path, kind: str = "commands") -> QuickMCP:
 
 async def test_a_file_reads_as_its_bytes(tmp_path):  # Review Focus 3
     async with Client(crlf(tmp_path).server) as client:
-        assert await read_text(client, "prompts://kit/c.md") == CRLF.decode("utf-8")
+        assert await read_text(client, "prompt://kit/c.md") == CRLF.decode("utf-8")
 
 
 async def test_a_rewritten_crlf_file_reads_as_the_chains_text(tmp_path):
@@ -756,7 +756,7 @@ async def test_a_rewritten_crlf_file_reads_as_the_chains_text(tmp_path):
     mcp = crlf(tmp_path)
     mcp.add_rewriter(lambda site, text: text.replace("Do it", "Done"))
     async with Client(mcp.server) as client:
-        text = await read_text(client, "prompts://kit/c.md")
+        text = await read_text(client, "prompt://kit/c.md")
     assert text == "---\ndescription: C.\n---\nDone.\n"
 
 
@@ -764,31 +764,31 @@ async def test_a_rewriter_that_changes_nothing_serves_the_bytes(tmp_path):
     mcp = crlf(tmp_path, "agents")
     mcp.add_rewriter(lambda site, text: text)
     async with Client(mcp.server) as client:
-        assert await read_text(client, "agents://kit/c.md") == CRLF.decode("utf-8")
+        assert await read_text(client, "agent://kit/c.md") == CRLF.decode("utf-8")
 
 
 async def test_a_renamed_agent_reads_at_its_served_name(tmp_path):
     mcp = served(*alpha_beta(tmp_path))
     async with Client(mcp.server) as client:
-        renamed = await read_text(client, "agents://t/review@beta.md")
-        plain = await read_text(client, "agents://t/review.md")
+        renamed = await read_text(client, "agent://t/review@beta.md")
+        plain = await read_text(client, "agent://t/review.md")
     assert renamed == plain == agent_md("review")
 
 
 async def test_the_files_read_behind_a_prefix(tmp_path):  # Review Focus 4
     async with over_http(kit(tmp_path), header="kb+") as client:
-        ask = await request(client, "resources/read", uri="kb+prompts://lib/ask.md")
+        ask = await request(client, "resources/read", uri="kb+prompt://lib/ask.md")
         index = await request(
-            client, "resources/read", uri="kb+agents://lib/_index.json"
+            client, "resources/read", uri="kb+agent://lib/_index.json"
         )
-        rows = await read_directory(client, uri="kb+prompts://lib")
+        rows = await read_directory(client, uri="kb+prompt://lib")
     text = ask["contents"][0]["text"]
-    assert "kb+prompts://lib/ask.md" in text
+    assert "kb+prompt://lib/ask.md" in text
     assert "kb+skill://lib/guide/SKILL.md" in text
     assert [r["uri"] for r in json.loads(index["contents"][0]["text"])] == [
-        "kb+agents://lib/scout.md"
+        "kb+agent://lib/scout.md"
     ]
-    assert [r["uri"] for r in rows["resources"]] == ["prompts://lib/ask.md"]
+    assert [r["uri"] for r in rows["resources"]] == ["prompt://lib/ask.md"]
 
 
 async def test_the_extensions_are_unchanged():  # PLUG-71
@@ -823,7 +823,7 @@ def by_name(rows: list[dict]) -> dict[str, dict]:
 
 async def test_the_root_index_alone_registers_both_commands(tmp_path):
     async with Client(flow(tmp_path).server) as client:
-        rows = await read_json(client, "prompts://selenium-flow/_index.json")
+        rows = await read_json(client, "prompt://selenium-flow/_index.json")
         listed = {
             p.name: [
                 a.model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -847,17 +847,17 @@ async def test_the_root_index_alone_registers_both_commands(tmp_path):
 async def test_a_prompt_files_row_maps_its_address_to_its_name(tmp_path):
     root = kit_with(tmp_path, "p", {"commands/x.prompt.md": command_md("X.")})
     async with Client(served((root, "kit")).server) as client:
-        rows = await read_json(client, "prompts://kit/_index.json")
+        rows = await read_json(client, "prompt://kit/_index.json")
     (row,) = rows
-    assert row["uri"] == "prompts://kit/x.prompt.md"
+    assert row["uri"] == "prompt://kit/x.prompt.md"
     assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
 
 
 async def test_a_nested_prompts_row_carries_its_meta(tmp_path):
     root = kit_with(tmp_path, "p", {"commands/db/migrate.md": command_md("Migrate.")})
     async with Client(served((root, "kit")).server) as client:
-        index = await read_json(client, "prompts://kit/db/_index.json")
-        rows = await rows_of(client, "prompts://kit/db")
+        index = await read_json(client, "prompt://kit/db/_index.json")
+        rows = await rows_of(client, "prompt://kit/db")
     assert index == rows
     assert [r["_meta"][PROMPT_KEY]["name"] for r in rows] == ["kit_db_migrate"]
 
@@ -886,7 +886,7 @@ def read_by(tmp_path, text: str) -> QuickMCP:
 async def test_a_readers_prompt_without_a_header_registers_too(tmp_path, text):
     # Review Focus 5
     async with Client(read_by(tmp_path, text).server) as client:
-        (row,) = await read_json(client, "prompts://kit/_index.json")
+        (row,) = await read_json(client, "prompt://kit/_index.json")
     assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
 
 
@@ -896,7 +896,7 @@ async def test_a_readers_prompt_has_its_files_invocation_keys(tmp_path):
         "disable-model-invocation: [a, 1]\nother: kept off\n---\nBody.\n"
     )
     async with Client(read_by(tmp_path, text).server) as client:
-        (row,) = await read_json(client, "prompts://kit/_index.json")
+        (row,) = await read_json(client, "prompt://kit/_index.json")
     # A YAML date does not survive JSON, so argument-hint is left out.
     assert row["_meta"] == {
         PROMPT_KEY: {
@@ -915,8 +915,8 @@ async def test_an_agents_row_is_what_agents_get_gives(tmp_path):
     )
     mcp.add_plugin(write(tmp_path / "flow", FLOW))
     async with Client(mcp.server) as client:
-        rows = await read_json(client, "agents://selenium-flow/_index.json")
-        listed = await rows_of(client, "agents://selenium-flow")
+        rows = await read_json(client, "agent://selenium-flow/_index.json")
+        listed = await rows_of(client, "agent://selenium-flow")
         got = await request(client, "agents/get", name="explorer")
     (row,) = rows
     assert listed == rows
@@ -929,10 +929,10 @@ async def test_an_agents_row_is_what_agents_get_gives(tmp_path):
 
 async def test_a_renamed_agents_row_has_its_served_name(tmp_path):
     async with Client(served(*alpha_beta(tmp_path)).server) as client:
-        rows = await read_json(client, "agents://t/_index.json")
+        rows = await read_json(client, "agent://t/_index.json")
     assert [(r["uri"], r["_meta"][AGENT_KEY]["name"]) for r in rows] == [
-        ("agents://t/review.md", "review"),
-        ("agents://t/review@beta.md", "review@beta"),
+        ("agent://t/review.md", "review"),
+        ("agent://t/review@beta.md", "review@beta"),
     ]
 
 
@@ -942,7 +942,7 @@ async def test_a_rewritten_files_row_registers_its_rewritten_text(tmp_path):
         lambda site, text: text.replace("argument-hint: <site>", "user-invocable: no")
     )
     async with Client(mcp.server) as client:
-        rows = await read_json(client, "prompts://selenium-flow/_index.json")
+        rows = await read_json(client, "prompt://selenium-flow/_index.json")
     build = by_name(rows)["build_flow"]
     assert build["user-invocable"] is False
     assert "argument-hint" not in build
@@ -952,25 +952,25 @@ async def test_the_rows_text_is_prefixed_and_their_fields_are_not(tmp_path):
     # Review Focus 4
     async with over_http(kit(tmp_path), header="kb+") as client:
         index = await request(
-            client, "resources/read", uri="kb+agents://lib/_index.json"
+            client, "resources/read", uri="kb+agent://lib/_index.json"
         )
-        rows = await read_directory(client, uri="kb+agents://lib")
+        rows = await read_directory(client, uri="kb+agent://lib")
     text = index["contents"][0]["text"]
     (indexed,) = json.loads(text)
     assert indexed["_meta"][AGENT_KEY]["skills"] == {
         "guide": "kb+skill://lib/guide/SKILL.md"
     }
     (row,) = rows["resources"]
-    assert row["uri"] == "agents://lib/scout.md"
+    assert row["uri"] == "agent://lib/scout.md"
     assert row["_meta"][AGENT_KEY]["name"] == "lib_scout"
     assert row["_meta"][AGENT_KEY]["skills"] == {"guide": "skill://lib/guide/SKILL.md"}
 
 
 async def test_a_prompts_row_behind_a_prefix_is_unprefixed(tmp_path):
     async with over_http(kit(tmp_path), header="kb+") as client:
-        prompts = await read_directory(client, uri="kb+prompts://lib")
+        prompts = await read_directory(client, uri="kb+prompt://lib")
     (ask,) = prompts["resources"]
-    assert ask["uri"] == "prompts://lib/ask.md"
+    assert ask["uri"] == "prompt://lib/ask.md"
     assert ask["_meta"] == {
         PROMPT_KEY: {
             "name": "lib_ask",
@@ -986,7 +986,7 @@ async def test_a_files_read_carries_its_rows_meta(tmp_path, rewritten):
     if rewritten:
         mcp.add_rewriter(lambda site, text: text.replace("Build", "Make"))
     async with Client(mcp.server) as client:
-        for scheme in ("prompts", "agents"):
+        for scheme in ("prompt", "agent"):
             index = await read_json(client, f"{scheme}://selenium-flow/_index.json")
             for row in index:
                 read = await request(client, "resources/read", uri=row["uri"])
@@ -1017,18 +1017,18 @@ async def test_folders_answer_with_no_skill(tmp_path):
     mcp = served((prompts_only(tmp_path), None))
     async with Client(mcp.server, mode="legacy") as client:
         extensions = client.session.server_capabilities.extensions or {}
-        top = await rows_of(client, "prompts://t")
+        top = await rows_of(client, "prompt://t")
         with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompts://t/db")
-        index_md = await read_text(client, "prompts://t/db/_index.md")
+            await client.read_resource("prompt://t/db")
+        index_md = await read_text(client, "prompt://t/db/_index.md")
     assert [(r["uri"], r["mimeType"]) for r in top] == [
-        ("prompts://t/db", "inode/directory")
+        ("prompt://t/db", "inode/directory")
     ]
     assert caught.value.error.message == (
-        "Resource not found: 'prompts://t/db'. prompts://t/db is a folder: "
-        "read prompts://t/db/_index.md to list it."
+        "Resource not found: 'prompt://t/db'. prompt://t/db is a folder: "
+        "read prompt://t/db/_index.md to list it."
     )
-    assert index_md == "prompts://t/db/migrate.md: Migrate.\n"
+    assert index_md == "prompt://t/db/migrate.md: Migrate.\n"
     # Answered, never declared: no Skills extension without a skill (PLUG-20).
     assert SkillsExtension.identifier not in extensions
     assert extensions[AGENTS_ID] == {"listChanged": False}
@@ -1046,9 +1046,9 @@ async def test_a_skills_plugin_after_a_prompts_one(tmp_path, order):
     mcp = served(*(plugins if order == "prompts-first" else reversed(plugins)))
     async with over_http(mcp, mode="legacy") as client:
         extensions = client.session.server_capabilities.extensions or {}
-        prompts = await rows_of(client, "prompts://t")
+        prompts = await rows_of(client, "prompt://t")
         guide = await rows_of(client, "skill://kit/demo-guide")
-    assert [r["uri"] for r in prompts] == ["prompts://t/db"]
+    assert [r["uri"] for r in prompts] == ["prompt://t/db"]
     assert "skill://kit/demo-guide/SKILL.md" in [r["uri"] for r in guide]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
     assert extensions[AGENTS_ID] == {"listChanged": False}
@@ -1068,9 +1068,9 @@ async def test_a_servers_own_skills_beside_its_plugins(tmp_path, order):
     async with Client(mcp.server, mode="legacy") as client:
         extensions = client.session.server_capabilities.extensions or {}
         own = await rows_of(client, SKILL_ROOT)
-        prompts = await rows_of(client, "prompts://t")
+        prompts = await rows_of(client, "prompt://t")
     assert f"{SKILL_ROOT}/SKILL.md" in [r["uri"] for r in own]
-    assert [r["uri"] for r in prompts] == ["prompts://t/db"]
+    assert [r["uri"] for r in prompts] == ["prompt://t/db"]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
     assert sum(isinstance(m, NameTheIndex) for m in mcp.server.middleware) == 1
     assert holders(mcp.server) == [FIRST[order]]
@@ -1083,9 +1083,9 @@ async def test_a_skills_extension_registered_again_keeps_the_method():
     mcp.server.add_extension(SkillsExtension())
     async with Client(mcp.server) as client:
         guide = await rows_of(client, "skill://t/demo-guide")
-        prompts = await rows_of(client, "prompts://t")
+        prompts = await rows_of(client, "prompt://t")
     assert "skill://t/demo-guide/SKILL.md" in [r["uri"] for r in guide]
-    assert [r["uri"] for r in prompts] == ["prompts://t/greet.md"]
+    assert [r["uri"] for r in prompts] == ["prompt://t/greet.md"]
     assert holders(mcp.server) == [SkillsExtension.identifier]
 
 
@@ -1131,7 +1131,7 @@ async def test_a_handler_added_by_hand_is_refused_by_fastmcp():
     assert holders(server) == []
 
 
-# PLUG-72: prompts:// and agents:// are the plugins' once the server has one.
+# PLUG-72: prompt:// and agent:// are the plugins' once the server has one.
 RESERVED_HERE = r"reserved for the plugins in a server that has one"
 
 
@@ -1144,7 +1144,7 @@ def own_template(id: str) -> str:
 
 
 @pytest.mark.parametrize(
-    "uri", ["prompts://own/x.md", "AGENTS://own/{id}", " prompts://own/x.md"]
+    "uri", ["prompt://own/x.md", "AGENT://own/{id}", " rule://own/x.md"]
 )
 def test_a_server_with_a_plugin_refuses_its_own(uri):
     mcp = served((DEMO, None))
@@ -1178,7 +1178,7 @@ def test_fastmcp_keeps_the_store_the_check_reads():
 
 def test_without_the_store_the_first_plugin_serves_with_a_warning(caplog):
     mcp = QuickMCP("t")
-    mcp.resource("prompts://own/x.md")(own_text)
+    mcp.resource("prompt://own/x.md")(own_text)
     del mcp.server.local_provider._components
     with caplog.at_level(logging.WARNING, logger="kubed.mcp.plugins"):
         mcp.add_plugin(DEMO)
@@ -1190,38 +1190,42 @@ def test_later_plugins_are_not_checked_again(tmp_path):
     # Past the first plugin, mcp.resource refuses; one added around it on the server
     # does not refuse the next plugin (PLUG-72's last paragraph).
     mcp = served((DEMO, None))
-    mcp.server.resource("prompts://own/x.md")(own_text)
+    mcp.server.resource("prompt://own/x.md")(own_text)
     plugin = mcp.add_plugin(prompts_only(tmp_path), namespace="more")
     assert mcp.plugins[-1] is plugin and mcp.generation == 2
 
 
 def test_a_server_with_no_plugin_takes_the_schemes():
     mcp = QuickMCP("t")
-    assert mcp.resource("prompts://own/x.md")(own_text) is own_text
+    assert mcp.resource("prompt://own/x.md")(own_text) is own_text
 
 
 @pytest.mark.parametrize(
     ("uri", "fn"),
-    [("agents://own/y.md", own_text), ("Prompts://own/{id}", own_template)],
+    [
+        ("agent://own/y.md", own_text),
+        ("Prompt://own/{id}", own_template),
+        ("rule://own/z.md", own_text),
+    ],
 )
 def test_its_own_refuses_the_first_plugin(uri, fn):
     mcp = QuickMCP("t")
     mcp.resource(uri)(fn)
     reason = (
-        f"the server has its own resource at {uri}, and prompts:// and agents:// "
-        "are the plugins'"
+        f"the server has its own resource at {uri}, and "
+        "prompt://, agent:// and rule:// are the plugins'"
     )
     with pytest.raises(PluginError) as caught:
         mcp.add_plugin(DEMO)
     assert str(caught.value) == f"plugin {DEMO} is not served: {reason}"
     assert mcp.plugins == () and mcp.generation == 0
     # A refused first plugin adds no provider: the server can still take its own.
-    assert mcp.resource("agents://own/z.md")(own_text) is own_text
+    assert mcp.resource("agent://own/z.md")(own_text) is own_text
 
 
 def test_a_staged_plugin_is_refused_on_add():
     mcp = QuickMCP("t")
-    mcp.resource("prompts://own/x.md")(own_text)
+    mcp.resource("prompt://own/x.md")(own_text)
     staging = mcp.plugin_set()
     with pytest.raises(PluginError, match=r"^plugin .* is not served: the server has"):
         staging.add(DEMO)
@@ -1232,24 +1236,39 @@ def test_a_staged_set_is_refused_too():
     mcp = QuickMCP("t")
     staging = mcp.plugin_set()
     staging.add(DEMO)
-    mcp.resource("prompts://own/x.md")(own_text)
+    mcp.resource("prompt://own/x.md")(own_text)
     with pytest.raises(PluginError) as caught:
         mcp.serve(staging)
     assert str(caught.value) == (
         "the plugin set is not served: the server has its own resource at "
-        "prompts://own/x.md, and prompts:// and agents:// are the plugins'"
+        "prompt://own/x.md, and prompt://, agent:// and rule:// are the plugins'"
     )
     assert mcp.plugins == () and mcp.generation == 0
     # A refused set adds no provider: the server can still take its own.
-    assert mcp.resource("agents://own/y.md")(own_text) is own_text
+    assert mcp.resource("agent://own/y.md")(own_text) is own_text
 
 
 def test_an_empty_set_is_served_beside_its_own():
     mcp = QuickMCP("t")
-    mcp.resource("prompts://own/x.md")(own_text)
+    mcp.resource("prompt://own/x.md")(own_text)
     mcp.serve(mcp.plugin_set())
     assert mcp.generation == 1
-    assert mcp.resource("agents://own/y.md")(own_text) is own_text
+    assert mcp.resource("agent://own/y.md")(own_text) is own_text
+
+
+async def test_the_plural_schemes_are_not_served(tmp_path):
+    mcp = served((DEMO, None))
+    async with Client(mcp.server) as client:
+        for uri in (
+            "prompts://t/greet.md",
+            "agents://t/helper.md",
+            "prompts://t/_index.json",
+        ):
+            with pytest.raises(MCPError, match="Resource not found"):
+                await client.read_resource(uri)
+        with pytest.raises(MCPError):
+            await read_directory(client, uri="agents://t")
+    assert mcp.resource("prompts://own/x.md")(own_text) is own_text  # not reserved
 
 
 async def test_no_address_has_a_dot_segment(tmp_path):  # PLUG-66, PLUG-12 (#20)
@@ -1297,11 +1316,11 @@ async def test_no_address_has_a_dot_segment(tmp_path):  # PLUG-66, PLUG-12 (#20)
         for segment in uri.split("://", 1)[1].split("/")
     )
     assert {
-        "prompts://kit/y.md",
-        "prompts://kit/extra/w.md",
-        "agents://kit/a.md",
+        "prompt://kit/y.md",
+        "prompt://kit/extra/w.md",
+        "agent://kit/a.md",
     } <= set(build.files)
     # the refused paths serve nothing, at the root or anywhere else
-    assert not {"prompts://kit/x.md", "prompts://kit/z.md", "agents://kit/b.md"} & set(
+    assert not {"prompt://kit/x.md", "prompt://kit/z.md", "agent://kit/b.md"} & set(
         build.files
     )

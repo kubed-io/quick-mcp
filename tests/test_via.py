@@ -26,8 +26,9 @@ OWN_STATE = "state://own"
 PLUGIN_PROMPTS = ["greet"]
 PLUGIN_SKILLS = [ENTRY]
 PLUGIN_AGENTS = ["helper"]
-PROMPT_FILE = "prompts://t/greet.md"
-AGENT_FILE = "agents://t/helper.md"
+PROMPT_FILE = "prompt://t/greet.md"
+AGENT_FILE = "agent://t/helper.md"
+RULE_FILE = "rule://t/a.md"
 
 
 def make(tmp_path, delivery=None, header_prefix=None) -> QuickMCP:
@@ -107,6 +108,13 @@ async def test_each_mode_lists_each_kind_one_way(tmp_path, mode, via, by):
         assert await lists(client) == SHAPES[via]
 
 
+@pytest.mark.parametrize("via", list(SHAPES))
+async def test_rules_list_lists_the_plugins_rules_in_every_mode(tmp_path, via):
+    async with over_http(make(tmp_path), headers={"X-MCP-Via": via}) as client:
+        found = (await request(client, "rules/list"))["rules"]
+    assert [r["uri"] for r in found] == ["rule://t/a.md"]
+
+
 @pytest.mark.parametrize("mode", MODES)
 async def test_no_via_is_mcp_even_when_skills_list_declares_skills(tmp_path, mode):
     async with over_http(
@@ -181,9 +189,10 @@ async def gets(client: Client) -> dict:
     agents = {
         name: await request(client, "agents/get", name=name) for name in PLUGIN_AGENTS
     }
+    got_rules = {RULE_FILE: await request(client, "rules/get", uri=RULE_FILE)}
     reads = {
         uri: [c.model_dump(mode="json") for c in await client.read_resource(uri)]
-        for uri in (*PLUGIN_SKILLS, OWN_SKILL, PROMPT_FILE, AGENT_FILE)
+        for uri in (*PLUGIN_SKILLS, OWN_SKILL, PROMPT_FILE, AGENT_FILE, RULE_FILE)
     }
     folders = {
         uri: await read_directory(client, uri=uri)
@@ -193,6 +202,7 @@ async def gets(client: Client) -> dict:
         "prompts": prompts,
         "skills": got_skills,
         "agents": agents,
+        "rules": got_rules,
         "reads": reads,
         "folders": folders,
     }
@@ -209,7 +219,7 @@ async def test_every_get_answers_in_every_mode(tmp_path, via):
         assert await gets(client) == today
 
 
-INDEXES = ("prompts://t/_index.json", "agents://t/_index.json")
+INDEXES = ("prompt://t/_index.json", "agent://t/_index.json")
 
 
 @pytest.mark.parametrize("via", ["extension", "local"])
