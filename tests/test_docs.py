@@ -87,3 +87,25 @@ async def test_each_page_opens_with_its_source_and_command():
 
 async def test_the_pages_are_the_same_every_time():
     assert await _pages(make(), APP) == await _pages(make(), APP)
+
+
+async def test_a_disabled_tool_is_documented_not_a_crash():
+    mcp = make()
+    mcp.server.disable(names={"find"})
+    text = await page("Tools.md", mcp)
+    assert "## find" in text and "## click" in text
+
+
+async def test_docstring_backticks_are_single_and_anchors_lower_case():
+    text = await page("Endpoints.md")
+    assert "reports for a component whose `health()` failed" in text
+    assert "``health()``" not in text
+    mcp = make()
+
+    @mcp.tool
+    def Shout() -> str:
+        """Say ``hi``."""
+        return ""
+
+    tools = await page("Tools.md", mcp)
+    assert "(#shout)" in tools and "Say `hi`." in tools and "``" not in tools

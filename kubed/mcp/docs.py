@@ -36,7 +36,7 @@ def _opening(app: str, page: str, source: str) -> str:
 
 def _cell(text: Any) -> str:
     """One table cell: a single line with its pipes escaped."""
-    return " ".join(str(text).split()).replace("|", "\\|")
+    return " ".join(str(text).split()).replace("``", "`").replace("|", "\\|")
 
 
 def _table(header: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[str]:
@@ -99,25 +99,31 @@ async def _tools(mcp: QuickMCP) -> list[Tool]:
 
     The names come from FastMCP's provider listing, which has no session, request or
     middleware shaping (``mcp.list_tools()`` is shaped per caller); a server with a
-    plugin has the two resource tools too. Each is read with ``get_tool``.
+    plugin has the two resource tools too, read with ``get_tool``. A disabled tool is
+    still listed.
     """
     listed = await mcp.server.local_provider.list_tools()
-    names = {t.name for t in listed}
+    found = {t.name: t for t in listed}
     if mcp.plugins:
-        names.update(_RESOURCE_TOOLS)
-    return [await mcp.get_tool(name) for name in sorted(names)]
+        for name in _RESOURCE_TOOLS:
+            if name not in found and (tool := await mcp.get_tool(name)) is not None:
+                found[name] = tool
+    return [found[name] for name in sorted(found)]
 
 
 def _tools_page(tools: Sequence[Tool]) -> str:
     out = ["# Tools", ""]
     out += _table(
         ["Tool", "Description"],
-        [(f"[`{t.name}`](#{t.name})", _first_line(t.description)) for t in tools],
+        [
+            (f"[`{t.name}`](#{t.name.lower()})", _first_line(t.description))
+            for t in tools
+        ],
     )
     for tool in tools:
         out += ["", f"## {tool.name}", ""]
         if (tool.description or "").strip():
-            out += [tool.description.strip(), ""]
+            out += [tool.description.strip().replace("``", "`"), ""]
         params: dict[str, Any] = tool.parameters or {}
         props = params.get("properties") or {}
         if not props:
@@ -252,7 +258,7 @@ def _endpoints_page(document: dict[str, Any]) -> str:
             out += ["", f"## {method.upper()} {path}", ""]
             for text in (op.get("summary"), op.get("description")):
                 if text:
-                    out += [text.strip(), ""]
+                    out += [text.strip().replace("``", "`"), ""]
             out += ["```sh", _curl(method.upper(), path, op, components), "```", ""]
             rows = []
             for code, response in (op.get("responses") or {}).items():
@@ -265,7 +271,7 @@ def _endpoints_page(document: dict[str, Any]) -> str:
         schema = components[name]
         out += ["", f"### {name}", ""]
         if schema.get("description"):
-            out += [schema["description"].strip(), ""]
+            out += [schema["description"].strip().replace("``", "`"), ""]
         props = schema.get("properties") or {}
         required = set(schema.get("required") or [])
         rows = [
