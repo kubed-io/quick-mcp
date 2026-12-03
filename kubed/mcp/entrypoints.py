@@ -51,21 +51,24 @@ class Group:
         """The group's entry points by name, read from the metadata once."""
         if self._points is None:
             points: dict[str, metadata.EntryPoint] = {}
-            for point in metadata.entry_points(group=self.name):
+            found = list(metadata.entry_points(group=self.name))
+            for point in found:
                 if point.name in points:
                     self._fail(
                         TypeError,
                         point.name,
                         f"{_dist(points[point.name])} and {_dist(point)}",
                         "is registered by two distributions",
+                        installed=[p.name for p in found],
                     )
                 points[point.name] = point
-            self._points = points
             if self.required and not points:
+                # Raised before _points is set, so every read raises, not the first.
                 raise RuntimeError(
                     f"{self.name}: no implementations are installed; install this "
                     "server's distribution (pip install -e . in a checkout)"
                 )
+            self._points = points
         return self._points
 
     @property
@@ -81,7 +84,7 @@ class Group:
             return self._loaded[name]
         point = self._read().get(name)
         if point is None:
-            self._fail(LookupError, name, "no distribution", "is not installed")
+            self._fail(LookupError, name, None, "is not installed")
         try:
             obj = point.load()
         except Exception as error:  # noqa: BLE001 - reported with its cause
@@ -100,11 +103,12 @@ class Group:
             return self.get(scheme)
         if self.scheme_attr:
             for implementation in self.discover().values():
-                if scheme in getattr(implementation, self.scheme_attr, ()):
+                schemes = getattr(implementation, self.scheme_attr, ())
+                if isinstance(schemes, str):
+                    schemes = (schemes,)
+                if scheme in (s.lower() for s in schemes):
                     return implementation
-        return self._fail(
-            LookupError, scheme, "no distribution", "is not an installed scheme"
-        )
+        return self._fail(LookupError, scheme, None, "is not an installed scheme")
 
     def _check(self, name: str, obj: Any, source: str) -> Any:
         if self.base is not None and not (
@@ -127,15 +131,15 @@ class Group:
         self,
         kind: type[Exception],
         name: str,
-        source: str,
+        source: str | None,
         detail: str,
         *,
+        installed: list[str] | None = None,
         cause: BaseException | None = None,
     ) -> NoReturn:
         # Read _points and _added directly: _read may be what is failing.
-        installed = ", ".join(sorted({*(self._points or {}), *self._added})) or "none"
-        message = (
-            f"{self.name}: {name!r} {detail} (registered by {source}); "
-            f"installed: {installed}"
-        )
+        names = sorted({*(self._points or {}), *self._added, *(installed or ())})
+        by = f" (registered by {source})" if source else ""
+        listed = ", ".join(names) or "none"
+        message = f"{self.name}: {name!r} {detail}{by}; installed: {listed}"
         raise kind(message) from cause
