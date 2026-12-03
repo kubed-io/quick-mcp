@@ -20,6 +20,7 @@ FACADES = (
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.store",
+    "kubed.mcp.tasks",
 )
 
 # Where each re-export comes from, so a re-export is checked to be the same object.
@@ -85,6 +86,7 @@ SOURCES = {
         "get_http_request": "fastmcp.server.dependencies",
     },
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
+    "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
         "Skill": "fastmcp.skills",
         "SkillFileResource": "fastmcp.skills.provider",
@@ -126,6 +128,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.store": {"Store", "StoreConflict", "StoreUnavailable"},
+    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings"},
 }
 
 

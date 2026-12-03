@@ -34,6 +34,12 @@ import anyio
 SINGLETON, SESSION, TRANSIENT = "singleton", "session", "transient"
 _RANK = {TRANSIENT: 0, SESSION: 1, SINGLETON: 2}
 
+# What an unregistered key's LookupError adds, keyed by "module.qualname", so this
+# module imports nothing for the types it names.
+_HINTS = {
+    "docket.docket.Docket": ("pass kubed.mcp.tasks.TasksComponent() in components="),
+}
+
 
 @dataclass(frozen=True)
 class Recipe:
@@ -68,6 +74,10 @@ _CALL: ContextVar[_Call | None] = ContextVar("kubed_mcp_call", default=None)
 # The container behind each FastMCP server, for a call that runs outside QuickMCP's
 # middleware (a background task's worker): found through the request's Context.
 SERVING: weakref.WeakKeyDictionary[Any, Container] = weakref.WeakKeyDictionary()
+
+# The container a ``work`` function's worker resolves from: set by the tasks component
+# before its Docket's worker task is created, so every task the worker runs inherits it.
+WORKER: ContextVar[Container | None] = ContextVar("kubed_mcp_worker", default=None)
 
 
 def name_of(key: Any) -> str:
@@ -178,7 +188,11 @@ class Container:
         if key in self.values:
             return self.values[key]
         if key not in self.recipes:
-            raise LookupError(f"{name_of(key)} is not registered with this QuickMCP")
+            hint = _HINTS.get(f"{getattr(key, '__module__', '')}.{name_of(key)}")
+            raise LookupError(
+                f"{name_of(key)} is not registered with this QuickMCP"
+                + (f": {hint}" if hint else "")
+            )
         if key in path:
             cycle = " -> ".join(name_of(k) for k in (*path, key))
             raise TypeError(f"{cycle} is a cycle")
@@ -216,25 +230,60 @@ class Container:
         return await self._once(session, key, recipe, path)
 
     async def _build(self, key, recipe: Recipe, path, stack: AsyncExitStack) -> Any:
+        kwargs = await self._arguments(
+            recipe.factory,
+            path,
+            lambda wanted: self._check_order(key, recipe, wanted),
+        )
+        built = recipe.factory(**kwargs)
+        if inspect.isawaitable(built):
+            built = await built
+        if isinstance(built, AbstractAsyncContextManager):
+            built = await stack.enter_async_context(built)
+        return built
+
+    async def _arguments(self, factory: Any, path, check=None) -> dict[str, Any]:
+        """``factory``'s parameters of a registered type, resolved; any other
+        parameter must have a default."""
         kwargs = {}
-        for parameter in _parameters(recipe.factory):
+        for parameter in _parameters(factory):
             wanted = _key_of(parameter.annotation)
             if self.knows(wanted):
-                self._check_order(key, recipe, wanted)
+                if check is not None:
+                    check(wanted)
                 kwargs[parameter.name] = await self.resolve(wanted, path)
             elif parameter.default is parameter.empty and parameter.kind not in (
                 parameter.VAR_POSITIONAL,
                 parameter.VAR_KEYWORD,
             ):
                 raise TypeError(
-                    f"{name_of(recipe.factory)} needs {parameter.name!r}, "
+                    f"{name_of(factory)} needs {parameter.name!r}, "
                     "which has no registered type and no default"
                 )
-        built = recipe.factory(**kwargs)
+        return kwargs
+
+    async def resolve_outside_call(self, key: Any) -> Any:
+        """``key`` for code outside any call: only what lives until shutdown."""
+        lifetime = self.lifetime_of(key)
+        if lifetime in (TRANSIENT, SESSION):
+            raise LookupError(
+                f"{name_of(key)} is a {lifetime}: mcp.resolve() outside a call "
+                "resolves only what lives until shutdown"
+            )
+        return await self.resolve(key)
+
+    async def call(self, fn: Any) -> Any:
+        """``fn`` called as a factory is: its registered-type parameters resolved."""
+
+        def refuse_session(wanted: Any) -> None:
+            if self.lifetime_of(wanted) == SESSION:  # no request, so no session value
+                raise LookupError(
+                    f"{name_of(wanted)} is a {SESSION}: it resolves only inside a call"
+                )
+
+        built = fn(**await self._arguments(fn, (), refuse_session))
         if inspect.isawaitable(built):
             built = await built
-        if isinstance(built, AbstractAsyncContextManager):
-            built = await stack.enter_async_context(built)
         return built
 
     def _check_order(self, key: Any, recipe: Recipe, wanted: Any) -> None:
