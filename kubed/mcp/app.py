@@ -30,7 +30,12 @@ from fastmcp.server.middleware import Middleware
 from pydantic import BaseModel
 from starlette.routing import WebSocketRoute
 
-from ._builtins import DeliverySettings, ServingSettings, _builtin_components
+from ._builtins import (
+    DeliverySettings,
+    ServingSettings,
+    StoreSettings,
+    _builtin_components,
+)
 from ._config import Config, LoadedConfig, Source, load_config
 from ._handshake import _Describe
 from ._shutdown import _listen_ender, _stop_hook
@@ -580,6 +585,14 @@ class QuickMCP:
         read-only, as ``config`` is."""
         return self._config_sources
 
+    @property
+    def store_prefix(self) -> str:
+        """The base prefix of every key and channel the server's store writes:
+        ``store.prefix``, else the server's name. Read-only."""
+        return cast(StoreSettings, self._provided[StoreSettings]).prefix or (
+            self.server.name
+        )
+
     @_signed_as(FastMCP.resource)
     def resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
         """FastMCP's ``resource``, with its signature, given what it is given (APP-4),
@@ -886,10 +899,12 @@ class QuickMCP:
         call only what lives until shutdown resolves: a singleton, an instance, an
         override or a config section. Inside a call it shares the call's transients.
 
-        Resolve while the server serves, on its loop: a ``Store`` resolved before
-        ``run()`` or on another loop is bound to that loop. A task spawned inside a
-        tool inherits the call, so ``resolve`` there sees that call's transients: spawn
-        work through Docket, or resolve singletons only.
+        A ``Store`` resolved before ``run()`` or on another loop is bound to no loop:
+        it asks its engine for the running loop's client on each operation. On the
+        ``memory`` engine each event loop has its own records, so what a loop wrote is
+        gone with that loop. A task spawned inside a tool inherits the call, so
+        ``resolve`` there sees that call's transients: spawn work through Docket, or
+        resolve singletons only.
         """
         call = _CALL.get()
         if call is None or call.container is not self._container:

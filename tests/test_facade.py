@@ -306,7 +306,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
-        ("kubed.mcp.store", set(), {"_builtins", "entrypoints"}),
+        ("kubed.mcp.store", set(), {"_builtins", "entrypoints", "redis"}),
         ("kubed.mcp.bus", set(), {"_builtins", "store", "entrypoints"}),
         ("kubed.mcp.entrypoints", set(), set()),
     ],

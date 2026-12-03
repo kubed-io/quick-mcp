@@ -33,9 +33,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The store and the bus (kubed.mcp.store, kubed.mcp.bus): redis for redis://, burner-redis
-# for memory://. The range is the one pydocket and fastmcp-tasks take, so the two share one
-# install.
+# The store and the bus (kubed.mcp.store, kubed.mcp.bus): redis for the redis engine,
+# burner-redis for memory. The range is the one pydocket and fastmcp-tasks take, so the
+# two share one install.
 store = [
   "redis>=6.2,!=8.1.0,<9",
   "burner-redis>=0.1.7,<0.2",
@@ -91,7 +91,6 @@ Changelog = "https://github.com/kubed-io/quick-mcp/blob/main/CHANGELOG.md"
 [project.entry-points."stores.mcp.kubed.io"]
 memory = "kubed.mcp.store:MemoryEngine"
 redis = "kubed.mcp.store:RedisEngine"
-rediss = "kubed.mcp.store:RedisEngine"
 
 [project.entry-points."loaders.mcp.kubed.io"]
 file = "kubed.mcp.plugins:LocalLoader"

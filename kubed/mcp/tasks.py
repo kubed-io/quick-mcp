@@ -1,4 +1,4 @@
-"""Background tasks on the store's URL: ``TasksComponent`` runs FastMCP's extension.
+"""Background tasks beside the store: ``TasksComponent`` runs FastMCP's extension.
 
 The protocol, the ``tasks/*`` methods and the worker are FastMCP's; this module only
 gives the extension its arguments from the ``tasks`` section. It imports no
@@ -25,11 +25,12 @@ from pydantic import BaseModel, SecretStr, field_validator
 
 from mcp.shared.exceptions import MCPError
 
-from ._builtins import StoreSettings, _checked
+from ._builtins import StoreSettings
 from ._config import Config, Field, config
 from .components import Component
 from .container import SINGLETON, WORKER, Recipe, name_of
 from .protocol import INTERNAL_ERROR
+from .redis import RedisSettings
 
 if TYPE_CHECKING:
     from docket import Docket
@@ -57,18 +58,32 @@ _FASTMCP_CHECKED = "fastmcp 4.2.6, fastmcp-tasks 4.2.6, pydocket 0.33.2"
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
 
 
+def _docket_scheme(url: str) -> str:
+    """The tasks URL's scheme, one Docket takes: ``memory``, ``redis`` or ``rediss``."""
+    scheme = url.partition("://")[0].lower() if "://" in url else ""
+    if scheme not in ("memory", "redis", "rediss"):
+        raise ValueError(
+            f"unknown scheme {scheme!r}; use memory://, redis:// or rediss://"
+        )
+    return scheme
+
+
 @config("tasks")
 class TasksSettings(Config):
     """How background tasks run: the Docket they keep their state in, and its worker.
 
-    The URL and prefix default to the store's, with ``-tasks`` after the prefix so
-    Docket's keys stay apart from the store's on a shared Redis. Each value is given to
-    FastMCP's ``TasksExtension`` explicitly, so ``FASTMCP_DOCKET_*`` is never read.
+    The URL defaults to ``redis.url`` under the ``redis`` store engine, else
+    ``memory://``, and the name to ``<store_prefix>-tasks``, so Docket's keys stay apart
+    from the store's on a shared Redis. Each value is given to FastMCP's
+    ``TasksExtension`` explicitly, so ``FASTMCP_DOCKET_*`` is never read.
     """
 
     url: SecretStr | None = Field(
         None,
-        doc="The tasks' engine, memory:// or redis://; the store's url when unset.",
+        doc=(
+            "The tasks' engine, memory:// or redis://; redis.url with the redis store "
+            "engine, else memory://, when unset."
+        ),
         env="TASKS_URL",
         arg="--tasks-url",
     )
@@ -110,7 +125,7 @@ class TasksSettings(Config):
     @classmethod
     def _known_scheme(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None:
-            _checked(value.get_secret_value())
+            _docket_scheme(value.get_secret_value())
         return value
 
 
@@ -365,7 +380,8 @@ def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:
 
 
 class TasksComponent(Component):
-    """Runs FastMCP's ``TasksExtension`` on the ``tasks`` section's URL."""
+    """Runs FastMCP's ``TasksExtension`` on the ``tasks`` section's URL, or its
+    default."""
 
     section = TasksSettings
 
@@ -386,10 +402,16 @@ class TasksComponent(Component):
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         settings = cast("TasksSettings", section)
         store = cast("StoreSettings", mcp._provided[StoreSettings])
-        url = (settings.url or store.url).get_secret_value()
-        name = settings.name or f"{store.prefix or mcp.server.name}-tasks"
+        if settings.url is not None:
+            url = settings.url.get_secret_value()
+        elif store.engine == "redis":
+            redis = cast("RedisSettings", mcp._provided[RedisSettings])
+            url = redis.url.get_secret_value()
+        else:
+            url = "memory://"
+        name = settings.name or f"{mcp.store_prefix}-tasks"
         key = settings.encryption_key
-        if name == (store.prefix or mcp.server.name):
+        if name == mcp.store_prefix:
             raise ValueError(
                 "TASKS_NAME and STORE_PREFIX name the same prefix: Docket's keys "
                 "would sit under the store's"

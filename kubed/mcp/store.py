@@ -1,9 +1,10 @@
-"""A store of JSON values, on ``memory://`` or ``redis://``.
+"""A store of JSON values, on the engine the ``store`` section names.
 
-A ``Store`` keeps one JSON value per key, every key under the store's prefix, on
-burner-redis (``memory://``) or a Redis server (``redis://``, ``rediss://``). It
-imports no engine at module level: the engine's module is imported when a ``Store`` is
-built, and needs ``kubed-mcp[store]``.
+A ``Store`` keeps one JSON value per key, every key under the store's prefix, on an
+engine of the entry-point group ``stores.mcp.kubed.io``: ``memory`` (burner-redis, in
+the process) or ``redis`` (the server's ``Redis``). It imports no engine at module
+level: the engine's module is imported when a ``Store`` is built, and needs
+``kubed-mcp[store]``.
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ import re
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, ClassVar
 
-from ._builtins import StoreSettings, _scheme
+from ._builtins import StoreSettings
 from .entrypoints import Group, Implementations
+from .redis import Redis
 
 __all__ = [
     "STORES",
@@ -36,9 +38,9 @@ __all__ = [
 
 _log = logging.getLogger("kubed.mcp.store")
 
-# One memory engine per URL and event loop: burner-redis is loop-affine, so an engine
-# is never handed to a loop it was not made on.
-_engines: dict[tuple[str, int], tuple[asyncio.AbstractEventLoop, Any]] = {}
+# One burner-redis per event loop, process-wide, keyed by id(loop): burner-redis is
+# loop-affine, so a client is never handed to a loop it was not made on.
+_engines: dict[int, tuple[asyncio.AbstractEventLoop, Any]] = {}
 
 _TRIES = 10
 
@@ -97,91 +99,117 @@ class StoreConflict(RuntimeError):
     """An update lost to another writer on every try."""
 
 
-def _masked(url: str) -> str:
-    """``url`` with its credentials hidden, for a message: the whole userinfo, and a
-    query value named ``username`` or ending in ``password``, become ``***``."""
-    scheme, sep, rest = url.partition("://")
-    if not sep or scheme == "memory":
-        return url
-    if "@" in rest:
-        # Up to the last "@" is userinfo, whatever it holds: a password may carry an
-        # unescaped "/", "?" or "#".
-        authority, tail = "***@", rest.rpartition("@")[2]
-        end = next((i for i, c in enumerate(tail) if c in "/?#"), len(tail))
-        authority, tail = authority + tail[:end], tail[end:]
-    else:
-        end = next((i for i, c in enumerate(rest) if c in "/?#"), len(rest))
-        authority, tail = rest[:end], rest[end:]
-    path, mark, query = tail.partition("?")
-    query = re.sub(r"(?i)((?:^|&)(?:[^&=]*password|username)=)[^&#]*", r"\1***", query)
-    return f"{scheme}://{authority}{path}{mark}{query}"
-
-
 class Engine:
-    """What a store engine is: the client a ``Store`` and ``Bus`` talk to.
+    """What a store engine is: the clients a ``Store`` and ``Bus`` talk to.
 
     A distribution registers a subclass in the entry-point group
-    ``stores.mcp.kubed.io``, named by each of its ``schemes``.
+    ``stores.mcp.kubed.io``, under the name ``store.engine`` takes. The container
+    builds it, so its ``__init__`` takes what it needs by annotation.
     """
 
-    schemes: tuple[str, ...] = ()
-    # True when each ``Store`` owns its client and closes it on exit; the store then
-    # guards that client's errors as redis-py's, so it must be a redis-py client.
-    closes: bool = False
+    # True when the clients are redis-py's: their errors are guarded, and the store is
+    # pinged when it is entered.
+    remote: ClassVar[bool] = False
 
     @classmethod
     def check(cls) -> None:
         """Import what the engine needs, or raise ``ImportError``."""
 
-    @classmethod
-    async def open(cls, url: str) -> Any:
-        """The client for ``url``."""
-        raise NotImplementedError
+    async def client(self) -> Any:
+        """The running event loop's client."""
+        raise NotImplementedError(
+            f"{type(self).__qualname__} has no client(): "
+            "a stores.mcp.kubed.io engine implements client()"
+        )
+
+    async def subscriber(self) -> Any:
+        """The running event loop's client for subscriptions; ``client()`` unless the
+        engine keeps a second one."""
+        return await self.client()
+
+    @property
+    def where(self) -> str:
+        """Where the engine keeps its values, for a message: never a credential."""
+        return type(self).__name__
 
 
 class MemoryEngine(Engine):
-    """The shared burner-redis of this event loop, one per URL."""
+    """The process's burner-redis, one per event loop, shared by every store."""
 
-    schemes = ("memory",)
+    def __init__(self) -> None:
+        pass
 
     @classmethod
     def check(cls) -> None:
         import burner_redis  # noqa: F401
 
-    @classmethod
-    async def open(cls, url: str) -> Any:
+    async def client(self) -> Any:
         import burner_redis
 
         for key, (loop, client) in list(_engines.items()):
-            if loop.is_closed():
-                del _engines[key]
+            if loop.is_closed() and _engines.pop(key, None) is not None:
                 with contextlib.suppress(Exception):
                     await client.aclose()
         running = asyncio.get_running_loop()
-        entry = _engines.get((url, id(running)))
+        entry = _engines.get(id(running))
         if entry is None or entry[0] is not running:
-            entry = _engines[(url, id(running))] = (running, burner_redis.BurnerRedis())
+            entry = _engines[id(running)] = (running, burner_redis.BurnerRedis())
         return entry[1]
+
+    @property
+    def where(self) -> str:
+        return "memory"
 
 
 class RedisEngine(Engine):
-    """A new ``redis.asyncio`` client, which the caller closes."""
+    """The clients of the server's ``Redis``, which the ``Redis`` owns and closes."""
 
-    schemes = ("redis", "rediss")
-    closes = True
+    remote = True
+
+    def __init__(self, redis: Redis) -> None:
+        self._redis = redis
 
     @classmethod
     def check(cls) -> None:
         import redis.asyncio  # noqa: F401
 
-    @classmethod
-    async def open(cls, url: str) -> Any:
-        import redis.asyncio
+    async def client(self) -> Any:
+        return await self._redis.client()
 
-        try:
-            return redis.asyncio.Redis.from_url(url)
-        except ValueError:  # redis-py's text can quote part of the password
-            raise ValueError(f"the store URL {_masked(url)} can't be read") from None
+    async def subscriber(self) -> Any:
+        return await self._redis.subscriber()
+
+    @property
+    def where(self) -> str:
+        return self._redis.address
+
+
+@asynccontextmanager
+async def _guarded(engine: Engine, noun: str) -> AsyncIterator[None]:
+    """On a remote engine, turn its server being unreachable into ``StoreUnavailable``,
+    naming ``engine.where`` and the error's type, and carrying none of its text. Every
+    other error, and every error of an engine that is not remote, passes through."""
+    try:
+        yield
+    except Exception as error:
+        if engine.remote:
+            from redis.exceptions import (
+                ConnectionError,
+                MaxConnectionsError,
+                TimeoutError,
+            )
+
+            if isinstance(error, MaxConnectionsError):
+                raise StoreUnavailable(
+                    f"the {noun} at {engine.where} has no free connection: "
+                    "the pool is full"
+                ) from None
+            if isinstance(error, ConnectionError | TimeoutError):
+                raise StoreUnavailable(
+                    f"the {noun} at {engine.where} can't be reached: "
+                    f"{type(error).__name__}"
+                ) from None
+        raise
 
 
 def _dist_of(engine: type) -> str:
@@ -197,18 +225,16 @@ def _dist_of(engine: type) -> str:
 STORES = Group(
     "stores.mcp.kubed.io",
     base=Engine,
-    scheme_attr="schemes",
     required=True,
     distribution="kubed-mcp",
 )
 
 
 async def _make_store(
-    engines: Implementations[Engine], *, url: str, prefix: str
+    engines: Implementations[Engine], *, engine: str, prefix: str
 ) -> Store:
     """The server's ``Store``: its engine built by the container (ENT-1, ENT-10)."""
-    _scheme(url)
-    return Store(url, prefix=prefix, engine=await engines.load_url(url))
+    return Store(await engines.load(engine), prefix=prefix)
 
 
 def _ex(ttl: float | None) -> int | None:
@@ -265,21 +291,24 @@ def _dump(key: str, value: Any, noun: str = "value") -> bytes:
 
 
 class Store:
-    """JSON values by key, under ``prefix``, on the engine ``url`` names.
+    """JSON values by key, under ``prefix``, on ``engine``.
 
-    Enter it with ``async with`` to open the client. Two stores on one ``memory://`` URL
-    share records; on ``redis://`` each owns its connection.
+    Enter it with ``async with``: on a remote engine that pings the server. Every
+    operation asks the engine for the running loop's client, so a store built on one
+    loop works on another. It owns no client and closes none. Two stores on one engine
+    and prefix share records; on ``memory`` every engine of a loop shares one
+    burner-redis.
     """
 
     DELETE: Any = _Sentinel("Store.DELETE")
     KEEP: Any = _Sentinel("Store.KEEP")
 
-    def __init__(self, url: str, *, prefix: str, engine: Engine | None = None) -> None:
-        _scheme(url)
-        engine = engine if engine is not None else STORES.for_url(url)
-        kind = engine if isinstance(engine, type) else type(engine)
+    def __init__(self, engine: Engine, *, prefix: str) -> None:
+        if not isinstance(engine, Engine):
+            raise TypeError(f"Store takes an Engine, got {type(engine).__name__}")
+        kind = type(engine)
         try:
-            engine.check()
+            kind.check()
         except ImportError as error:
             if kind.__module__ == __name__:
                 raise ImportError("the store needs kubed-mcp[store]") from None
@@ -288,57 +317,21 @@ class Store:
                 f"can't import {error.name or 'a dependency'}"
             ) from None
         self._engine = engine
-        self._url = url
         self._prefix = prefix
-        self._closes = engine.closes
-        self._client: Any = None
         self._reported: set[str] = set()
 
     async def __aenter__(self) -> Store:
-        async with self._guard():
-            self._client = await self._engine.open(self._url)
-            if self._closes:
-                try:
-                    await self._client.ping()
-                except BaseException:
-                    await self._close()
-                    raise
+        if self._engine.remote:
+            async with _guarded(self._engine, "store"):
+                await (await self._conn()).ping()
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        await self._close()
+        """Closes nothing: the engine owns its clients."""
 
-    async def _close(self) -> None:
-        client, self._client = self._client, None
-        if client is not None and self._closes:
-            with contextlib.suppress(Exception):
-                await client.aclose()
-
-    @asynccontextmanager
-    async def _guard(self) -> AsyncIterator[None]:
-        """Turn the server being unreachable into ``StoreUnavailable``, naming the host
-        and the error's type, and carrying none of its text."""
-        try:
-            yield
-        except Exception as error:
-            if self._closes:
-                from redis.exceptions import (
-                    ConnectionError,
-                    MaxConnectionsError,
-                    TimeoutError,
-                )
-
-                if isinstance(error, MaxConnectionsError):
-                    raise StoreUnavailable(
-                        f"the store at {_masked(self._url)} has no free connection: "
-                        "the pool is full; raise it with ?max_connections=N on the URL"
-                    ) from None
-                if isinstance(error, ConnectionError | TimeoutError):
-                    raise StoreUnavailable(
-                        f"the store at {_masked(self._url)} can't be reached: "
-                        f"{type(error).__name__}"
-                    ) from None
-            raise
+    async def _conn(self) -> Any:
+        """The engine's client for the running loop."""
+        return await self._engine.client()
 
     def _full(self, key: str) -> str:
         return f"{self._prefix}:{key}"
@@ -359,8 +352,8 @@ class Store:
     async def get(self, key: str) -> Any:
         """The value at ``key``, or None when there is none or it isn't JSON."""
         full = self._full(_key(key))
-        async with self._guard():
-            raw = await self._client.get(full)
+        async with _guarded(self._engine, "store"):
+            raw = await (await self._conn()).get(full)
         return self._read(key, raw)
 
     async def get_many(self, keys: Iterable[str]) -> list[Any]:
@@ -368,16 +361,16 @@ class Store:
         keys = [_key(key) for key in keys]
         if not keys:
             return []
-        async with self._guard():
-            raws = await self._client.mget(*(self._full(key) for key in keys))
+        async with _guarded(self._engine, "store"):
+            raws = await (await self._conn()).mget(*(self._full(key) for key in keys))
         return [self._read(key, raw) for key, raw in zip(keys, raws, strict=True)]
 
     async def _notify(self, key: str) -> None:
         """Publish ``{"key": key}`` on ``changed:<key>``, as ``Bus.publish`` does.
         A failure is logged by its type, never raised: the write already stood."""
         try:
-            async with self._guard():
-                await self._client.publish(
+            async with _guarded(self._engine, "store"):
+                await (await self._conn()).publish(
                     _channel(self._prefix, f"changed:{key}"),
                     _dump(key, {"key": key}, "message"),
                 )
@@ -395,11 +388,11 @@ class Store:
         full = self._full(_key(key))
         ex = _ex(ttl)
         data = _dump(key, value)
-        async with self._guard():
+        async with _guarded(self._engine, "store"):
             if ex is None:
-                await self._client.set(full, data)
+                await (await self._conn()).set(full, data)
             else:
-                await self._client.set(full, data, ex=ex)
+                await (await self._conn()).set(full, data, ex=ex)
         if notify:
             await self._notify(key)
 
@@ -408,8 +401,8 @@ class Store:
         publish on ``changed:<key>``; a failed notify is logged, never raised, and
         the delete stands."""
         full = self._full(_key(key))
-        async with self._guard():
-            removed = bool(await self._client.delete(full))
+        async with _guarded(self._engine, "store"):
+            removed = bool(await (await self._conn()).delete(full))
         if removed and notify:
             await self._notify(key)
         return removed
@@ -439,8 +432,8 @@ class Store:
         full = self._full(_key(key))
         ex = _ex(ttl)
         for _ in range(_TRIES):
-            async with self._guard():
-                raw = await self._client.get(full)
+            async with _guarded(self._engine, "store"):
+                raw = await (await self._conn()).get(full)
             value = self._read(key, raw)
             if value is None and not create:
                 return None
@@ -460,8 +453,8 @@ class Store:
                 op, data = "set", _dump(key, result)
             expect = (b"0", b"") if raw is None else (b"1", raw)
             argv = (*expect, op, data, "" if ex is None else str(ex))
-            async with self._guard():
-                done = await self._client.eval(_CAS, 1, full, *argv)
+            async with _guarded(self._engine, "store"):
+                done = await (await self._conn()).eval(_CAS, 1, full, *argv)
             if done == 1:
                 if notify:
                     await self._notify(key)
@@ -475,10 +468,10 @@ class Store:
         when there was a key."""
         full = self._full(_key(key))
         ex = _ex(ttl)
-        async with self._guard():
+        async with _guarded(self._engine, "store"):
             if ex is None:
-                return await self._client.eval(_PERSIST, 1, full) == 1
-            return bool(await self._client.expire(full, ex))
+                return await (await self._conn()).eval(_PERSIST, 1, full) == 1
+            return bool(await (await self._conn()).expire(full, ex))
 
     async def keys(self, prefix: str = "") -> AsyncIterator[str]:
         """The keys that start with ``prefix``, without the store's prefix, each once.
@@ -488,8 +481,8 @@ class Store:
         match = f"{_glob(self._prefix)}:{_glob(prefix)}*"
         cut = len(self._prefix) + 1
         seen: set[str] = set()
-        async with self._guard():
-            async for raw in self._client.scan_iter(match=match):
+        async with _guarded(self._engine, "store"):
+            async for raw in (await self._conn()).scan_iter(match=match):
                 name = (raw.decode() if isinstance(raw, bytes) else raw)[cut:]
                 if name not in seen:
                     seen.add(name)
