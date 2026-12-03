@@ -652,7 +652,7 @@ def who_of_request(request):
     return {"X-Who": request.query_params["who"], "x-pin": None}
 
 
-def carried_tool(mcp, seen=None):
+def carried_tool(mcp):
     @mcp.tool(task=True)
     async def who() -> dict:
         headers = (request_values() or ({}, {}))[1]
