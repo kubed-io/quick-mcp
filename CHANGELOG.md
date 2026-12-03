@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** `serving.log_level` is gone: set `logging.level` (`LOG_LEVEL`, `--log-level`, a `logging:` file key). `run()` sets logging up as the new `logging` section says, gives uvicorn `log_config=None` so its lines take the server's handler and format, and refuses `log_level` and a `uvicorn_config` holding `log_config` or `log_level`.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

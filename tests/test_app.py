@@ -599,7 +599,7 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
             },
             "logging": {"level": "DEBUG"},
         },
-    ).run(uvicorn_config={"log_config": None})
+    ).run()
     assert seen == [([], True)]
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True

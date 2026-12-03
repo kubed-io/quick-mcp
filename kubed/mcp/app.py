@@ -197,13 +197,18 @@ def _refuse_serving_options(
                 f"run() takes no {key!r}: {_set_it(logging_, 'logging', 'level')}"
             )
     uvicorn_config = http_options.get("uvicorn_config")
-    if isinstance(uvicorn_config, Mapping) and (
-        "timeout_graceful_shutdown" in uvicorn_config
-    ):
-        raise TypeError(
-            "run() takes no uvicorn_config['timeout_graceful_shutdown']: "
-            f"{_set_it(serving, 'serving', 'graceful_timeout')}"
-        )
+    if isinstance(uvicorn_config, Mapping):
+        if "timeout_graceful_shutdown" in uvicorn_config:
+            raise TypeError(
+                "run() takes no uvicorn_config['timeout_graceful_shutdown']: "
+                f"{_set_it(serving, 'serving', 'graceful_timeout')}"
+            )
+        for key in ("log_config", "log_level"):
+            if key in uvicorn_config:
+                raise TypeError(
+                    f"run() takes no uvicorn_config[{key!r}]: "
+                    f"{_set_it(logging_, 'logging', 'level')}"
+                )
 
 
 def _set_it(section: BaseModel, key: str, field: str) -> str:
@@ -729,7 +734,8 @@ class QuickMCP:
 
         ``http_options`` go to FastMCP's HTTP transport (``path``, ``middleware``,
         ``uvicorn_config``) and are not used on stdio. On HTTP, ``uvicorn_config``
-        gets ``timeout_graceful_shutdown`` from ``serving.graceful_timeout``, and
+        gets ``timeout_graceful_shutdown`` from ``serving.graceful_timeout`` and
+        ``log_config`` None, so uvicorn's lines take the server's handler, and
         ``middleware`` gets the listen-ender first, ahead of the caller's: when the
         server begins to stop, open ``subscriptions/listen`` streams end cleanly
         while other requests get the timeout to finish. The log level is never
@@ -741,7 +747,8 @@ class QuickMCP:
         Raises:
             TypeError: ``http_options`` holds a serving setting, ``transport``,
                 ``host``, ``port``, ``log_level`` or ``show_banner``, or a
-                ``uvicorn_config`` holding ``timeout_graceful_shutdown``: those are
+                ``uvicorn_config`` holding ``timeout_graceful_shutdown``,
+                ``log_config`` or ``log_level``: those are
                 the config's, and nothing runs.
         """
         serving = cast(ServingSettings, self._provided[ServingSettings])
@@ -763,6 +770,8 @@ class QuickMCP:
                     "uvicorn_config": {
                         **(http_options.get("uvicorn_config") or {}),
                         "timeout_graceful_shutdown": serving.graceful_timeout,
+                        # the one handler on root writes uvicorn's lines too
+                        "log_config": None,
                     },
                     "middleware": [
                         _listen_ender(stop),

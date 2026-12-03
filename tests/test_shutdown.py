@@ -28,6 +28,7 @@ import pytest
 import uvicorn
 
 SERVER = Path(__file__).with_name("shutdown_server.py")
+LOG_SERVER = Path(__file__).with_name("log_server.py")
 VERSION = "2026-07-28"
 META = {
     "io.modelcontextprotocol/protocolVersion": VERSION,
@@ -66,13 +67,13 @@ class Served:
 
 
 @contextmanager
-def served(*args: str, **env: str) -> Iterator[Served]:
-    """The server, serving, with ``env`` over the HTTP basics; killed if left running."""
+def served(*args: str, script: Path = SERVER, **env: str) -> Iterator[Served]:
+    """``script``, serving, with ``env`` over the HTTP basics; killed if left running."""
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     process = subprocess.Popen(
-        [sys.executable, str(SERVER), *args],
+        [sys.executable, str(script), *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

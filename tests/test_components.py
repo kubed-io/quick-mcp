@@ -299,7 +299,7 @@ def test_run_reads_host_and_port_from_environ(ran) -> None:
             "port": 9001,
             "show_banner": False,
             "path": "/mcp",
-            "uvicorn_config": {"timeout_graceful_shutdown": 15},
+            "uvicorn_config": {"timeout_graceful_shutdown": 15, "log_config": None},
         }
     ]
 
@@ -315,7 +315,10 @@ def test_run_reads_host_and_port_from_environ(ran) -> None:
 )
 def test_run_gives_uvicorn_the_graceful_timeout(ran, environ, argv, timeout) -> None:
     QuickMCP("t", environ={"TRANSPORT": "http", **environ}, argv=argv).run()
-    assert ran[0]["uvicorn_config"] == {"timeout_graceful_shutdown": timeout}
+    assert ran[0]["uvicorn_config"] == {
+        "timeout_graceful_shutdown": timeout,
+        "log_config": None,
+    }
 
 
 def test_the_graceful_timeout_is_never_negative() -> None:
@@ -324,14 +327,14 @@ def test_the_graceful_timeout_is_never_negative() -> None:
 
 
 def test_run_keeps_the_callers_other_uvicorn_config(ran) -> None:
-    given = {"log_config": None, "ws": "none"}
+    given = {"ws": "none"}
     QuickMCP("t", environ={"TRANSPORT": "http"}).run(uvicorn_config=given)
     assert ran[0]["uvicorn_config"] == {
         "log_config": None,
         "ws": "none",
         "timeout_graceful_shutdown": 15,
     }
-    assert given == {"log_config": None, "ws": "none"}
+    assert given == {"ws": "none"}
 
 
 def test_the_listen_ender_comes_ahead_of_the_callers_middleware(ran) -> None:
@@ -445,7 +448,7 @@ def test_run_refuses_uvicorns_graceful_timeout_before_it_does_anything(
     mcp = QuickMCP("t", environ={**environ, "LOG_LEVEL": "DEBUG"})
     level = root_logging.level
     with pytest.raises(TypeError) as caught:
-        mcp.run(uvicorn_config={"log_config": None, "timeout_graceful_shutdown": 1})
+        mcp.run(uvicorn_config={"timeout_graceful_shutdown": 1})
     assert str(caught.value) == (
         "run() takes no uvicorn_config['timeout_graceful_shutdown']: set "
         "serving.graceful_timeout in the config (GRACEFUL_TIMEOUT, --graceful-timeout, "

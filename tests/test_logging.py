@@ -8,6 +8,7 @@ import sys
 from typing import Literal
 
 import pytest
+from fastmcp import Context
 
 from kubed.mcp import (
     Field,
@@ -344,3 +345,91 @@ def test_all_three_held_loggers_stay_at_info(logs_kept) -> None:
 def test_a_blank_filter_name_is_a_value_error(logs_kept) -> None:
     with pytest.raises(ValueError):
         LOGS.filter("", logging.Filter())
+
+
+# -- run() ---------------------------------------------------------------------
+
+
+def test_run_gives_uvicorn_no_log_config(monkeypatch, logs_kept) -> None:
+    seen = []
+
+    async def serve(self, sockets=None) -> None:
+        seen.append((self.config.log_config, self.config.log_level))
+
+    monkeypatch.setattr("uvicorn.Server.serve", serve)
+    QuickMCP("t", config={"serving": {"transport": "http", "port": 0}}).run()
+    assert seen == [(None, None)]
+
+
+@pytest.mark.parametrize("key", ["log_config", "log_level"])
+def test_run_refuses_uvicorns_logging(ran, key) -> None:
+    with pytest.raises(
+        TypeError,
+        match=rf"run\(\) takes no uvicorn_config\['{key}'\]: set logging\.level",
+    ):
+        QuickMCP("t", environ={"TRANSPORT": "http"}).run(uvicorn_config={key: None})
+    assert ran == []
+
+
+def test_run_adds_a_handler_only_to_a_bare_root(ran, root_logging, logs_kept) -> None:
+    kept = list(root_logging.handlers)
+    QuickMCP("t", environ={"LOG_LEVEL": "DEBUG"}).run()
+    assert root_logging.level == logging.DEBUG and root_logging.handlers == kept
+    root_logging.handlers = []
+    QuickMCP("t", environ={"LOG_LEVEL": "WARNING"}).run()
+    assert root_logging.level == logging.WARNING and len(root_logging.handlers) == 1
+
+
+def test_run_applies_the_policy(ran, logs_kept) -> None:
+    QuickMCP("t", environ={"LOG_LEVEL": "DEBUG"}).run()
+    assert logging.getLogger("httpx").level == logging.NOTSET
+    assert logging.getLogger(HELD).level == logging.INFO
+
+
+@pytest.mark.integration
+def test_uvicorns_lines_take_the_format_on_stderr() -> None:
+    from test_shutdown import LOG_SERVER, _post, served
+
+    with served(
+        script=LOG_SERVER, LOG_LEVEL="DEBUG", PYTHONWARNINGS="ignore"
+    ) as server:
+        response = _post(
+            server.port,
+            "tools/call",
+            {"name": "echo", "arguments": {"secret": "pw"}},
+            **{"Mcp-Name": "echo"},
+        )
+        assert response.status == 200
+        response.read()
+        _, err = server.stop()
+    assert re.search(r"Z INFO uvicorn.error: Uvicorn running on", err), err
+    assert re.search(r'Z INFO uvicorn.access: .*"POST /mcp', err), err
+    assert "kubed.logs: wrote" in err and "pw" not in err
+    assert all(re.match(r"\d{4}-\d\d-\d\dT", line) for line in err.splitlines()), err
+
+
+def test_a_servers_records_never_reach_the_client(logs_kept) -> None:
+    import asyncio
+
+    from fastmcp import Client
+
+    mcp = QuickMCP("t", environ={})
+    LOGS._setup(LoggingSettings(level="DEBUG"), replace_root=False)
+
+    @mcp.tool
+    async def echo(ctx: Context) -> str:
+        await ctx.info("told")
+        logging.getLogger("kubed.logs").info("wrote")
+        return "ok"
+
+    got: list[str] = []
+
+    async def handler(message) -> None:
+        got.append(message.data["msg"])
+
+    async def call() -> None:
+        async with Client(mcp.server, log_handler=handler) as client:
+            await client.call_tool("echo", {})
+
+    asyncio.run(call())
+    assert got == ["told"]
