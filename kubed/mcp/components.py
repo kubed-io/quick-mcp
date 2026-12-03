@@ -46,6 +46,9 @@ class Component:
     - ``start(section)`` runs each time serving starts, in that order, before the
       server's own ``lifespan``. One that raises stops the components already started,
       in reverse, and fails the boot;
+    - ``health(section)`` and ``ready(section)`` are what the component reports on
+      ``/health`` and ``/ready``; ``health_model`` is the model ``health()`` returns,
+      and ``name`` the key it is reported under, ahead of its section's;
     - ``stop()`` runs when serving ends, in reverse, after the server's ``lifespan``.
       Every stop runs: one that raises an ``Exception`` is logged at error by its
       type, never raised. Anything else, a cancellation, is raised once every stop
@@ -59,7 +62,7 @@ class Component:
 
     section: ClassVar[type[BaseModel] | None] = None
     # What ``/health`` and ``/ready`` key the component by, ahead of its section's key.
-    name: ClassVar[str | None] = None
+    name: str | None = None
     # The model ``health()`` returns, so the OpenAPI document types the component.
     health_model: ClassVar[type[BaseModel] | None] = None
 

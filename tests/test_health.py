@@ -338,3 +338,78 @@ def test_the_probes_answer_without_a_token_under_auth() -> None:
     with TestClient(_server(auth=auth).server.http_app()) as client:
         codes = [client.get(path).status_code for path in ("/started", "/health", "/ready")]
     assert codes == [200, 200, 200]
+
+
+def test_a_failed_component_matches_its_typed_document() -> None:
+    from jsonschema import Draft202012Validator
+
+    class Both(Backend):
+        def health(self, section):
+            raise RuntimeError
+
+    mcp = _server(Both())
+    doc = anyio.run(OpenAPI(mcp).document)
+    validate(doc)
+    with TestClient(mcp.server.http_app()) as client:
+        body = client.get("/health").json()
+    assert body["components"]["backend"] == {"status": "failed", "detail": None}
+    schema = {"components": doc["components"], "$ref": "#/components/schemas/Health"}
+    Draft202012Validator(schema).validate(body)
+
+
+def test_a_route_that_is_not_http_on_a_probe_path_is_the_clash_error() -> None:
+    from starlette.routing import WebSocketRoute
+
+    mcp = _server()
+
+    async def socket(websocket):
+        raise AssertionError
+
+    mcp.server._additional_http_routes.append(WebSocketRoute("/health", socket))
+    with (
+        pytest.raises(ValueError, match="is served twice"),
+        TestClient(mcp.server.http_app()),
+    ):
+        pass
+
+
+def test_a_key_is_never_a_raw_field_name() -> None:
+    class _Private(Component):
+        def health(self, section):
+            return {"n": 1}
+
+    class Shadow(Component):
+        name = "model_dump"
+
+        def health(self, section):
+            return {"n": 2}
+
+    mcp = _server(_Private(), Shadow())
+    doc = anyio.run(OpenAPI(mcp).document)
+    validate(doc)
+    names = doc["components"]["schemas"]["HealthComponents"]["properties"]
+    assert {"_Private", "model_dump"} <= set(names)
+    with TestClient(mcp.server.http_app()) as client:
+        got = client.get("/health").json()["components"]
+    assert got["_Private"] == {"n": 1}
+    assert got["model_dump"] == {"n": 2}
+
+
+def test_a_component_may_set_its_name_per_instance() -> None:
+    first, second = Unnamed(), Unnamed()
+    first.name, second.name = "east", "west"
+    with TestClient(_server(first, second).server.http_app()) as client:
+        got = client.get("/health").json()["components"]
+    assert {"east", "west"} <= set(got)
+
+
+def test_health_reads_the_version_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kubed.mcp import openapi
+
+    calls = []
+    real = openapi._about
+    monkeypatch.setattr(openapi, "_about", lambda d: calls.append(1) or real(d))
+    with TestClient(_server().server.http_app()) as client:
+        for _ in range(3):
+            client.get("/health")
+    assert len(calls) <= 1

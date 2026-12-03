@@ -38,6 +38,13 @@ class Ready(BaseModel):
     components: dict[str, Readiness]
 
 
+class ComponentFailed(BaseModel):
+    """What ``/health`` reports for a component whose ``health()`` failed."""
+
+    status: Literal["failed"]
+    detail: None = None
+
+
 def _keys(
     parts: Sequence[tuple[Component, BaseModel | None]],
 ) -> list[tuple[str, Component, BaseModel | None]]:
@@ -62,9 +69,14 @@ def _keys(
 
 def _health_model(keyed: Mapping[str, type[BaseModel] | None]) -> type[BaseModel]:
     """The ``/health`` answer: a ``components`` model with an optional field per key."""
+    # A key is only ever an alias: as a field name it could be private or shadow a
+    # model attribute. A failed component reports ``ComponentFailed``, not its model.
     fields: dict[str, Any] = {
-        key: ((model if model is not None else dict[str, Any]) | None, None)
-        for key, model in keyed.items()
+        f"c{n}": (
+            (model if model is not None else dict[str, Any]) | ComponentFailed | None,
+            Field(None, alias=key),
+        )
+        for n, (key, model) in enumerate(keyed.items())
     }
     components = create_model(
         "HealthComponents",
@@ -90,13 +102,17 @@ class _Health:
         self._cached: tuple[int, dict[str, Any]] | None = None
         self._ended = 0.0
         self._runs = 0
-
-    def report(self) -> dict[str, Any]:
         from .openapi import _about
 
-        mcp = self._mcp
         given = mcp.server.version if mcp._versioned else None
-        version = given or _about(mcp.distribution).version or "0.0.0"
+        self._version = given or _about(mcp.distribution).version or "0.0.0"
+
+    def reset(self) -> None:
+        """Forgets the last answer, so a new lifespan answers from its own."""
+        self._cached = None
+
+    def report(self) -> dict[str, Any]:
+        mcp = self._mcp
         components: dict[str, Any] = {}
         for key, component, section in _keys(mcp._parts):
             try:
@@ -117,7 +133,7 @@ class _Health:
         return {
             "status": "ok",
             "name": mcp.server.name,
-            "version": version,
+            "version": self._version,
             "components": components,
         }
 
@@ -148,7 +164,11 @@ class _Health:
                 with anyio.move_on_after(timeout) as scope:
                     got = await component.ready(section)
                     if got is not None:
-                        results[key] = got
+                        results[key] = (
+                            got
+                            if isinstance(got, Readiness)
+                            else Readiness.model_validate(got)
+                        )
                 if scope.cancelled_caught:
                     log.error("%s ready() timed out", type(component).__name__)
                     results[key] = Readiness(

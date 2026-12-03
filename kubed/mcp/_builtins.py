@@ -1,5 +1,5 @@
-"""The sections every server has, ``serving``, ``telemetry``, ``delivery`` and
-``openapi``, and the components that take them.
+"""The sections every server has, ``serving``, ``telemetry``, ``delivery``, ``openapi``
+and ``health``, and the components that take them.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -361,8 +361,12 @@ class _HealthComponent(Component):
     def __init__(self) -> None:
         self._mcp: QuickMCP | None = None
         self._owned: list[Any] = []
+        self._probes: Any = None
 
     async def start(self, section: BaseModel | None) -> None:
+        # Every lifespan answers /ready from its own run, not the last one's.
+        if self._probes is not None:
+            self._probes.reset()
         # A route another part put on a probe's path would be shadowed: refuse the boot.
         if self._mcp is None:
             return
@@ -370,8 +374,9 @@ class _HealthComponent(Component):
 
         for route in getattr(self._mcp.server, "_additional_http_routes", ()):
             path = getattr(route, "path", None)
-            if path in _PROBES and route.endpoint not in self._owned:
-                methods = sorted(set(route.methods or ()) - {"HEAD"}) or ["GET"]
+            if path in _PROBES and getattr(route, "endpoint", None) not in self._owned:
+                methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
+                methods = methods or ["GET"]
                 raise ValueError(
                     f"route {methods[0]} {path} is served twice: "
                     "the health built-in owns it"
@@ -384,7 +389,7 @@ class _HealthComponent(Component):
         from .health import Ready, Started, _Health, _health_model, _keys, _quiet_probes
         from .openapi import _declare
 
-        probes = _Health(mcp, cast(HealthSettings, section))
+        probes = self._probes = _Health(mcp, cast(HealthSettings, section))
         shape = _health_model(
             {key: part.health_model for key, part, _ in _keys(mcp._parts)}
         )

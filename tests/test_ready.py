@@ -303,3 +303,43 @@ async def test_a_cancelled_probe_leaves_the_lock_free_and_the_cache_unset() -> N
             done.set()
     # Not served from a cache the cancelled run left, and not stuck behind its lock.
     assert len(calls) == 2
+
+
+def test_a_ready_that_returns_a_dict_is_validated() -> None:
+    class Dict(Component):
+        async def ready(self, section):
+            return {"status": "ok"}
+
+    code, body = _answer(Dict())
+    assert (code, body["components"]["Dict"]) == (
+        200,
+        {"status": "ok", "detail": None},
+    )
+
+
+def test_a_ready_that_returns_a_bad_value_fails_only_that_component(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Bad(Component):
+        async def ready(self, section):
+            return {"status": "fine"}
+
+    with caplog.at_level(logging.DEBUG, logger="kubed.mcp.health"):
+        code, body = _answer(Bad(), Backend())
+    assert code == 503
+    assert body["components"]["Bad"] == {
+        "status": "failed",
+        "detail": "raised ValidationError",
+    }
+    assert body["components"]["backend"]["status"] == "ok"
+    assert "Bad ready() raised ValidationError" in caplog.text
+
+
+def test_a_new_lifespan_does_not_answer_from_the_last_ones_cache() -> None:
+    backend = Backend()
+    app = _server(backend, HEALTH_READY_TTL="30").server.http_app()
+    with TestClient(app) as client:
+        assert client.get("/ready").status_code == 200
+    backend.status = "failed"
+    with TestClient(app) as client:
+        assert client.get("/ready").status_code == 503
