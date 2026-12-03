@@ -11,10 +11,17 @@ from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import pytest
+from pydantic import ConfigDict
 
 import kubed.mcp._config
 from kubed.mcp import request
-from kubed.mcp._config import _compose
+from kubed.mcp._config import Config, _compose
+
+
+class _NoTop(Config):
+    """The composed config's top with no item of its own: ``_Top`` without ``transport``."""
+
+    model_config = ConfigDict(frozen=True)
 
 
 @pytest.fixture(autouse=True)
@@ -26,11 +33,11 @@ def forget_warnings():
 
 @pytest.fixture(autouse=True)
 def no_config_from_the_runner(monkeypatch):
-    """A server built without ``environ=`` reads ``CONFIG_FILE`` and the built-in
-    sections' env vars from the process (``TRANSPORT``, ``HOST``, ``PORT``,
-    ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*`` and ``STORE_*`` ones, which
-    ``_compose([]).items`` yields), and a CI runner may have set any of them: each test
-    starts with none of them set."""
+    """A server built without ``environ=`` reads ``CONFIG_FILE`` and its items' env
+    vars from the process (``TRANSPORT``, the config's own item, then the built-in
+    sections' ``HOST``, ``PORT``, ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*``
+    and ``STORE_*`` ones, which ``_compose([]).items`` yields), and a CI runner may
+    have set any of them: each test starts with none of them set."""
     monkeypatch.delenv("CONFIG_FILE", raising=False)
     for item in _compose([]).items:
         if item.env is not None:
@@ -66,10 +73,12 @@ def no_probe(request, monkeypatch):
 
 @pytest.fixture
 def no_builtins(monkeypatch):
-    """No built-in sections, for tests of composition that name their own ``PORT`` or
-    ``telemetry`` key, or assert a composition's exact keys. A ``QuickMCP`` can't be
-    built under it: it reads the built-in sections by class."""
+    """No built-in sections and no ``transport``, for tests of composition that name
+    their own ``PORT`` or ``telemetry`` key, or assert a composition's exact keys: the
+    config's top is ``_NoTop``, which has no item. A ``QuickMCP`` can't be built under
+    it: it reads the built-in sections by class."""
     monkeypatch.setattr(kubed.mcp._config, "_builtin_sections", lambda: ())
+    monkeypatch.setattr(kubed.mcp._config, "_Top", _NoTop)
 
 
 @pytest.fixture

@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocket
 
 import kubed.mcp.container
-from kubed.mcp import Context, Inject, QuickMCP, ServingSettings, lookup
+from kubed.mcp import Context, Inject, QuickMCP, ServerSettings, lookup
 
 BUILT: dict[str, int] = {}
 EVENTS: list[str] = []
@@ -615,10 +615,10 @@ async def test_override_replaces_what_a_key_resolves_to() -> None:
 
 
 async def test_a_section_is_injectable_by_class() -> None:
-    mcp = QuickMCP("configured", config={"serving": {"port": 9000}})
+    mcp = QuickMCP("configured", config={"server": {"port": 9000}})
 
     @mcp.tool
-    def port(settings: Inject[ServingSettings]) -> int:
+    def port(settings: Inject[ServerSettings]) -> int:
         return settings.port
 
     async with Client(mcp.server) as client:
@@ -703,7 +703,7 @@ def test_run_hands_fastmcps_logging_to_the_server(ran) -> None:
     fastmcp_logger = logging.getLogger("fastmcp")
     fastmcp_logger.addHandler(logging.NullHandler())
     fastmcp_logger.propagate = False
-    QuickMCP("logged", config={"serving": {"transport": "http"}}).run()
+    QuickMCP("logged", config={"transport": "http"}).run()
     assert fastmcp_logger.handlers == []
     assert fastmcp_logger.propagate is True
 
@@ -725,8 +725,8 @@ def test_serving_over_http_leaves_fastmcps_logging_with_the_server(
     QuickMCP(
         "served",
         config={
-            "serving": {
-                "transport": "http",
+            "transport": "http",
+            "server": {
                 "host": "127.0.0.1",
                 "port": 0,
             },
@@ -846,7 +846,7 @@ async def test_resolve_returns_an_override_and_a_section() -> None:
     mine = Counter()
     mcp.override(Counter, mine)
     assert await mcp.resolve(Counter) is mine
-    assert await mcp.resolve(ServingSettings) is mcp.config.serving
+    assert await mcp.resolve(ServerSettings) is mcp.config.server
 
 
 async def test_resolve_inside_a_tool_shares_the_calls_transient() -> None:

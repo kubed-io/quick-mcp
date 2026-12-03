@@ -3,7 +3,7 @@
 A component names the config section it takes, registers with the server at the end of
 construction, starts when serving starts and stops when it ends. A server passes its
 components to ``QuickMCP(components=...)`` or ``load_config(components=...)``.
-Serving, telemetry, delivery, logging, openapi, health and store are components too,
+Server, telemetry, delivery, logging, openapi, health and store are components too,
 built into every server and started before the server's own.
 
 This module imports no FastMCP, so a component can be declared, and its section's

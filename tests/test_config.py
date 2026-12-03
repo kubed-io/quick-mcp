@@ -920,7 +920,8 @@ def test_the_config_is_there_right_after_construction_and_frozen() -> None:
 
 def test_a_server_with_no_sections_has_only_the_built_ins() -> None:
     assert set(type(QuickMCP("t", environ={}).config).model_fields) == {
-        "serving",
+        "transport",
+        "server",
         "telemetry",
         "delivery",
         "logging",

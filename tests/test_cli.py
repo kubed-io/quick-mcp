@@ -69,7 +69,7 @@ def test_schema_prints_the_composed_schema(capsys):
 
 def test_check_prints_the_boot_line(capsys):
     assert cli(["check", "--port", "9000"]) == 0
-    assert capsys.readouterr().out == "config: serving.port=9000 (arg --port)\n"
+    assert capsys.readouterr().out == "config: server.port=9000 (arg --port)\n"
 
 
 def test_an_unknown_command_exits_2(capsys):
@@ -99,7 +99,7 @@ def test_a_load_error_prints_every_line_and_exits_2(capsys):
     code = cli([], environ={"PORT": "x", "LOG_LEVEL": "loud", "TRANSPORT": "?"})
     out, err = capsys.readouterr()
     assert code == 2 and out == "" and err.startswith("t: the config did not load:\n")
-    assert "serving.port (env PORT)" in err and "logging.level (env LOG_LEVEL)" in err
+    assert "server.port (env PORT)" in err and "logging.level (env LOG_LEVEL)" in err
     assert "Traceback" not in err
 
 
@@ -238,7 +238,7 @@ def test_a_cli_reads_sys_argv_and_os_environ_when_called_bare(monkeypatch, capsy
     monkeypatch.setattr(sys, "argv", ["t", "check"])
     monkeypatch.setenv("PORT", "9001")
     assert Cli("t", build=_build)() == 0
-    assert capsys.readouterr().out == "config: serving.port=9001 (env PORT)\n"
+    assert capsys.readouterr().out == "config: server.port=9001 (env PORT)\n"
 
 
 def _noop(inv):
@@ -249,7 +249,7 @@ def test_a_component_adds_a_command(capsys):
     class Dump(Component):
         commands = {  # noqa: RUF012
             "dump": Command(
-                lambda inv: print(inv.loaded.config.serving.port), "load", "the port"
+                lambda inv: print(inv.loaded.config.server.port), "load", "the port"
             )
         }
 
@@ -443,10 +443,10 @@ def test_help_never_shows_a_sensitive_default(capsys):
 
 
 def test_help_shows_no_names_for_a_hooked_section(capsys):
-    c = Cli("t", build=_build, hooks={"serving": lambda config: config.serving})
+    c = Cli("t", build=_build, hooks={"server": lambda config: config.server})
     assert c(["-h"], {}) == 0
     out = capsys.readouterr().out
-    assert "  serving.port  default 8000\n" in out
+    assert "  server.port  default 8000\n" in out
     assert "--port" not in out
 
 

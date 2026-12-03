@@ -15,7 +15,7 @@ from kubed.mcp import (
     Inject,
     Logs,
     QuickMCP,
-    ServingSettings,
+    ServerSettings,
     _otel,
     config,
     load_config,
@@ -40,7 +40,7 @@ def test_every_server_has_the_logging_section_at_its_defaults() -> None:
         {},
         None,
     )
-    assert "log_level" not in ServingSettings.model_fields
+    assert "log_level" not in ServerSettings.model_fields
 
 
 @pytest.mark.parametrize(
@@ -101,9 +101,9 @@ def test_a_client_log_level_option_is_refused() -> None:
         QuickMCP("t", environ={}, client_log_level="info")
 
 
-def test_a_serving_subclass_restating_log_level_clashes() -> None:
-    @config("serving")
-    class S(ServingSettings):
+def test_a_server_subclass_restating_log_level_clashes() -> None:
+    @config("server")
+    class S(ServerSettings):
         log_level: Literal["INFO"] = Field("INFO", env="LOG_LEVEL", arg="--log-level")
 
     with pytest.raises(ValueError, match="'LOG_LEVEL' is declared by both"):
@@ -115,16 +115,16 @@ def test_logging_is_hookable_last() -> None:
 
     calls: list[str] = []
 
-    def serving(config):
-        calls.append("serving")
-        return ServingSettings()
+    def server(config):
+        calls.append("server")
+        return ServerSettings()
 
     def logging_(config):
         calls.append("logging")
         return LoggingSettings(level="DEBUG")
 
-    mcp = QuickMCP("t", hooks={"serving": serving, "logging": logging_}, environ={})
-    assert calls == ["serving", "logging"]
+    mcp = QuickMCP("t", hooks={"server": server, "logging": logging_}, environ={})
+    assert calls == ["server", "logging"]
     assert mcp.config.logging.level == "DEBUG"
     assert mcp.config_sources["logging.level"].kind == "hook"
 
@@ -364,7 +364,7 @@ def test_run_gives_uvicorn_no_log_config(monkeypatch, logs_kept) -> None:
         seen.append((self.config.log_config, self.config.log_level))
 
     monkeypatch.setattr("uvicorn.Server.serve", serve)
-    QuickMCP("t", config={"serving": {"transport": "http", "port": 0}}).run()
+    QuickMCP("t", config={"transport": "http", "server": {"port": 0}}).run()
     assert seen == [(None, None)]
 
 

@@ -17,7 +17,7 @@ from kubed.mcp import (
     Field,
     LoadedConfig,
     QuickMCP,
-    ServingSettings,
+    ServerSettings,
     Source,
     config,
     load_config,
@@ -48,7 +48,7 @@ class Keeper(Component):
 
 
 def to_one(c: Config) -> BaseModel:
-    return ServingSettings(port=1)
+    return ServerSettings(port=1)
 
 
 def every_source(f):
@@ -57,7 +57,7 @@ def every_source(f):
         "components": [Keeper()],
         "argv": ["--cache-url", "s://"],
         "environ": {"CONFIG_FILE": str(f), "KB_NAME": "env"},
-        "hooks": {"serving": to_one},
+        "hooks": {"server": to_one},
     }
 
 
@@ -74,12 +74,12 @@ def test_load_config_gives_the_config_and_its_sources() -> None:
     assert (loaded.config.name, loaded.config.cache.url) == ("env", "s://")
     assert loaded.sources["name"] == Source("env", "KB_NAME")
     assert loaded.sources["cache.url"] == Source("arg", "--cache-url")
-    assert loaded.sources["serving.port"] == Source("default")
+    assert loaded.sources["server.port"] == Source("default")
 
 
 def test_load_config_takes_hooks_and_values_in_code() -> None:
-    hooked = load_config(hooks={"serving": to_one}, environ={})
-    assert hooked.sources["serving.port"] == Source("hook")
+    hooked = load_config(hooks={"server": to_one}, environ={})
+    assert hooked.sources["server.port"] == Source("hook")
     assert load_config(sections=[Root], config={"name": "c"}).sources["name"] == Source(
         "code"
     )
@@ -138,7 +138,7 @@ async def test_a_load_passed_in_is_the_load_quick_mcp_does(tmp_path, caplog) -> 
                 pass
     assert outside.config.model_dump() == inside.config.model_dump()
     assert dict(outside.config_sources) == dict(inside.config_sources)
-    paths = ("title", "name", "cache.url", "serving.port", "delivery.via")
+    paths = ("title", "name", "cache.url", "server.port", "delivery.via")
     assert [outside.config_sources[p] for p in paths] == [
         Source("file", str(f)),
         Source("env", "KB_NAME"),
@@ -277,7 +277,7 @@ def test_a_load_builds_one_server() -> None:
 
 def test_quick_mcp_takes_none_for_sections_and_components() -> None:
     mcp = QuickMCP("t", sections=None, components=None, environ={})
-    assert isinstance(mcp.config.serving, ServingSettings)
+    assert isinstance(mcp.config.server, ServerSettings)
 
 
 def test_a_register_that_raises_leaves_the_load_claimed() -> None:

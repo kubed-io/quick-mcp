@@ -32,7 +32,7 @@ from starlette.routing import WebSocketRoute
 
 from ._builtins import (
     DeliverySettings,
-    ServingSettings,
+    ServerSettings,
     StoreSettings,
     _builtin_components,
 )
@@ -193,23 +193,26 @@ def _with_teardown(
 
 
 def _refuse_serving_options(
-    serving: ServingSettings, logging_: LoggingSettings, http_options: Mapping[str, Any]
+    config: BaseModel,
+    server: ServerSettings,
+    logging_: LoggingSettings,
+    http_options: Mapping[str, Any],
 ) -> None:
     """Refuse a serving setting passed to ``run()``: it is the config's to set.
 
     Given one, FastMCP would serve stdio with it unread, or take it twice. A
     ``uvicorn_config`` holding ``timeout_graceful_shutdown`` is refused the same way,
-    as ``serving.graceful_timeout`` sets it. The error names the first such key and
+    as ``server.graceful_timeout`` sets it. The error names the first such key and
     where it is set: the field's own env var and flag, read from the loaded class, so
     a subclass's names are the ones shown.
     """
     for key in http_options:
         if key == "show_banner":
             raise TypeError("run() takes no 'show_banner': no banner is ever printed")
-        if key in ("transport", "host", "port"):
-            raise TypeError(
-                f"run() takes no {key!r}: {_set_it(serving, 'serving', key)}"
-            )
+        if key == "transport":
+            raise TypeError(f"run() takes no {key!r}: {_set_top(config, key)}")
+        if key in ("host", "port"):
+            raise TypeError(f"run() takes no {key!r}: {_set_it(server, 'server', key)}")
         if key == "log_level":
             raise TypeError(
                 f"run() takes no {key!r}: {_set_it(logging_, 'logging', 'level')}"
@@ -219,7 +222,7 @@ def _refuse_serving_options(
         if "timeout_graceful_shutdown" in uvicorn_config:
             raise TypeError(
                 "run() takes no uvicorn_config['timeout_graceful_shutdown']: "
-                f"{_set_it(serving, 'serving', 'graceful_timeout')}"
+                f"{_set_it(server, 'server', 'graceful_timeout')}"
             )
         for key in ("log_config", "log_level"):
             if key in uvicorn_config:
@@ -229,14 +232,30 @@ def _refuse_serving_options(
                 )
 
 
+def _names(model: BaseModel, field: str) -> list[str]:
+    """The env var and the flag of ``model``'s ``field``, those it has, read from its
+    class."""
+    extra = type(model).model_fields[field].json_schema_extra
+    return [extra[k] for k in ("env", "arg") if isinstance(extra, dict) and k in extra]
+
+
 def _set_it(section: BaseModel, key: str, field: str) -> str:
     """Where ``<key>.<field>`` is set: its env var and flag, a file key, a hook."""
-    extra = type(section).model_fields[field].json_schema_extra
-    names = [extra[k] for k in ("env", "arg") if isinstance(extra, dict) and k in extra]
     return (
         f"set {key}.{field} in the config "
-        f"({', '.join([*names, f'a {key}: file key'])}) or through "
+        f"({', '.join([*_names(section, field), f'a {key}: file key'])}) or through "
         f"hooks={{{key!r}: ...}}"
+    )
+
+
+def _set_top(config: BaseModel, field: str) -> str:
+    """Where the config's own item ``field`` is set: its env var and flag, a file key.
+
+    No hook supplies it, so the text names none.
+    """
+    return (
+        f"set {field} in the config "
+        f"({', '.join([*_names(config, field), f'a {field}: file key'])})"
     )
 
 
@@ -287,9 +306,10 @@ class QuickMCP:
     ``mcp.distribution`` reads it back.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry``, ``delivery``, ``logging``,
-    ``openapi``, ``health`` and ``store`` sections every server has: a subclass under
-    one of their keys replaces it. ``components`` are
+    beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
+    ``openapi``, ``health``, ``redis`` and ``store`` sections every server has: a
+    subclass under one of their keys replaces it. ``transport`` is the config's own
+    item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
     registers at the end of construction, after the built-in components, and each
     starts when serving starts and stops when it ends (``Component``). ``config``
@@ -307,8 +327,9 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
-    ``"health"`` or ``"store"`` to a callable. Once the config validates, with the
+    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
+    ``"health"``, ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
+    own item, takes no hook. Once the config validates, with the
     hooked sections at their defaults (a hooked section's every field needs a default,
     since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
@@ -916,7 +937,8 @@ class QuickMCP:
         await self._container.end_session(value)
 
     def run(self, **http_options: Any) -> None:
-        """Serves until the process stops, as the config's ``serving`` section says.
+        """Serves until the process stops, on the config's ``transport``, with the
+        ``server`` section off stdio.
 
         Its ``transport``, ``host`` and ``port`` come from the loaded config, so from
         ``config=``, or the file, env vars and flags the server was built with. Its
@@ -925,7 +947,7 @@ class QuickMCP:
 
         ``http_options`` go to FastMCP's HTTP transport (``path``, ``middleware``,
         ``uvicorn_config``) and are not used on stdio. On HTTP, ``uvicorn_config``
-        gets ``timeout_graceful_shutdown`` from ``serving.graceful_timeout`` and
+        gets ``timeout_graceful_shutdown`` from ``server.graceful_timeout`` and
         ``log_config`` None, so uvicorn's lines take the server's handler, and
         ``middleware`` gets the listen-ender first, ahead of the caller's: when the
         server begins to stop, open ``subscriptions/listen`` streams end cleanly
@@ -942,30 +964,32 @@ class QuickMCP:
                 ``log_config`` or ``log_level``: those are
                 the config's, and nothing runs.
         """
-        serving = cast(ServingSettings, self._provided[ServingSettings])
+        server = cast(ServerSettings, self._provided[ServerSettings])
         logs = cast(LoggingSettings, self._provided[LoggingSettings])
-        _refuse_serving_options(serving, logs, http_options)
+        _refuse_serving_options(self._config, server, logs, http_options)
         self._serving_starts()
         if not LOGS._full:  # the Cli's setup, when there was one, stands
             LOGS._setup(logs, replace_root=False)
         with _sigterm_unwinds():
-            self._serve(serving, http_options)
+            self._serve(self._config.transport, server, http_options)
 
-    def _serve(self, serving: ServingSettings, http_options: dict[str, Any]) -> None:
-        if serving.transport == "stdio":
+    def _serve(
+        self, transport: str, server: ServerSettings, http_options: dict[str, Any]
+    ) -> None:
+        if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
         with _stop_hook() as stop:
             self.server.run(
-                transport=serving.transport,
-                host=serving.host,
-                port=serving.port,
+                transport=transport,
+                host=server.host,
+                port=server.port,
                 show_banner=False,
                 **{
                     **http_options,
                     "uvicorn_config": {
                         **(http_options.get("uvicorn_config") or {}),
-                        "timeout_graceful_shutdown": serving.graceful_timeout,
+                        "timeout_graceful_shutdown": server.graceful_timeout,
                         # the one handler on root writes uvicorn's lines too
                         "log_config": None,
                     },

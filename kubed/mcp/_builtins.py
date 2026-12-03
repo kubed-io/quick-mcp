@@ -1,5 +1,6 @@
-"""The sections every server has, ``serving``, ``telemetry``, ``delivery``,
-``logging``, ``openapi``, ``health`` and ``store``, and the components that take them.
+"""The sections every server has, ``server``, ``telemetry``, ``delivery``,
+``logging``, ``openapi``, ``health``, ``redis`` and ``store``, and the components that
+take them.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -33,21 +34,15 @@ if TYPE_CHECKING:
     from .app import QuickMCP
 
 
-@config("serving")
-class ServingSettings(Config):
-    """How ``QuickMCP.run()`` serves.
+@config("server")
+class ServerSettings(Config):
+    """What an HTTP transport serves with: ``QuickMCP.run()`` reads it off stdio.
 
-    A server changes a default by subclassing it, marked ``@config("serving")``, and
+    A server changes a default by subclassing it, marked ``@config("server")``, and
     restates ``Field(default, env=..., arg=...)`` on each field it changes: a field
     redefined without its names is refused.
     """
 
-    transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
-        "stdio",
-        doc="The transport FastMCP serves on.",
-        env="TRANSPORT",
-        arg="--transport",
-    )
     host: str = Field(
         "127.0.0.1",
         doc="The address an HTTP transport listens on.",
@@ -212,7 +207,7 @@ class StoreSettings(Config):
 
 
 BUILTINS: tuple[type[BaseModel], ...] = (
-    ServingSettings,
+    ServerSettings,
     TelemetrySettings,
     DeliverySettings,
     LoggingSettings,
@@ -223,10 +218,11 @@ BUILTINS: tuple[type[BaseModel], ...] = (
 )
 
 
-class _ServingComponent(Component):
-    """Takes ``serving``, which ``QuickMCP.run()`` reads: it does nothing else."""
+class _ServerComponent(Component):
+    """Takes ``server``, which ``QuickMCP.run()`` reads off stdio: it does nothing
+    else."""
 
-    section = ServingSettings
+    section = ServerSettings
 
 
 class TelemetryHealth(BaseModel):
@@ -551,7 +547,7 @@ def _builtin_components(
 ) -> tuple[Component, ...]:
     """The built-in components of the server named ``name``, made for it alone."""
     return (
-        _ServingComponent(),
+        _ServerComponent(),
         _TelemetryComponent(name),
         _DeliveryComponent(),
         _LoggingComponent(),

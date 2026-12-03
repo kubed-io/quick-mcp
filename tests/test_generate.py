@@ -166,10 +166,10 @@ def test_without_a_github_repository_there_is_no_id(tmp_path):
 
 
 def test_a_file_with_its_schema_line_loads_and_validates(tmp_path):
-    data = {"$schema": URL, "serving": {"port": 9000}}
+    data = {"$schema": URL, "server": {"port": 9000}}
     (tmp_path / "c.yaml").write_text(yaml.safe_dump(data))
     mcp = QuickMCP("t", environ={"CONFIG_FILE": str(tmp_path / "c.yaml")})
-    assert mcp.config.serving.port == 9000
+    assert mcp.config.server.port == 9000
     jsonschema.validate(data, config_schema())
 
 

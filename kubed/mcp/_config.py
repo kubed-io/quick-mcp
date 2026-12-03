@@ -104,12 +104,6 @@ def _check_hooks(keys: Iterable[object], what: str) -> frozenset[str]:
     return frozenset(checked)
 
 
-class _Top(Config):
-    """The top of the composed config: frozen, whatever the root section says."""
-
-    model_config = ConfigDict(frozen=True)
-
-
 def _check_key(key: object) -> None:
     if not isinstance(key, str):
         raise TypeError(f"A config key must be a str, got a {type(key).__qualname__}")
@@ -221,6 +215,20 @@ def Field(
     if default is _UNSET:
         return _PydanticField(**kwargs)
     return _PydanticField(default, **kwargs)
+
+
+class _Top(Config):
+    """The top of the composed config: frozen, whatever the root section says, and
+    holding the config's own items, which no section supplies."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
+        "stdio",
+        doc="The transport FastMCP serves on.",
+        env="TRANSPORT",
+        arg="--transport",
+    )
 
 
 class NoDecode:
@@ -661,6 +669,11 @@ def _is_hooked(item: _Item, hooked: AbstractSet[str]) -> bool:
     return item.loc[0] in hooked
 
 
+def _is_top(item: _Item) -> bool:
+    """Whether an item is one of the config's own, a field of ``_Top``."""
+    return len(item.loc) == 1 and item.loc[0] in _Top.model_fields
+
+
 def _check_names(
     items: Iterable[_Item], hooked: AbstractSet[str] = frozenset()
 ) -> None:
@@ -668,7 +681,8 @@ def _check_names(
 
     The items under a hooked key are skipped: their names are never read. A name
     declared twice where one side is under a built-in's key says to hook that
-    built-in, which takes its names out of the check.
+    built-in, which takes its names out of the check. Where one side is the config's
+    own item, which no hook supplies, it says to drop the other's name instead.
     """
     builtins = _builtin_keys()
     declared: dict[tuple[str, str], _Item] = {}
@@ -697,15 +711,23 @@ def _check_names(
                 )
             first = declared.setdefault((kind, name), item)
             if first.path != item.path:
+                top = next((i for i in (first, item) if _is_top(i)), None)
                 built_in = next(
                     (i.loc[0] for i in (first, item) if i.loc[0] in builtins), None
                 )
-                hint = (
-                    ""
-                    if built_in is None
-                    else "; to keep your own, hook the built-in: "
-                    f"hooks={{{built_in!r}: ...}}"
-                )
+                if top is not None:
+                    other = item if top is first else first
+                    hint = (
+                        f"; the top-level item {top.path} takes no hook: drop "
+                        f"{other.path}'s {kind}={name!r}"
+                    )
+                elif built_in is None:
+                    hint = ""
+                else:
+                    hint = (
+                        "; to keep your own, hook the built-in: "
+                        f"hooks={{{built_in!r}: ...}}"
+                    )
                 raise ValueError(
                     f"The {_NAME_KIND[kind]} {name!r} is declared by both {first.path} "
                     f"and {item.path}{hint}"
@@ -802,6 +824,22 @@ def _compose(
         _check_strict(cls, "the root section" if key is None else key, seen)
 
     root = held.get(None)
+    for name in _Top.model_fields:
+        if root is not None and name in root.model_fields:
+            raise ValueError(
+                f"The key {name!r} is a field of the root section "
+                f"{root.__qualname__}, and the config's own item {name}"
+            )
+        if root is not None and hasattr(root, name):
+            raise ValueError(
+                f"The key {name!r} is an attribute of the root section "
+                f"{root.__qualname__}, and the config's own item {name}"
+            )
+        if name in held:
+            raise ValueError(
+                f"The key {name!r} is the config's own item {name}, and the key of "
+                f"{held[name].__qualname__}"
+            )
     fields: dict[str, Any] = {}
     for key, cls in held.items():
         if key is None:
@@ -1722,9 +1760,10 @@ def _load(
     rest, as are the values of a default model instance a source merges over, so a
     validator that isn't idempotent runs twice on them.
 
-    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery``,
-    ``logging``, ``openapi``, ``health`` or ``store``, to a callable that supplies that
-    section from the server's own config. A hooked key is left out of every source: its
+    ``hooks`` maps a built-in's key, ``server``, ``telemetry``, ``delivery``,
+    ``logging``, ``openapi``, ``health``, ``redis`` or ``store``, to a callable that
+    supplies that section from the server's own config. ``transport`` is the config's
+    own item, which no hook supplies. A hooked key is left out of every source: its
     env vars aren't read, its flags aren't parsed, so passing one is an unknown flag,
     and the entries under it in the file or in ``values`` are dropped. It loads at its
     defaults, so a hooked section's every field needs a default, since its own sources
@@ -2005,7 +2044,7 @@ def _unread(composition: _Composition, hooked: AbstractSet[str]) -> frozenset[ty
     return frozenset(under - read)
 
 
-_BAD_HOOKED = "hooked= takes an iterable of built-in keys, such as ['serving']"
+_BAD_HOOKED = "hooked= takes an iterable of built-in keys, such as ['server']"
 
 
 def config_schema(
