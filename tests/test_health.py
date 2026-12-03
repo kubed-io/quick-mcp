@@ -25,6 +25,9 @@ from kubed.mcp.openapi import OpenAPI
 
 pytestmark = pytest.mark.unit
 
+# What the telemetry built-in reports with its signals off.
+OFF = {"signals": []}
+
 
 @config("backend")
 class BackendSettings(Config):
@@ -122,7 +125,10 @@ def test_health_reports_each_component() -> None:
         "status": "ok",
         "name": "t",
         "version": "1.2.3",
-        "components": {"backend": {"url": "https://backend.example.com"}},
+        "components": {
+            "telemetry": OFF,
+            "backend": {"url": "https://backend.example.com"},
+        },
     }
 
 
@@ -130,14 +136,22 @@ def test_a_component_without_a_section_is_keyed_by_its_class() -> None:
     mcp = _server(Plain(), Plain2())
     with TestClient(mcp.server.http_app()) as client:
         components = client.get("/health").json()["components"]
-    assert components == {"Plain": {"up": True}, "Plain-2": {"up": True}}
+    assert components == {
+        "telemetry": OFF,
+        "Plain": {"up": True},
+        "Plain-2": {"up": True},
+    }
 
 
 def test_a_name_keys_a_component_over_its_class() -> None:
     mcp = _server(Named(), Unnamed())
     with TestClient(mcp.server.http_app()) as client:
         components = client.get("/health").json()["components"]
-    assert components == {"backends": {"n": 1}, "Unnamed": {"n": 2}}
+    assert components == {
+        "telemetry": OFF,
+        "backends": {"n": 1},
+        "Unnamed": {"n": 2},
+    }
 
 
 def test_a_health_that_raises_is_failed_and_logged_by_type(
@@ -150,7 +164,8 @@ def test_a_health_that_raises_is_failed_and_logged_by_type(
     ):
         answer = client.get("/health")
     assert answer.json()["components"] == {
-        "Raising": {"status": "failed", "detail": None}
+        "telemetry": OFF,
+        "Raising": {"status": "failed", "detail": None},
     }
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert [r.getMessage() for r in errors] == ["Raising health() raised RuntimeError"]
@@ -168,7 +183,7 @@ def test_health_never_calls_ready() -> None:
     with TestClient(_server(Hung()).server.http_app()) as client:
         answer = client.get("/health")
     assert answer.status_code == 200
-    assert answer.json()["components"] == {"Hung": {"ok": 1}}
+    assert answer.json()["components"] == {"telemetry": OFF, "Hung": {"ok": 1}}
 
 
 def test_the_default_members_report_nothing() -> None:
@@ -273,5 +288,53 @@ def test_an_invalid_health_model_is_failed_not_a_500(
     ):
         answer = client.get("/health")
     assert answer.status_code == 200
-    assert answer.json()["components"] == {"Bad": {"status": "failed", "detail": None}}
+    assert answer.json()["components"] == {
+        "telemetry": OFF,
+        "Bad": {"status": "failed", "detail": None},
+    }
     assert "Bad health() raised" in caplog.text
+
+
+def test_telemetry_names_the_signals_that_are_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kubed.mcp import _builtins
+    from kubed.mcp.telemetry import _Signals
+
+    with TestClient(_server().server.http_app()) as client:
+        assert client.get("/health").json()["components"]["telemetry"] == {
+            "signals": []
+        }
+    monkeypatch.setattr(
+        _builtins, "_start_signals", lambda name, settings: _Signals(None, otel=object())
+    )
+    mcp = _server()
+    with TestClient(mcp.server.http_app()) as client:
+        got = client.get("/health").json()["components"]["telemetry"]
+    assert got == {"signals": ["otel"]}
+
+
+def test_serving_and_delivery_report_nothing() -> None:
+    with TestClient(_server().server.http_app()) as client:
+        components = client.get("/health").json()["components"]
+    assert "serving" not in components
+    assert "delivery" not in components
+
+
+async def test_the_telemetry_report_is_typed_in_the_document() -> None:
+    doc = await OpenAPI(_server()).document()
+    validate(doc)
+    schema = doc["components"]["schemas"]
+    assert schema["TelemetryHealth"]["properties"]["signals"]["items"]["enum"] == [
+        "profiles",
+        "otel",
+    ]
+
+
+def test_the_probes_answer_without_a_token_under_auth() -> None:
+    from fastmcp.server.auth import StaticTokenVerifier
+
+    auth = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
+    with TestClient(_server(auth=auth).server.http_app()) as client:
+        codes = [client.get(path).status_code for path in ("/started", "/health", "/ready")]
+    assert codes == [200, 200, 200]

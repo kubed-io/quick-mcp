@@ -89,6 +89,7 @@ class _Health:
         self._lock = anyio.Lock()
         self._cached: tuple[int, dict[str, Any]] | None = None
         self._ended = 0.0
+        self._runs = 0
 
     def report(self) -> dict[str, Any]:
         from .openapi import _about
@@ -124,12 +125,17 @@ class _Health:
         """The ``/ready`` code and body: each ``ready()`` run at once, cached."""
         if self._mcp._live <= 0:
             return 503, {"status": "failed", "components": {}}
+        arrived = self._runs
         async with self._lock:
-            ttl = self.settings.ready_ttl
-            if self._cached is not None and ttl > 0 and clock() - self._ended < ttl:
+            # A run that ended since this probe arrived answers it, whatever the ttl.
+            if self._cached is not None and (
+                self._runs > arrived
+                or clock() - self._ended < self.settings.ready_ttl
+            ):
                 return self._cached
             answer = await self._run()
             self._cached = answer
+            self._runs += 1
             self._ended = clock()
             return answer
 

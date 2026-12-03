@@ -207,3 +207,99 @@ async def test_concurrent_probes_share_one_run() -> None:
     assert len(answers) == 10
     assert all(a == answers[0] for a in answers)
     assert answers[0][0] == 200
+
+
+async def test_concurrent_probes_share_one_run_at_ttl_zero() -> None:
+    gate = anyio.Event()
+    calls = []
+
+    class Waiting(Component):
+        async def ready(self, section):
+            calls.append(1)
+            await gate.wait()
+            return Readiness(status="ok")
+
+    app = _server(Waiting(), HEALTH_READY_TTL="0").server.http_app()
+    transport = httpx.ASGITransport(app=app)
+    done = anyio.Event()
+    answers: list[int] = []
+
+    async def enter() -> None:
+        async with app.router.lifespan_context(app):
+            await done.wait()
+
+    async def probe(client) -> None:
+        answers.append((await client.get("/ready")).status_code)
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(enter)
+            await anyio.sleep(0.05)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://t"
+            ) as client, anyio.create_task_group() as probes:
+                for _ in range(10):
+                    probes.start_soon(probe, client)
+                await anyio.sleep(0.2)
+                gate.set()
+            done.set()
+    assert len(calls) == 1
+    assert answers == [200] * 10
+
+
+def test_two_servers_keep_separate_readiness_caches() -> None:
+    class Counting(Component):
+        def __init__(self, status) -> None:
+            self.status = status
+            self.calls = 0
+
+        async def ready(self, section):
+            self.calls += 1
+            return Readiness(status=self.status)
+
+    good, bad = Counting("ok"), Counting("failed")
+    with (
+        TestClient(_server(good).server.http_app()) as one,
+        TestClient(_server(bad).server.http_app()) as two,
+    ):
+        assert one.get("/ready").status_code == 200
+        assert two.get("/ready").status_code == 503
+        assert one.get("/ready").status_code == 200
+        assert two.get("/ready").status_code == 503
+    assert (good.calls, bad.calls) == (1, 1)
+
+
+async def test_a_cancelled_probe_leaves_the_lock_free_and_the_cache_unset() -> None:
+    gate = anyio.Event()
+    calls = []
+
+    class Waiting(Component):
+        async def ready(self, section):
+            calls.append(1)
+            await gate.wait()
+            return Readiness(status="ok")
+
+    app = _server(Waiting()).server.http_app()
+    transport = httpx.ASGITransport(app=app)
+    done = anyio.Event()
+
+    async def enter() -> None:
+        async with app.router.lifespan_context(app):
+            await done.wait()
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(enter)
+            await anyio.sleep(0.05)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://t"
+            ) as client:
+                with anyio.move_on_after(0.1) as scope:
+                    await client.get("/ready")
+                assert scope.cancelled_caught
+                gate.set()
+                again = await client.get("/ready")
+            assert again.status_code == 200
+            done.set()
+    # Not served from a cache the cancelled run left, and not stuck behind its lock.
+    assert len(calls) == 2

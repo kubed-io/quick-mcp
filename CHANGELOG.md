@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **OpenAPI:** declare routes with mcp.route and the server serves its OpenAPI document and config schema.
 - **Generated files:** python -m kubed.mcp.generate writes and checks a server's generated/openapi.yaml and config.schema.json.
+- **Probes:** every server answers /started, /health and /ready from what its components report; a server that serves its own route on one of them now fails at start.
 
 ## [0.8.0] - 2026-11-28
 

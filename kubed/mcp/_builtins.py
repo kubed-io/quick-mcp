@@ -195,6 +195,12 @@ class _ServingComponent(Component):
     section = ServingSettings
 
 
+class TelemetryHealth(BaseModel):
+    """The signals that are on."""
+
+    signals: list[Literal["profiles", "otel"]]
+
+
 class _TelemetryComponent(Component):
     """Takes ``telemetry``: the call metrics at registration, the signals while serving.
 
@@ -208,6 +214,7 @@ class _TelemetryComponent(Component):
     """
 
     section = TelemetrySettings
+    health_model = TelemetryHealth
 
     def __init__(self, name: str) -> None:
         self._name = name
@@ -234,6 +241,18 @@ class _TelemetryComponent(Component):
         signals = _start_signals(self._name, settings)
         self._signals.append(signals)
         log.info("%s", _start_line(signals, settings))
+
+    def health(self, section: BaseModel | None) -> TelemetryHealth:
+        # A start another one owns the signals for holds None: it reports none.
+        on: list[Literal["profiles", "otel"]] = []
+        for signals in self._signals:
+            if signals is None:
+                continue
+            if signals._profiles is not None and "profiles" not in on:
+                on.append("profiles")
+            if signals._otel is not None and "otel" not in on:
+                on.append("otel")
+        return TelemetryHealth(signals=on)
 
     async def stop(self) -> None:
         signals = self._signals.pop() if self._signals else None
