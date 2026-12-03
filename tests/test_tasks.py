@@ -1,8 +1,9 @@
-"""``TasksComponent``: FastMCP's ``TasksExtension`` on the store's URL."""
+"""``TasksComponent``: FastMCP's ``TasksExtension`` on the store's engine."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import sys
 import time
@@ -21,17 +22,21 @@ from mcp.shared.exceptions import MCPError
 from pydantic import SecretStr
 
 import kubed.mcp.tasks
-from kubed.mcp import Inject, QuickMCP
+from kubed.mcp import ConfigError, Inject, QuickMCP, config_schema
 from kubed.mcp.components import Component
 from kubed.mcp.inject import lookup
 from kubed.mcp.protocol import INTERNAL_ERROR
 from kubed.mcp.request import request_values
-from kubed.mcp.store import Store
+from kubed.mcp.store import STORES, MemoryEngine, Store
 from kubed.mcp.tasks import Docket, TasksComponent
 
 pytestmark = pytest.mark.unit
 
 REDIS_HOST_NAME = "localhost"
+
+
+class _Other(MemoryEngine):
+    pass
 
 
 def settings_of(mcp):
@@ -49,11 +54,97 @@ def with_tool(mcp):
     return mcp
 
 
-def test_the_section_defaults_by_store_engine_and_prefix():
+def test_the_arguments_have_their_defaults_and_set_in_code():
+    parameters = inspect.signature(TasksComponent).parameters
+    assert parameters["concurrency"].default == 10
+    assert parameters["check_interval"].default == 0.05
+    assert parameters["execution_ttl"].default == 900
+    assert parameters["encryption_key"].default is None
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent(concurrency=3, check_interval=1, execution_ttl=60)],
+        environ={},
+    )
+    s = settings_of(mcp)
+    assert (s.concurrency, s.minimum_check_interval, s.execution_ttl) == (
+        3,
+        timedelta(seconds=1),
+        timedelta(seconds=60),
+    )
+
+
+_NOT_ABOVE_0 = "must be a finite number of seconds above 0, got"
+_EMPTY_KEY = "encryption_key= is empty: pass None to leave the snapshots unencrypted"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"concurrency": 0}, "concurrency= must be 1 or more, got 0"),
+        ({"concurrency": True}, "concurrency= takes an int, got bool"),
+        ({"concurrency": 2.0}, "concurrency= takes an int, got float"),
+        ({"check_interval": 0}, f"check_interval= {_NOT_ABOVE_0} 0"),
+        ({"check_interval": -1}, f"check_interval= {_NOT_ABOVE_0} -1"),
+        ({"check_interval": float("inf")}, f"check_interval= {_NOT_ABOVE_0} inf"),
+        ({"check_interval": float("nan")}, f"check_interval= {_NOT_ABOVE_0} nan"),
+        ({"check_interval": "1"}, "check_interval= takes a number of seconds, got str"),
+        (
+            {"check_interval": False},
+            "check_interval= takes a number of seconds, got bool",
+        ),
+        ({"execution_ttl": 0}, f"execution_ttl= {_NOT_ABOVE_0} 0"),
+        (
+            {"execution_ttl": None},
+            "execution_ttl= takes a number of seconds, got NoneType",
+        ),
+        ({"encryption_key": 3}, "encryption_key= takes a str or a SecretStr, got int"),
+        ({"encryption_key": ""}, _EMPTY_KEY),
+        ({"encryption_key": SecretStr("")}, _EMPTY_KEY),
+    ],
+)
+def test_a_bad_argument_is_a_value_error(kwargs, message):
+    with pytest.raises(ValueError) as raised:
+        TasksComponent(**kwargs)
+    assert str(raised.value) == message
+
+
+def test_there_is_no_tasks_section_and_no_tasks_env(tmp_path):
     mcp = QuickMCP(
         "t",
         components=[TasksComponent()],
-        environ={"STORE_PREFIX": "p"},
+        environ={
+            "TASKS_CONCURRENCY": "1",
+            "TASKS_URL": "redis://example.com:6379/0",
+            "TASKS_NAME": "n",
+        },
+    )
+    s = settings_of(mcp)
+    assert (s.url, s.name, s.concurrency) == ("memory://", "t-tasks", 10)
+    assert not hasattr(mcp.config, "tasks")
+    assert not [key for key in mcp.config_sources if key.startswith("tasks")]
+    assert "tasks" not in config_schema()["properties"]
+
+    path = tmp_path / "c.yaml"
+    path.write_text("tasks: {concurrency: 3}\n")
+    with pytest.raises(ConfigError) as from_file:
+        QuickMCP("t", components=[TasksComponent()], environ={"CONFIG_FILE": str(path)})
+    assert f"tasks (file {path})" in str(from_file.value)
+    assert "Extra inputs are not permitted" in str(from_file.value)
+
+    with pytest.raises(ConfigError) as from_code:
+        QuickMCP(
+            "t",
+            components=[TasksComponent()],
+            config={"tasks": {"concurrency": 3}},
+        )
+    assert "tasks (code): Extra inputs are not permitted" in str(from_code.value)
+
+
+def test_the_backend_follows_the_stores_engine():
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent()],
+        environ={"STORE_PREFIX": "base"},
     )
     s = settings_of(mcp)
     assert (
@@ -64,7 +155,7 @@ def test_the_section_defaults_by_store_engine_and_prefix():
         s.execution_ttl,
     ) == (
         "memory://",
-        "p-tasks",
+        "base-tasks",
         10,
         timedelta(seconds=0.05),
         timedelta(seconds=900),
@@ -73,66 +164,37 @@ def test_the_section_defaults_by_store_engine_and_prefix():
         settings_of(QuickMCP("t", components=[TasksComponent()], environ={})).name
         == "t-tasks"
     )
-    on_redis = QuickMCP(
+    on_redis = {
+        "STORE_ENGINE": "redis",
+        "REDIS_HOST": REDIS_HOST_NAME,
+        "REDIS_PORT": "6380",
+        "REDIS_DB": "3",
+    }
+    plain = settings_of(QuickMCP("t", components=[TasksComponent()], environ=on_redis))
+    assert (plain.url, plain.name) == (f"redis://{REDIS_HOST_NAME}:6380/3", "t-tasks")
+    secured = QuickMCP(
         "t",
         components=[TasksComponent()],
-        environ={
-            "STORE_ENGINE": "redis",
-            "REDIS_HOST": REDIS_HOST_NAME,
-            "REDIS_PORT": "6380",
-            "REDIS_DB": "3",
+        environ=on_redis
+        | {
+            "REDIS_USERNAME": "u",
+            "REDIS_PASSWORD": "p@ss/w:rd%",
+            "REDIS_SSL": "true",
         },
     )
-    assert settings_of(on_redis).url == f"redis://{REDIS_HOST_NAME}:6380/3"
+    url = settings_of(secured).url
+    assert url == f"rediss://u:p%40ss%2Fw%3Ard%25@{REDIS_HOST_NAME}:6380/3"
+    assert url == secured.config.redis.url.get_secret_value()
 
 
-@pytest.mark.parametrize(
-    ("env", "value", "field", "expected"),
-    [
-        ("TASKS_URL", "memory://y", "url", "memory://y"),
-        ("TASKS_NAME", "n", "name", "n"),
-        ("TASKS_CONCURRENCY", "3", "concurrency", 3),
-        (
-            "TASKS_CHECK_INTERVAL",
-            "0.5",
-            "minimum_check_interval",
-            timedelta(seconds=0.5),
-        ),
-        ("TASKS_EXECUTION_TTL", "60", "execution_ttl", timedelta(seconds=60)),
-    ],
-)
-def test_each_tasks_item_has_its_names(env, value, field, expected):
-    mcp = QuickMCP("t", components=[TasksComponent()], environ={env: value})
-    assert getattr(settings_of(mcp), field) == expected
-
-
-@pytest.mark.parametrize(
-    ("flag", "value", "field", "expected"),
-    [
-        ("--tasks-url", "memory://z", "url", "memory://z"),
-        ("--tasks-name", "m", "name", "m"),
-        ("--tasks-concurrency", "4", "concurrency", 4),
-        ("--tasks-check-interval", "1", "minimum_check_interval", timedelta(seconds=1)),
-        ("--tasks-execution-ttl", "30", "execution_ttl", timedelta(seconds=30)),
-    ],
-)
-def test_each_tasks_item_has_its_flag(flag, value, field, expected):
-    mcp = QuickMCP("t", components=[TasksComponent()], environ={}, argv=[flag, value])
-    assert getattr(settings_of(mcp), field) == expected
-
-
-@pytest.mark.parametrize(
-    ("env", "value"),
-    [
-        ("TASKS_CONCURRENCY", "0"),
-        ("TASKS_CHECK_INTERVAL", "0"),
-        ("TASKS_EXECUTION_TTL", "-1"),
-        ("TASKS_URL", "http://example.com"),
-    ],
-)
-def test_a_bad_tasks_value_is_a_load_error(env, value):
-    with pytest.raises(Exception, match="tasks"):
-        QuickMCP("t", components=[TasksComponent()], environ={env: value})
+def test_an_engine_that_is_not_memory_or_redis_is_refused():
+    with STORES.add("mc", _Other):
+        with pytest.raises(ValueError) as raised:
+            QuickMCP("t", components=[TasksComponent()], environ={"STORE_ENGINE": "mc"})
+        assert str(raised.value) == (
+            "TasksComponent runs Docket on the memory or redis store engine, not 'mc'"
+        )
+        QuickMCP("t", environ={"STORE_ENGINE": "mc"})
 
 
 def test_fastmcp_docket_variables_are_never_read(monkeypatch):
@@ -159,16 +221,14 @@ def test_a_non_callable_is_refused(name):
         TasksComponent(**{name: value})
 
 
-async def test_the_encryption_key_is_the_sections(monkeypatch):
+async def test_the_encryption_key_is_the_arguments(monkeypatch):
     from fastmcp_tasks.encryption import snapshot_codec
     from fastmcp_tasks.settings import tasks_settings
 
     monkeypatch.setattr(tasks_settings, "encryption_key", SecretStr("from-the-env"))
     key = "k" * 32
     mcp = with_tool(
-        QuickMCP(
-            "t", components=[TasksComponent()], environ={"TASKS_ENCRYPTION_KEY": key}
-        )
+        QuickMCP("t", components=[TasksComponent(encryption_key=key)], environ={})
     )
     async with asgi_server(mcp.server) as running:
         assert tasks_settings.encryption_key.get_secret_value() == key
@@ -179,23 +239,35 @@ async def test_the_encryption_key_is_the_sections(monkeypatch):
             assert (await task.result()).data == 42
     assert tasks_settings.encryption_key.get_secret_value() == "from-the-env"
 
+    wrapped = with_tool(
+        QuickMCP(
+            "t",
+            components=[TasksComponent(encryption_key=SecretStr(key))],
+            environ={},
+        )
+    )
+    async with asgi_server(wrapped.server):
+        assert tasks_settings.encryption_key.get_secret_value() == key
+        assert snapshot_codec().protected is True
+    assert tasks_settings.encryption_key.get_secret_value() == "from-the-env"
+
     plain = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
     async with asgi_server(plain.server):
         assert tasks_settings.encryption_key is None
     assert tasks_settings.encryption_key.get_secret_value() == "from-the-env"
 
 
-async def test_the_boot_line_masks_the_encryption_key(caplog):
+async def test_the_key_never_reaches_the_boot_line_or_a_repr(caplog):
     caplog.set_level(logging.INFO)
-    mcp = QuickMCP(
-        "t",
-        components=[TasksComponent()],
-        environ={"TASKS_ENCRYPTION_KEY": "secret-key"},
-    )
-    async with Client(mcp.server):
+    component = TasksComponent(encryption_key="s3cret-key")
+    async with Client(QuickMCP("t", components=[component], environ={}).server):
         pass
-    assert "tasks.encryption_key=***" in caplog.text
-    assert "secret-key" not in caplog.text
+    assert "config: all defaults" in caplog.text
+    assert "encryption_key" not in caplog.text
+    assert "s3cret-key" not in caplog.text
+    assert "s3cret-key" not in repr(component)
+    assert "s3cret-key" not in repr(vars(component))
+    assert component._encryption_key.get_secret_value() == "s3cret-key"
 
 
 async def test_a_task_runs_over_http():
@@ -223,9 +295,7 @@ async def test_a_task_tool_without_the_component_fails_at_start():
 
 async def test_the_worker_turns_at_the_check_interval():
     mcp = with_tool(
-        QuickMCP(
-            "t", components=[TasksComponent()], environ={"TASKS_CHECK_INTERVAL": "0.2"}
-        )
+        QuickMCP("t", components=[TasksComponent(check_interval=0.2)], environ={})
     )
     async with Client(mcp.server):
         worker = mcp.server._worker
@@ -299,16 +369,6 @@ def test_without_the_extra_the_component_names_it(monkeypatch):
     finally:
         monkeypatch.undo()
         kubed.mcp.tasks._extension_class.cache_clear()
-
-
-def test_the_encryption_key_has_its_flag():
-    mcp = QuickMCP(
-        "t",
-        components=[TasksComponent()],
-        environ={},
-        argv=["--tasks-encryption-key", "abc"],
-    )
-    assert mcp.config.tasks.encryption_key.get_secret_value() == "abc"
 
 
 class Hub:
@@ -592,8 +652,8 @@ def test_work_that_is_not_callable_is_a_type_error():
 async def test_the_own_worker_turns_at_the_check_interval():
     mcp = QuickMCP(
         "t",
-        components=[TasksComponent(work=[once])],
-        environ={"TASKS_CHECK_INTERVAL": "0.2"},
+        components=[TasksComponent(work=[once], check_interval=0.2)],
+        environ={},
     )
     async with Client(mcp.server):
         worker = mcp.server._worker
@@ -911,12 +971,3 @@ async def test_a_middleware_that_built_its_own_request_cannot_spoof_carry():  # 
         ) as client:
             task = await call_tool_task(client, "who")
             assert (await task.result()).data == {"who": ["ann"], "pin": None}
-
-
-def test_a_tasks_name_equal_to_the_store_prefix_is_refused():  # M7
-    with pytest.raises(ValueError, match=r"TASKS_NAME.*STORE_PREFIX|tasks\.name.*prefix"):
-        QuickMCP(
-            "t",
-            components=[TasksComponent()],
-            environ={"TASKS_NAME": "same", "STORE_PREFIX": "same"},
-        )

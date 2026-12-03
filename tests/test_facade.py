@@ -155,7 +155,7 @@ OWN = {
         "StoreConflict",
         "StoreUnavailable",
     },
-    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
+    "kubed.mcp.tasks": {"TasksComponent", "heartbeat"},
 }
 
 
