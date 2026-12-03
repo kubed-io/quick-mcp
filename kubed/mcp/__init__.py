@@ -8,11 +8,11 @@ request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
 ``Field``, ``HealthSettings``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
-``NoDecode``, ``OpenAPISettings``, ``Readiness``, ``ServingSettings``, ``Source``,
-``StoreSettings``, ``TelemetrySettings``, ``config``, ``config_schema`` and
-``load_config`` resolves on first use, so importing ``kubed.mcp`` loads no FastMCP until
-one of them is used, and a config module can declare its sections and components and
-write their schema without loading FastMCP.
+``NoDecode``, ``OpenAPISettings``, ``Readiness``, ``RedisSettings``,
+``ServingSettings``, ``Source``, ``StoreSettings``, ``TelemetrySettings``, ``config``,
+``config_schema`` and ``load_config`` resolves on first use, so importing ``kubed.mcp``
+loads no FastMCP until one of them is used, and a config module can declare its sections
+and components and write their schema without loading FastMCP.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from ._config import (
 )
 from .components import Component, Readiness
 from .logs import LoggingSettings, Logs
+from .redis import RedisSettings
 from .telemetry import TelemetrySettings
 
 if TYPE_CHECKING:
@@ -101,6 +102,7 @@ __all__ = [
     "PromptError",
     "QuickMCP",
     "Readiness",
+    "RedisSettings",
     "Refused",
     "Resource",
     "ResourceContent",

@@ -65,6 +65,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "logging",
         "openapi",
         "health",
+        "redis",
         "store",
     }
     s = mcp.config.serving
@@ -81,6 +82,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "logging",
         "openapi",
         "health",
+        "redis",
         "store",
     }
 
@@ -954,7 +956,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'redis', 'store'; got 'recording'",
         ),
         ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
         ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1064,7 +1066,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
+            r"'delivery', 'logging', 'openapi', 'health', 'redis', 'store'; got 'recording'",
         ),
         ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],
