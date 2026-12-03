@@ -27,18 +27,17 @@ def _first(exc: Exception) -> str:
     return (str(exc).strip().splitlines() or [type(exc).__name__])[0]
 
 
-def _load_app(app: str, config: str | None) -> QuickMCP:
+def _load_app(app: str, config: str | None, prog: str = PROG) -> QuickMCP:
     """The server ``module:attribute`` names, called when it isn't one already.
 
     While it loads, ``sys.argv[1:]`` is empty, so a module-level server built with
     ``argv=sys.argv[1:]`` reads none of this command's flags, and ``config`` is the
     ``CONFIG_FILE`` a server reading ``os.environ`` loads. Both are put back after.
+    ``prog`` names the command in an error.
     """
     from .app import QuickMCP
 
-    unusable = _Unusable(
-        f"{PROG}: {app} is not a QuickMCP or a callable returning one"
-    )
+    unusable = _Unusable(f"{prog}: {app} is not a QuickMCP or a callable returning one")
     module, colon, path = app.partition(":")
     if not colon or not module or not path:
         raise unusable
@@ -53,9 +52,9 @@ def _load_app(app: str, config: str | None) -> QuickMCP:
             parts = module.split(".")
             if exc.name in {".".join(parts[: i + 1]) for i in range(len(parts))}:
                 raise unusable from exc  # the target module itself is missing
-            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+            raise _Unusable(f"{prog}: {_first(exc)}") from exc
         except Exception as exc:  # the module's own load error
-            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+            raise _Unusable(f"{prog}: {_first(exc)}") from exc
         try:
             for name in path.split("."):
                 found = getattr(found, name)
@@ -65,7 +64,7 @@ def _load_app(app: str, config: str | None) -> QuickMCP:
             if not isinstance(found, QuickMCP) and callable(found):
                 found = found()
         except Exception as exc:  # the factory's own error
-            raise _Unusable(f"{PROG}: {_first(exc)}") from exc
+            raise _Unusable(f"{prog}: {_first(exc)}") from exc
     finally:
         sys.argv = argv
         if config is not None:
