@@ -17,6 +17,7 @@ session or a transient is refused when it is built.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import math
 import typing
@@ -79,11 +80,29 @@ def _key_of(annotation: Any) -> Any:
     return annotation
 
 
+def _globals_of(factory: Any) -> dict[str, Any]:
+    """The globals of the function defining ``factory``: its own, or ``__init__``'s."""
+    while isinstance(factory, functools.partial):
+        factory = factory.func
+    factory = inspect.unwrap(factory)
+    if inspect.isclass(factory):
+        factory = factory.__init__
+    return getattr(inspect.unwrap(factory), "__globals__", {})
+
+
 def _parameters(factory: Any) -> list[inspect.Parameter]:
+    """A factory's parameters, string annotations evaluated; never its return."""
     try:
-        return list(inspect.signature(factory, eval_str=True).parameters.values())
+        parameters = list(inspect.signature(factory).parameters.values())
     except ValueError:  # a builtin with no signature takes nothing from us
         return []
+    namespace = _globals_of(factory)
+    return [
+        p.replace(annotation=eval(p.annotation, namespace))
+        if isinstance(p.annotation, str)
+        else p
+        for p in parameters
+    ]
 
 
 class Container:

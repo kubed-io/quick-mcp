@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 from contextlib import asynccontextmanager
 
@@ -197,6 +198,58 @@ async def test_a_singleton_is_built_once() -> None:
         second = (await client.call_tool("navigate", {"url": "b"})).data
     assert first["grid"] == second["grid"]
     assert BUILT["Grid"] == 1
+
+
+async def test_a_nested_factorys_return_type_is_never_read() -> None:
+    mcp = QuickMCP("t", environ={})
+
+    def register() -> None:
+        import json as lazy  # a module only this function sees
+
+        def build(grid: Grid) -> lazy.JSONDecoder:
+            return lazy.JSONDecoder()
+
+        mcp.singleton(json.JSONDecoder, build)
+
+    mcp.singleton(Grid, Grid)
+    register()
+
+    @mcp.tool
+    async def decode(d: Inject[json.JSONDecoder]) -> str:
+        return type(d).__name__
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("decode", {})).data == "JSONDecoder"
+
+
+async def test_a_string_parameter_annotation_still_resolves() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+
+    def build(grid: Grid) -> Caller:  # a string under `from __future__ import annotations`
+        return Caller(grid)
+
+    mcp.singleton(Caller, build)
+    assert isinstance(await mcp._container.resolve(Caller), Caller)
+
+
+async def test_a_class_factorys_string_annotations_use_its_init_globals() -> None:
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Caller, Caller)
+    caller = await mcp._container.resolve(Caller)
+    assert caller.grid is await mcp._container.resolve(Grid)
+
+
+async def test_a_parameter_annotation_that_names_nothing_is_a_name_error() -> None:
+    mcp = QuickMCP("t", environ={})
+
+    def build(x: Missing) -> None:  # noqa: F821
+        return None
+
+    mcp.singleton(Grid, build)
+    with pytest.raises(NameError, match="Missing"):
+        await mcp._container.resolve(Grid)
 
 
 async def test_a_transient_is_built_once_per_call_and_shared_when_nested() -> None:
