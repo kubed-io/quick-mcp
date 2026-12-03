@@ -297,3 +297,135 @@ def test_importing_the_bus_imports_no_engine():
         "assert not bad, bad"
     )
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+async def test_wait_for_returns_a_value_the_check_already_has(bus):
+    async def check():
+        return {"v": 1}
+
+    assert await bus.wait_for("t", check, timeout=5) == {"v": 1}
+
+
+async def test_a_sync_check_is_allowed(bus):
+    assert await bus.wait_for("t", lambda: "now", timeout=5) == "now"
+
+
+async def test_wait_for_returns_none_after_the_timeout_and_checks_once(bus):
+    calls: list[int] = []
+    started = asyncio.get_running_loop().time()
+    assert await bus.wait_for("t", lambda: calls.append(1), timeout=0.3) is None
+    assert 0.25 <= asyncio.get_running_loop().time() - started < 2
+    assert calls == [1]
+
+
+async def test_a_zero_timeout_checks_once_and_does_not_wait(bus):
+    calls: list[int] = []
+    assert await bus.wait_for("t", lambda: calls.append(1), timeout=0) is None
+    assert calls == [1]
+
+
+async def test_wait_for_checks_again_after_each_message(bus, bounded, within):
+    state: dict = {"v": None}
+    checks: list = []
+
+    def check():
+        checks.append(state["v"])
+        return state["v"]
+
+    waiter = asyncio.create_task(bus.wait_for("t", check, timeout=5))
+    await within(lambda: len(checks) == 1)  # listening, and the first check is done
+    assert await bus.publish("t", 1) == 1  # a message with no change: checked again, still None
+    await within(lambda: len(checks) == 2)
+    state["v"] = "done"
+    await bus.publish("t", 2)
+    assert await bounded(waiter) == "done"
+    assert len(checks) == 3
+
+
+async def test_a_change_after_the_check_read_is_not_missed(bus):  # Review Focus 6
+    # The classic lost wakeup: the state is read, then it changes and is announced, then the
+    # waiter waits. The first check reads the old state and, before it returns, the change lands
+    # and is published; the listener, entered before the check, holds the message.
+    state = {"v": None}
+    calls: list[int] = []
+
+    async def check():
+        seen = state["v"]
+        calls.append(1)
+        if len(calls) == 1:
+            state["v"] = "new"
+            assert await bus.publish("t", {"key": "t"}) == 1
+        return seen
+
+    started = asyncio.get_running_loop().time()
+    assert await bus.wait_for("t", check, timeout=4) == "new"
+    assert asyncio.get_running_loop().time() - started < 2  # woken, not timed out
+    assert len(calls) == 2
+
+
+async def test_a_change_before_wait_for_is_found_by_the_first_check_without_a_message(bus):
+    state = {"v": "already"}
+    started = asyncio.get_running_loop().time()
+    assert await bus.wait_for("t", lambda: state["v"], timeout=4) == "already"
+    assert asyncio.get_running_loop().time() - started < 1
+
+
+async def test_every_waiter_wakes_on_one_publish(bus, bounded, within):
+    state = {"v": None}
+    waiters = [asyncio.create_task(bus.wait_for("t", lambda: state["v"], timeout=5)) for _ in range(3)]
+    assert await within(lambda: _heard_by(bus, 3))  # all three are listening; each checked None
+    state["v"] = "go"
+    assert await bus.publish("t", 1) == 3
+    assert await bounded(asyncio.gather(*waiters)) == ["go", "go", "go"]
+
+
+async def test_a_waiter_on_another_bus_wakes(store_url, bounded, within):  # BUS-6: a replica's change
+    prefix = f"t{uuid4().hex[:12]}"
+    state: dict = {"v": None}
+    checks: list[int] = []
+
+    def check():
+        checks.append(1)
+        return state["v"]
+
+    async with Bus(store_url, prefix=prefix) as here, Bus(store_url, prefix=prefix) as there:
+        waiter = asyncio.create_task(here.wait_for("t", check, timeout=5))
+        await within(lambda: checks)  # it is listening and has read None
+        state["v"] = "changed"
+        assert await there.publish("t", 1) == 1
+        assert await bounded(waiter) == "changed"
+
+
+@pytest.mark.parametrize("how", ["value", "timeout", "raises"])
+async def test_wait_for_closes_its_listener_however_it_ends(bus, within, how):  # Review Focus 8
+    def check():
+        if how == "raises":
+            raise ValueError("boom")
+        return "v" if how == "value" else None
+
+    if how == "raises":
+        with pytest.raises(ValueError, match="boom"):
+            await bus.wait_for("t", check, timeout=5)
+    else:
+        assert await bus.wait_for("t", check, timeout=0.1) == ("v" if how == "value" else None)
+    assert await within(lambda: _heard_by_none(bus))
+
+
+async def test_a_cancelled_wait_for_leaves_no_listener(bus, within):  # Review Focus 8
+    started: list[int] = []
+    waiters = [
+        asyncio.create_task(bus.wait_for("t", lambda: started.append(1), timeout=5)) for _ in range(10)
+    ]
+    await within(lambda: len(started) == 10)
+    for waiter in waiters:
+        waiter.cancel()
+    await asyncio.gather(*waiters, return_exceptions=True)
+    assert await within(lambda: _heard_by_none(bus))
+
+
+@pytest.mark.parametrize("seconds", [-1, float("nan"), float("inf"), True, "1", None])
+async def test_wait_for_refuses_a_timeout_that_is_not_a_bounded_number(bus, seconds):
+    calls: list[int] = []
+    with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
+        await bus.wait_for("t", lambda: calls.append(1), timeout=seconds)
+    assert calls == []  # refused before it listened or checked

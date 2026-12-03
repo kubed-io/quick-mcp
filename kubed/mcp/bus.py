@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import math
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -135,6 +136,37 @@ class Bus:
         seconds = _seconds(timeout)
         async with self.listen(topic) as listener:
             return await listener._next(seconds)
+
+    async def wait_for(
+        self,
+        topic: str,
+        check: Callable[[], Any | Awaitable[Any]],
+        *,
+        timeout: float,
+    ) -> Any | None:
+        """The first value ``check`` returns that is not None, or None after ``timeout``
+        seconds. It listens first, then calls ``check`` (a function or a coroutine
+        function), then waits for one message and calls it again, so a change announced
+        after ``check`` read its state is found. There is no final ``check`` at the
+        deadline, and ``timeout=0`` calls it once. ``check``'s exceptions propagate.
+        ``timeout`` does not bound a ``check`` that never returns. It holds one
+        connection on ``redis://`` while it waits."""
+        _topic(topic)
+        seconds = _seconds(timeout)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
+        async with self.listen(topic) as listener:
+            while True:
+                value = check()
+                if inspect.isawaitable(value):
+                    value = await value
+                if value is not None:
+                    return value
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    return None
+                if await listener._next(remaining) is None and loop.time() >= deadline:
+                    return None
 
 
 class _Listener:
