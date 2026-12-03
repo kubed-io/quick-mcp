@@ -471,11 +471,14 @@ async def heartbeat(
     started = time.monotonic()
     last = -math.inf
     warned = False
+    closed = False
     lock = asyncio.Lock()
 
     async def report(override: str | None) -> None:
         nonlocal last, warned
         async with lock:
+            if closed:
+                return
             try:
                 text = override
                 if text is None:
@@ -490,8 +493,9 @@ async def heartbeat(
                     warned = True
                     _log.warning("heartbeat report failed: %s", type(error).__name__)
 
+    beat = Beat(report, wake)
+
     async def loop() -> None:
-        await report(None)
         while True:
             try:
                 await asyncio.wait_for(wake.wait(), every)
@@ -500,9 +504,11 @@ async def heartbeat(
             else:
                 wake.clear()
 
+    await report(None)
     task = asyncio.create_task(loop())
     try:
-        yield Beat(report, wake)
+        yield beat
     finally:
+        closed = True
         task.cancel()
         await asyncio.wait([task])
