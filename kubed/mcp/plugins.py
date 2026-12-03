@@ -86,6 +86,7 @@ from .delivery import BinaryPointer, SkillCount, _resolved
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
 from .request import _warn_once
+from .rules import Rule, parse_rule
 
 __all__ = [
     "AgentFile",
@@ -193,13 +194,15 @@ class Components:
     ``skills`` are folders. ``commands`` are folders, whose ``*.md`` files are read at
     any depth, or ``.md`` files; ``agents`` likewise, a folder only by convention.
     ``notes`` name what the manifest or the layout got wrong without failing the
-    plugin.
+    plugin. ``rules`` is ``("rules",)`` when the root has a ``rules/`` folder, never
+    from the manifest (RUL-2).
     """
 
     skills: tuple[str, ...] = ()
     commands: tuple[str, ...] = ()
     agents: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
+    rules: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -222,7 +225,8 @@ class Plugin:
     the names served in its set (PLUG-64). ``skipped`` is each skill folder, command
     file and agent file not served, as its path from the root and the reason, in the
     order read, then the agents its set skips. ``agent_files`` is each agent served,
-    with its file, in path order.
+    with its file, in path order, and ``rules`` the ``rule://`` URI of each rule served
+    in its set, in path order (RUL-9).
     """
 
     name: str
@@ -237,6 +241,7 @@ class Plugin:
     agents: tuple[str, ...] = ()
     skipped: tuple[tuple[str, str], ...] = ()
     agent_files: tuple[AgentFile, ...] = ()
+    rules: tuple[str, ...] = ()
 
 
 def _inside(path: Path, base: Path) -> Path | None:
@@ -418,7 +423,15 @@ def read_plugin(
         description=_first(entry.get("description"), data.get("description")),
         version=_first(data.get("version"), entry.get("version")),
         root=root,
-        components=Components(**found, notes=tuple(notes)),
+        components=Components(
+            **found,
+            notes=tuple(notes),
+            rules=(
+                ("rules",)
+                if (base / "rules").is_dir() and _inside(base / "rules", base)
+                else ()
+            ),
+        ),
     )
 
 
@@ -503,6 +516,14 @@ def _md_files(
     return found
 
 
+def _rule_files(
+    base: Path, notes: list[str]
+) -> list[tuple[Path, tuple[str, ...], tuple[str, ...]]]:
+    """A plugin's rule files (RUL-2): the ``*.md`` at any depth in ``base/rules``, as
+    ``_md_files`` walks a commands folder, each with its folders and its place."""
+    return _md_files(base, "rules", ("rules",), notes)
+
+
 def _namespace(namespace: str | None, server: str) -> str:
     """``namespace`` as served: the server's name for None, else its ``/`` segments.
 
@@ -527,8 +548,8 @@ class _File:
     """One command or agent file, as read: kept so a build can re-parse it from
     memory.
 
-    ``path`` is root-relative, ``uri`` the ``prompt://`` or ``agent://`` address
-    (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
+    ``path`` is root-relative, ``uri`` the ``prompt://``, ``agent://`` or ``rule://``
+    address (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
     ``read_text`` gives them. ``stem`` and ``folders`` are what ``parse_agent`` names
     it by, and ``place`` the address's segments below the namespace: ``uri`` is
     always ``_file_uri`` of them. ``read_name`` is an agent's name as parsed, which
@@ -540,7 +561,7 @@ class _File:
     uri: str
     data: bytes
     text: str
-    item: Prompt | Agent
+    item: Prompt | Agent | Rule
     stem: str
     folders: tuple[str, ...]
     place: tuple[str, ...]
@@ -584,6 +605,7 @@ class _Read:
     by_name: dict[str, str]
     prefix: str
     skipped: list[tuple[str, str]]
+    rules: list[_File]
 
 
 class _Skip:
@@ -621,6 +643,8 @@ class _Served:
     reader: CommandReader
     read: Plugin
     read_agents: tuple[_File, ...]
+    rules: tuple[_File, ...] = ()
+    read_rules: tuple[_File, ...] = ()
 
 
 def _room(own: int, cap: int | None) -> int | None:
@@ -1243,6 +1267,8 @@ def _owned(served: _Served) -> dict[str, str]:
         **{file.uri: name for file in served.prompts},
         **{f"agent:{agent}": name for agent in served.plugin.agents},
         **{file.uri: name for file in served.agents},
+        **{f"rule:{file.item.name}": name for file in served.rules},
+        **{file.uri: name for file in served.rules},
     }
 
 
@@ -1313,12 +1339,27 @@ def _enter(
         addresses[file.uri] = file.path
         named.append((file, entry))
 
+    # A rule's name, then its address: the first plugin in the set to serve either
+    # keeps it, and the plugin is never refused for it (RUL-9).
+    rules: list[_File] = []
+    for file in served.read_rules:
+        name = file.item.name
+        holder = owners.get(f"rule:{name}") or owners.get(file.uri)
+        if holder is not None:
+            changed = True
+            reason = f"rule {name} is already served by plugin {holder}"
+            _skip_rule(read, last, skipped, file.path, reason)
+            continue
+        rules.append(file)
+    rule_uris = tuple(file.uri for file in rules)
+
     entering = read
     if changed:
         entering = replace(
             read,
             agents=tuple(entry.name for _, entry in named),
             agent_files=tuple(entry for _, entry in named),
+            rules=rule_uris,
             skipped=tuple(skipped),
         )
     agents: list[_File] = []
@@ -1361,20 +1402,27 @@ def _enter(
     if not changed:
         if last is read:
             return served
-        return replace(served, plugin=read, agents=served.read_agents)
+        return replace(
+            served,
+            plugin=read,
+            agents=served.read_agents,
+            rules=served.read_rules,
+        )
     plugin = replace(
         read,
         agents=tuple(file.item.name for file in agents),
         agent_files=tuple(files),
+        rules=rule_uris,
         skipped=tuple(skipped),
     )
     entered = tuple(agents)
+    kept = tuple(rules)
     if plugin == last:
-        if entered == served.agents:
+        if entered == served.agents and kept == served.rules:
             return served
         # Only the agents' keys differ: the Plugin a server holds stays the one served.
         plugin = last
-    return replace(served, plugin=plugin, agents=entered)
+    return replace(served, plugin=plugin, agents=entered, rules=kept)
 
 
 def _skip_agent(
@@ -1384,6 +1432,16 @@ def _skip_agent(
     last served did not skip it so."""
     if (path, reason) not in last.skipped:
         log.warning("plugin %s: agent file %s is skipped: %s", read.name, path, reason)
+    skipped.append((path, reason))
+
+
+def _skip_rule(
+    read: Plugin, last: Plugin, skipped: list[tuple[str, str]], path: str, reason: str
+) -> None:
+    """Adds the rule file at ``path`` to ``skipped``, warned of when the plugin as
+    last served did not skip it so."""
+    if (path, reason) not in last.skipped:
+        log.warning("plugin %s: rule %s is skipped: %s", read.name, path, reason)
     skipped.append((path, reason))
 
 
@@ -1738,7 +1796,7 @@ class PluginSet:
         its namespace and a skill of the set nest (PLUG-76), its agents named and
         addressed by the set (PLUG-64, PLUG-66)."""
         for key in _owned(served):
-            if key.startswith("agent:"):
+            if key.startswith(("agent:", "rule:")):
                 continue
             owner = self._owners.get(key)
             if owner is not None:
@@ -2289,8 +2347,10 @@ class Plugins:
             agents=tuple(file.item.name for file in read.agents),
             skipped=tuple(read.skipped),
             agent_files=tuple(AgentFile(f.item.name, f.path) for f in read.agents),
+            rules=tuple(f.uri for f in read.rules),
         )
         agents = tuple(read.agents)
+        rules = tuple(read.rules)
         return _Served(
             plugin=plugin,
             catalogue=dict(read.catalogue),
@@ -2302,6 +2362,8 @@ class Plugins:
             reader=reader,
             read=plugin,
             read_agents=agents,
+            rules=rules,
+            read_rules=rules,
         )
 
     def _claim(
@@ -2460,8 +2522,53 @@ class Plugins:
                         read_name=agent.name,
                     )
                 )
+        rules: list[_File] = []
+        for path, segments, place in _rule_files(base, notes) if parts.rules else ():
+            uri = _file_uri("rule", prefix, place)
+            if reason := _at_index(place, uri):
+                log.warning("rule %s is skipped: %s", path, reason)
+                skip(path, reason)
+                continue
+            names = (*segments, path.stem)
+            name = named + "_".join(names)
+            if not all(_usable(part) for part in (*names, name)):
+                reason = f"rule name {name!r} is not a usable name"
+                log.warning("rule %s is skipped: %s", path, reason)
+                skip(path, reason)
+                continue
+            try:
+                data = path.read_bytes()
+                text = _decoded(data)
+            except (OSError, UnicodeDecodeError) as exc:
+                log.warning("rule %s is skipped: %s", path, exc)
+                skip(path, str(exc))
+                continue
+            rule = parse_rule(text, name)
+            if isinstance(rule, str):
+                log.warning("rule %s is skipped: %s", path, rule)
+                skip(path, rule)
+            elif self._claim(
+                ((f"rule:{name}", f"rule {name}"), (uri, uri)),
+                plugin,
+                seen,
+                path,
+                skip,
+                {},  # across plugins, the set names and addresses rules (RUL-9)
+            ):
+                rules.append(
+                    _File(
+                        path=skip.relative(path),
+                        uri=uri,
+                        data=data,
+                        text=text,
+                        item=rule,
+                        stem=path.stem,
+                        folders=tuple(segments),
+                        place=place,
+                    )
+                )
         return _Read(
-            catalogue, skill_dirs, prompts, agents, by_name, named, skip.skipped
+            catalogue, skill_dirs, prompts, agents, by_name, named, skip.skipped, rules
         )
 
     def _providers(self, served: tuple[_Served, ...]) -> None:

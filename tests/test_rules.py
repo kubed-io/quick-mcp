@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-import pytest
+import logging
 
+import pytest
+from plugin_server import command_md, served, write
+
+from kubed.mcp import QuickMCP
+from kubed.mcp.plugins import PluginError, read_plugin
 from kubed.mcp.rules import META_KEY, Rule, parse_rule, rule_meta
 
 pytestmark = pytest.mark.unit
@@ -115,3 +120,172 @@ def test_rule_meta_has_a_description_only_when_the_rule_does():
     }
     without = parse_rule("---\nalwaysApply: true\n---\nBody.\n", "r")
     assert rule_meta(without) == {META_KEY: {"name": "r", "trigger": "always_on", "globs": []}}
+
+
+# ---- finding rules and claiming them (RUL-2, RUL-3, RUL-9) --------------------------
+
+
+def rules_plugin(tmp_path, files, name="p", namespace=None):
+    root = write(tmp_path / name, {f"rules/{k}": v for k, v in files.items()})
+    return served((root, namespace)).plugins[0]
+
+
+def test_rules_are_the_md_files_at_any_depth_in_rules(tmp_path):  # Review Focus 3
+    root = write(
+        tmp_path / "p",
+        {
+            "rules/b.md": "B.\n",
+            "rules/AGENTS.md": "A.\n",
+            "rules/sub/c.md": "C.\n",
+            "rules/.hidden.md": "H.\n",
+            "rules/.dot/d.md": "D.\n",
+            "rules/notes.txt": "N.\n",
+        },
+    )
+    write(tmp_path / "away", {"outside.md": "O.\n"})
+    (root / "rules" / "out.md").symlink_to(tmp_path / "away" / "outside.md")
+    plugin = served((root, None)).plugins[0]
+    assert plugin.rules == (
+        "rule://t/AGENTS.md",
+        "rule://t/b.md",
+        "rule://t/sub/c.md",
+    )
+    assert plugin.skipped == ()
+
+
+def test_a_rules_folder_outside_the_root_is_none(tmp_path):
+    root = write(tmp_path / "p", {"commands/x.md": command_md()})
+    write(tmp_path / "away", {"a.md": "A.\n"})
+    (root / "rules").symlink_to(tmp_path / "away")
+    plugin = served((root, None)).plugins[0]
+    assert plugin.components.rules == () and plugin.rules == ()
+
+
+def test_read_plugin_names_the_folder_and_reads_no_rule(tmp_path):
+    root = write(tmp_path / "p", {"rules/a.md": "A.\n"})
+    assert read_plugin(root).components.rules == ("rules",)
+    assert read_plugin(root).rules == ()
+
+
+def test_a_manifest_rules_field_is_ignored(tmp_path):
+    root = write(
+        tmp_path / "p",
+        {
+            ".claude-plugin/plugin.json": '{"name": "p", "rules": "./elsewhere"}',
+            "rules/a.md": "A.\n",
+            "elsewhere/z.md": "Z.\n",
+        },
+    )
+    assert served((root, None)).plugins[0].rules == ("rule://t/a.md",)
+    mcp = QuickMCP("t")
+    plugin = mcp.add_plugin(
+        write(tmp_path / "q", {".claude-plugin/plugin.json": '{"name": "q"}', "rules/a.md": "A.\n"}),
+        manifest={"strict": False, "rules": "x"},
+    )
+    assert plugin.rules == ("rule://t/a.md",)
+
+
+def test_a_rule_at_its_folders_index_is_skipped(tmp_path):  # Review Focus 3
+    plugin = rules_plugin(tmp_path, {"_index.md": "I.\n", "ok.md": "Ok.\n"})
+    reason = "its address rule://t/_index.md is its folder's index"
+    assert ("rules/_index.md", reason) in plugin.skipped
+    assert plugin.rules == ("rule://t/ok.md",)
+
+
+def test_a_file_that_is_not_utf8_is_skipped(tmp_path, caplog):
+    root = write(tmp_path / "p", {"rules/ok.md": "Ok.\n"})
+    (root / "rules" / "bad.md").write_bytes(b"\xff\xfe not utf8")
+    with caplog.at_level(logging.WARNING):
+        plugin = served((root, None)).plugins[0]
+    assert "rules/bad.md is skipped:" in caplog.text
+    assert plugin.skipped[0][0] == "rules/bad.md"
+
+
+def test_an_unusable_stem_skips_the_rule(tmp_path):
+    plugin = rules_plugin(tmp_path, {"a b.md": "A.\n"})
+    assert ("rules/a b.md", "rule name 'a b' is not a usable name") in plugin.skipped
+
+
+def test_a_folder_names_the_rule(tmp_path):
+    plugin = rules_plugin(tmp_path, {"go/style.md": "S.\n", "go_style.md": "T.\n"})
+    assert plugin.rules == ("rule://t/go/style.md",)
+    assert plugin.skipped[0][0] == "rules/go_style.md"
+    assert "rule go_style is already served by rules/go/style.md" in plugin.skipped[0][1]
+
+
+def test_a_broken_rule_is_skipped_and_the_rest_serve(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        plugin = rules_plugin(
+            tmp_path,
+            {"x.md": "---\ntrigger: glob\n---\nB.\n", "ok.md": "Ok.\n"},
+        )
+    assert ("rules/x.md", "trigger glob needs globs") in plugin.skipped
+    assert "rules/x.md is skipped: trigger glob needs globs" in caplog.text
+    assert "rule " in caplog.text
+    assert plugin.rules == ("rule://t/ok.md",)
+
+
+def test_a_leading_bom_makes_the_header_body(tmp_path):
+    # As split_frontmatter reads commands and agents: the BOM stays, so no header.
+    header = "---\ntrigger: glob\n---\nBody.\n"
+    plugin = rules_plugin(tmp_path, {"plain.md": header, "bom.md": "\ufeff" + header})
+    assert plugin.rules == ("rule://t/bom.md",)
+    assert [path for path, _ in plugin.skipped] == ["rules/plain.md"]
+
+
+def grafana(tmp_path):
+    loki = write(tmp_path / "loki", {"rules/yaml.md": "L.\n"})
+    k6 = write(tmp_path / "k6", {"rules/yaml.md": "K.\n"})
+    return loki, k6
+
+
+def test_a_name_another_plugin_holds_skips_the_rule(tmp_path, caplog):
+    loki, k6 = grafana(tmp_path)
+    mcp = served((loki, "grafana/loki"))
+    with caplog.at_level(logging.WARNING):
+        mcp.add_plugin(k6, namespace="grafana/k6")
+    loki_p, k6_p = mcp.plugins
+    assert loki_p.rules == ("rule://grafana/loki/yaml.md",)
+    assert k6_p.rules == ()
+    reason = "rule grafana_yaml is already served by plugin loki"
+    assert ("rules/yaml.md", reason) in k6_p.skipped
+    assert mcp.plugins[-1] is k6_p  # never refused
+    assert caplog.text.count(reason) == 1
+
+
+def alpha_beta(tmp_path):
+    return (
+        write(tmp_path / "alpha", {"rules/a.md": "A.\n"}),
+        write(tmp_path / "beta", {"rules/a.md": "B.\n"}),
+    )
+
+
+def test_an_address_another_plugin_holds_skips_the_rule(tmp_path):
+    alpha, beta = alpha_beta(tmp_path)
+    mcp = served((alpha, None), (beta, None))
+    reason = "rule a is already served by plugin alpha"
+    assert ("rules/a.md", reason) in mcp.plugins[1].skipped
+
+
+def test_a_kept_plugin_serves_its_rule_once_the_owner_leaves(tmp_path, caplog):
+    alpha, beta = alpha_beta(tmp_path)
+    mcp = served((alpha, None), (beta, None))
+    staging = mcp.plugin_set()
+    assert staging.keep(mcp.plugins[1]).rules == ("rule://t/a.md",)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        both = mcp.plugin_set()
+        both.keep(mcp.plugins[0])
+        both.keep(mcp.plugins[1])
+        mcp.serve(both)
+    assert "is skipped" not in caplog.text  # the skip was warned at the first entry
+
+
+def test_rules_never_refuse_a_plugin_and_prompts_still_do(tmp_path):
+    alpha = write(tmp_path / "alpha", {"rules/a.md": "A.\n", "commands/c.md": command_md()})
+    beta = write(tmp_path / "beta", {"rules/a.md": "B.\n"})
+    gamma = write(tmp_path / "gamma", {"rules/a.md": "G.\n", "commands/c.md": command_md()})
+    mcp = served((alpha, None))
+    assert mcp.add_plugin(beta).rules == ()
+    with pytest.raises(PluginError, match="prompt c is already served by plugin alpha"):
+        mcp.add_plugin(gamma)
