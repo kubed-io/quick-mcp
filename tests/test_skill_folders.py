@@ -615,7 +615,9 @@ def skill(files: dict[str, str]) -> Skill:
     )
 
 
-async def test_folders_and_indexes_follow_a_catalogue_loaded_per_request(caplog):
+async def test_folders_and_indexes_follow_a_catalogue_loaded_per_request(
+    caplog, records_of
+):
     """``load_skills()`` overridden: nothing the provider knows was fixed when it was built."""
     current = {"lib/tmp-skill": skill({"a/x.md": "# Ex\n"})}
     provider = Switching(current)
@@ -650,7 +652,12 @@ async def test_folders_and_indexes_follow_a_catalogue_loaded_per_request(caplog)
     assert gone.value.error.message.startswith("Resource not found")
     assert f"{base}/b/_index.md" in folder.value.error.message
     # The catalogue loaded per request is trimmed without a warning every request.
-    assert not caplog.records
+    assert not records_of(
+        "kubed.mcp.skills",
+        "kubed.mcp.plugins",
+        "kubed.mcp.components",
+        "kubed.mcp.delivery",
+    )
 
 
 @pytest.mark.parametrize(

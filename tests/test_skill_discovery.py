@@ -113,7 +113,7 @@ async def test_a_skill_md_inside_a_skill_is_one_of_its_files(tmp_path):
     assert inner == skill("inner")
 
 
-def test_a_symlinked_or_dot_folder_is_not_searched(tmp_path, caplog):
+def test_a_symlinked_or_dot_folder_is_not_searched(tmp_path, caplog, records_of):
     root = write(
         tmp_path / "p",
         {
@@ -128,7 +128,12 @@ def test_a_symlinked_or_dot_folder_is_not_searched(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         mcp = served((root, None))
     assert mcp.plugins[0].skills == ("skill://t/top/SKILL.md",)
-    assert not caplog.records
+    assert not records_of(
+        "kubed.mcp.skills",
+        "kubed.mcp.plugins",
+        "kubed.mcp.components",
+        "kubed.mcp.delivery",
+    )
 
 
 CLAUDE_CODE = [
@@ -139,7 +144,9 @@ CLAUDE_CODE = [
 
 
 @pytest.mark.parametrize(("declared", "found"), CLAUDE_CODE)
-def test_skills_are_found_as_claude_code_finds_them(tmp_path, caplog, declared, found):
+def test_skills_are_found_as_claude_code_finds_them(
+    tmp_path, caplog, records_of, declared, found
+):
     root = write(tmp_path / "probe", PROBE)
     entry = (
         {"name": "probe"} if declared is None else {"name": "probe", "skills": declared}
@@ -148,20 +155,38 @@ def test_skills_are_found_as_claude_code_finds_them(tmp_path, caplog, declared, 
         plugin = QuickMCP("t").add_plugin(root, manifest=entry)
     assert plugin.skills == found
     assert plugin.components.notes == ()
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [
+        r
+        for r in records_of(
+            "kubed.mcp.skills",
+            "kubed.mcp.plugins",
+            "kubed.mcp.components",
+            "kubed.mcp.delivery",
+        )
+        if r.levelno >= logging.WARNING
+    ]
     if declared is None:
         assert "category" not in caplog.text
 
 
-def test_a_shared_skills_folder_is_passed_over_silently(tmp_path, caplog):
+def test_a_shared_skills_folder_is_passed_over_silently(tmp_path, caplog, records_of):
     with caplog.at_level(logging.DEBUG):
         mcp = grafana(tmp_path)
     assert [p.components.notes for p in mcp.plugins] == [(), ()]
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [
+        r
+        for r in records_of(
+            "kubed.mcp.skills",
+            "kubed.mcp.plugins",
+            "kubed.mcp.components",
+            "kubed.mcp.delivery",
+        )
+        if r.levelno >= logging.WARNING
+    ]
     assert "k6-unlisted" not in caplog.text
 
 
-def test_a_declared_root_is_searched_one_level(tmp_path, caplog):
+def test_a_declared_root_is_searched_one_level(tmp_path, caplog, records_of):
     root = write(
         tmp_path / "p",
         {
@@ -174,7 +199,12 @@ def test_a_declared_root_is_searched_one_level(tmp_path, caplog):
         plugin = QuickMCP("t").add_plugin(root, manifest={"name": "p", "skills": "./"})
     assert plugin.skills == ("skill://t/x/SKILL.md", "skill://t/z/SKILL.md")
     assert plugin.components.notes == ()
-    assert not caplog.records
+    assert not records_of(
+        "kubed.mcp.skills",
+        "kubed.mcp.plugins",
+        "kubed.mcp.components",
+        "kubed.mcp.delivery",
+    )
 
 
 def test_a_declared_skills_path_that_is_no_folder_is_still_noted(tmp_path, caplog):

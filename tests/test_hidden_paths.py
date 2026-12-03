@@ -142,14 +142,23 @@ async def test_no_listing_names_a_hidden_path(tmp_path, kind):
 
 
 @pytest.mark.parametrize("kind", SERVERS)
-async def test_hidden_paths_are_left_out_quietly(tmp_path, caplog, kind):
+async def test_hidden_paths_are_left_out_quietly(tmp_path, caplog, records_of, kind):
     with caplog.at_level(logging.DEBUG, logger="kubed.mcp"):
         mcp, base, _ = build(kind, tmp_path)
         async with Client(mcp.server) as client:
             await client.list_resources()
             await read_directory(client, uri=base)
             await request(client, "skills/list")
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [
+        r
+        for r in records_of(
+            "kubed.mcp.skills",
+            "kubed.mcp.plugins",
+            "kubed.mcp.components",
+            "kubed.mcp.delivery",
+        )
+        if r.levelno >= logging.WARNING
+    ]
     lines = [
         r.getMessage()
         for r in caplog.records

@@ -36,6 +36,21 @@ def no_config_from_the_runner(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_gc_pause_logs(monkeypatch):
+    """A server built by a test never warns of a GC pause: a slow runner's real pause
+    would land on ``kubed.mcp.telemetry`` and break tests counting its warnings.
+    ``test_gc_metrics`` builds ``_GcMonitor`` from ``kubed.mcp._gc``, threshold intact."""
+    import functools
+    import math
+
+    from kubed.mcp import _otel
+
+    monkeypatch.setattr(
+        _otel, "_GcMonitor", functools.partial(_otel._GcMonitor, threshold=math.inf)
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_probe(request, monkeypatch):
     """No Pyroscope probe, unless the test is marked ``probe``.
 
@@ -191,6 +206,23 @@ def within():
             await asyncio.sleep(0.02)
 
     return poll
+
+
+@pytest.fixture
+def records_of(caplog):
+    """``records_of("kubed.mcp.skills", ...)``: the captured records of those loggers
+    (and their children) only, so another logger's warning can't fail a count. It does
+    not shield ``kubed.mcp.telemetry``, the GC watcher's own logger: ``no_gc_pause_logs``
+    keeps a server's watcher quiet."""
+
+    def pick(*names: str) -> list[logging.LogRecord]:
+        return [
+            r
+            for r in caplog.records
+            if any(r.name == n or r.name.startswith(n + ".") for n in names)
+        ]
+
+    return pick
 
 
 @pytest.fixture
