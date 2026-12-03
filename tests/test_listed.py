@@ -54,22 +54,24 @@ async def test_the_default_listing_is_unchanged(tmp_path):
     assert OWN in listed
     assert any(u.startswith("skill://") for u in listed)
     assert all(u.endswith("/SKILL.md") for u in listed if u.startswith("skill://"))
-    assert not any(u.startswith(("prompts://", "agents://")) for u in listed)
+    assert not any(u.startswith(("prompt://", "agent://")) for u in listed)
 
 
-@pytest.mark.parametrize("scheme", ["prompts", "agents"])
-async def test_listed_kinds_add_one_row_per_file(tmp_path, scheme):
+@pytest.mark.parametrize(
+    ("kind", "scheme"), [("prompts", "prompt"), ("agents", "agent")]
+)
+async def test_listed_kinds_add_one_row_per_file(tmp_path, kind, scheme):
     mcp = make(tmp_path)
-    async with over_http(mcp, headers={"X-MCP-Listed": f"skills,{scheme}"}) as client:
+    async with over_http(mcp, headers={"X-MCP-Listed": f"skills,{kind}"}) as client:
         listed = await rows(client)
         kind_rows = by_scheme(listed, scheme)
         expected = [dict(m.row) for m in await build_files(mcp, scheme)]
         assert expected
         assert kind_rows == expected
         assert all("fastmcp" not in r["_meta"] for r in kind_rows)
-        other = "agents" if scheme == "prompts" else "prompts"
+        other = "agent" if scheme == "prompt" else "prompt"
         assert by_scheme(listed, other) == []
-        if scheme == "prompts":
+        if kind == "prompts":
             assert len(kind_rows) == len(await client.list_prompts())
 
 
@@ -80,7 +82,7 @@ async def test_an_empty_listed_shows_the_servers_own_resources_and_no_skill(tmp_
         listed = uris(await rows(client))
     assert OWN in listed
     assert not any(u.startswith("skill://t/") for u in listed)
-    assert not any(u.startswith(("prompts://", "agents://")) for u in listed)
+    assert not any(u.startswith(("prompt://", "agent://")) for u in listed)
     assert not any(u.endswith("tmp-skill/SKILL.md") for u in listed)
 
 
@@ -88,7 +90,7 @@ async def test_unknown_kinds_are_dropped(tmp_path):
     mcp = make(tmp_path)
     async with over_http(mcp, headers={"X-MCP-Listed": "prompts,bogus"}) as client:
         listed = uris(await rows(client))
-    assert any(u.startswith("prompts://") for u in listed)
+    assert any(u.startswith("prompt://") for u in listed)
     assert not any(u.startswith("skill://") for u in listed)
 
 
@@ -129,7 +131,7 @@ async def test_a_folder_row_is_unchanged(tmp_path):
     mcp = make(tmp_path)
     build = (await mcp._plugins.pinned()).build
     async with over_http(mcp, headers={"X-MCP-Listed": "prompts"}) as client:
-        folder = next(f for f in build.folders if f.startswith("prompts://"))
+        folder = next(f for f in build.folders if f.startswith("prompt://"))
         read = (await read_directory(client, uri=folder))["resources"]
     files = [r for r in read if r["uri"] in build.files]
     assert files

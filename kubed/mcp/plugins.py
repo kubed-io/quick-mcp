@@ -527,7 +527,7 @@ class _File:
     """One command or agent file, as read: kept so a build can re-parse it from
     memory.
 
-    ``path`` is root-relative, ``uri`` the ``prompts://`` or ``agents://`` address
+    ``path`` is root-relative, ``uri`` the ``prompt://`` or ``agent://`` address
     (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
     ``read_text`` gives them. ``stem`` and ``folders`` are what ``parse_agent`` names
     it by, and ``place`` the address's segments below the namespace: ``uri`` is
@@ -742,10 +742,14 @@ class _Prompts(Provider):
 
 
 # The schemes of the plugins' files, reserved in a server that has a plugin (PLUG-72).
-_RESERVED = ("prompts", "agents")
-_FILE_SCHEMES = tuple(f"{scheme}://" for scheme in _RESERVED)
-# "prompts:// and agents://", as both of PLUG-72's messages name them.
-_RESERVED_TEXT = " and ".join(_FILE_SCHEMES)
+# Each scheme maps to its kind: the word X-MCP-Listed takes, and a folder's description
+# uses (PLUG-77). ``rule`` is reserved from the start.
+_FILE_KINDS: Mapping[str, str] = MappingProxyType(
+    {"prompt": "prompts", "agent": "agents", "rule": "rules"}
+)
+_FILE_SCHEMES = tuple(f"{scheme}://" for scheme in _FILE_KINDS)
+# "prompt://, agent:// and rule://", as both of PLUG-72's messages name them.
+_RESERVED_TEXT = f"{', '.join(_FILE_SCHEMES[:-1])} and {_FILE_SCHEMES[-1]}"
 
 
 def _reserved(uri: object) -> bool:
@@ -755,7 +759,7 @@ def _reserved(uri: object) -> bool:
     if not isinstance(uri, str):
         return False
     scheme, sep, _ = uri.strip().partition("://")
-    return bool(sep) and scheme.lower() in _RESERVED
+    return bool(sep) and scheme.lower() in _FILE_KINDS
 
 
 def _own_reserved(server: FastMCP) -> str | None:
@@ -814,8 +818,8 @@ class _Files(Provider):
     file of the request's build at its address, its folders' children and indexes.
 
     A file is listed only as the request lists its kind (PLUG-67, DLV-8); an index and
-    a folder never are, and all of them read by URI alone. It answers ``prompts://``
-    and ``agents://`` only.
+    a folder never are, and all of them read by URI alone. It answers ``prompt://``
+    and ``agent://`` only.
     """
 
     def __init__(self, plugins: Plugins) -> None:
@@ -828,7 +832,7 @@ class _Files(Provider):
         return [
             material.resource
             for uri, material in build.files.items()
-            if uri.partition("://")[0] in listed
+            if _FILE_KINDS[uri.partition("://")[0]] in listed
         ]
 
     async def get_tasks(self) -> list:
@@ -1032,7 +1036,7 @@ def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
                 continue
             children[uri] = {}
             name = _joined(namespace, *file.place[:depth])
-            about = f"A folder of {scheme} in {namespace}"
+            about = f"A folder of {_FILE_KINDS[scheme]} in {namespace}"
             rows[uri] = skills._folder(uri, name, about)
         parent = file.uri.rpartition("/")[0]
         children[parent].setdefault(file.uri, dict(material.row))
@@ -1290,7 +1294,7 @@ def _enter(
             clashes[file.path] = owner
             entry = AgentFile(renamed, file.path, renamed=True)
             place = (f"{renamed}.md",)
-            uri = _file_uri("agents", read.namespace, place)
+            uri = _file_uri("agent", read.namespace, place)
             file = replace(file, uri=uri, place=place)
         # Its address, as its name gives it: another plugin's, or a file of this one
         # entered before it, named as a clash within one plugin is (PLUG-18, PLUG-66).
@@ -1734,7 +1738,7 @@ class PluginSet:
         its namespace and a skill of the set nest (PLUG-76), its agents named and
         addressed by the set (PLUG-64, PLUG-66)."""
         for key in _owned(served):
-            if key.startswith(("agent:", "agents://")):
+            if key.startswith("agent:"):
                 continue
             owner = self._owners.get(key)
             if owner is not None:
@@ -2376,7 +2380,7 @@ class Plugins:
         for path, folders_in, place in _md_files(
             base, "commands", parts.commands, notes
         ):
-            uri = _file_uri("prompts", prefix, place)
+            uri = _file_uri("prompt", prefix, place)
             if reason := _at_index(place, uri):
                 log.warning("prompt %s is skipped: %s", path, reason)
                 skip(path, reason)
@@ -2419,7 +2423,7 @@ class Plugins:
 
         agents: list[_File] = []
         for path, segments, place in _md_files(base, "agents", parts.agents, notes):
-            uri = _file_uri("agents", prefix, place)
+            uri = _file_uri("agent", prefix, place)
             if reason := _at_index(place, uri):
                 log.warning("agent file %s is skipped: %s", path, reason)
                 skip(path, reason)

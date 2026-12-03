@@ -21,10 +21,11 @@ from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
 from kubed.mcp.skills import FolderNotFound
 from mcp.shared.exceptions import MCPError
 
-SCHEMES = ("skill", "prompts", "agents")
+SCHEMES = ("skill", "prompt", "agent")
+_SCHEME_ALTS = "|".join(map(re.escape, SCHEMES))
 
 # The start of an address of a served scheme, not the tail of a longer word or scheme.
-_ADDRESS = re.compile(r"(?<![A-Za-z0-9+.-])(?=(?:skill|prompts|agents)://)")
+_ADDRESS = re.compile(rf"(?<![A-Za-z0-9+.-])(?=(?:{_SCHEME_ALTS})://)")
 
 
 def prefixed(text: str, prefix: str | None) -> str:
@@ -74,7 +75,7 @@ def prefix() -> str | None:
 # ---- incoming addresses (GW-4) -----------------------------------------------------
 
 # An address of a served scheme, with or without a prefix before it.
-_SERVED = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?(skill|prompts|agents)://")
+_SERVED = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?({_SCHEME_ALTS})://")
 # The methods besides resources/read that name a plugin address.
 _EXTENSION_METHODS = ("skills/get", "resources/directory/read")
 

@@ -430,8 +430,8 @@ class QuickMCP:
     @_signed_as(FastMCP.resource)
     def resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
         """FastMCP's ``resource``, with its signature, given what it is given (APP-4),
-        except that once the server has a plugin a URI or template under ``prompts://``
-        or ``agents://`` is refused with a ``ValueError``: those are the plugins'
+        except that once the server has a plugin a URI or template under ``prompt://``
+        or ``agent://`` is refused with a ``ValueError``: those are the plugins'
         (PLUG-72). FastMCP's own documentation follows."""
         self._plugins.check_own(uri)
         return self.server.resource(uri, *args, **kwargs)
@@ -512,7 +512,7 @@ class QuickMCP:
 
         A plugin left out of the set is no longer served. A set made by another
         server is refused with a ``ValueError``, and a server's first plugins, when it
-        has its own resource under ``prompts://`` or ``agents://``, with a
+        has its own resource under ``prompt://`` or ``agent://``, with a
         ``PluginError`` (PLUG-72).
         """
         self._plugins.serve(staging)

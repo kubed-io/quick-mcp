@@ -2297,7 +2297,7 @@ async def test_a_plugin_skill_read_under_a_prefix_is_labelled_without_it(
     ]
 
 
-@pytest.mark.parametrize("uri", ["prompts://lib/ask.md", "agents://lib/scout.md"])
+@pytest.mark.parametrize("uri", ["prompt://lib/ask.md", "agent://lib/scout.md"])
 async def test_a_plugin_file_read_under_a_prefix_is_labelled_without_it(
     metered, tmp_path, uri
 ) -> None:
@@ -2607,7 +2607,7 @@ async def test_many_files_of_one_skill_are_one_series(metered, tmp_path) -> None
 READS = [
     "skill://lib/guide/_index.md",
     "skill://lib/guide/_manifest",
-    "prompts://lib/_index.md",
+    "prompt://lib/_index.md",
 ]
 
 
@@ -2618,7 +2618,7 @@ async def test_an_index_and_a_manifest_read_are_labelled_by_the_layer(
         for uri in READS:
             await client.read_resource(uri)
     assert sorted(labelled(duration_points(metered, "indexes"))) == [
-        (("prompts://{library}/{path}/_index.md", "lib", "kit"), 1),
+        (("prompt://{library}/{path}/_index.md", "lib", "kit"), 1),
         (("skill://{library}/{path}/_index.md", "lib", "kit"), 1),
         (("skill://{library}/{path}/_manifest", "lib", "kit"), 1),
     ]
@@ -2629,7 +2629,7 @@ async def test_no_point_carries_a_served_uri(metered, tmp_path) -> None:
         for uri in [
             *READS,
             "skill://lib/guide/references/a.md",
-            "agents://lib/scout.md",
+            "agent://lib/scout.md",
         ]:
             await client.read_resource(uri)
     points = [
@@ -2641,7 +2641,7 @@ async def test_no_point_carries_a_served_uri(metered, tmp_path) -> None:
     for point in points:
         for value in point.attributes.values():
             assert not str(value).startswith(
-                ("skill://lib/", "prompts://lib/", "agents://lib/")
+                ("skill://lib/", "prompt://lib/", "agent://lib/")
             )
 
 
@@ -2788,15 +2788,15 @@ async def test_a_lookup_that_raises_falls_back_to_the_template(
 async def test_the_layer_is_asked_before_a_template(metered, tmp_path) -> None:
     mcp = kit_reads("layer-first", tmp_path)
 
-    @mcp.server.resource("prompts://lib/extra/{id}")
+    @mcp.server.resource("prompt://lib/extra/{id}")
     def extra(id: str) -> str:
         return id
 
     async with Client(mcp.server) as client:
-        (content,) = await client.read_resource("prompts://lib/extra/1")
+        (content,) = await client.read_resource("prompt://lib/extra/1")
     assert content.text == "1"
     assert labelled(duration_points(metered, "layer-first")) == [
-        (("prompts://{library}/{path}", "lib", "kit"), 1)
+        (("prompt://{library}/{path}", "lib", "kit"), 1)
     ]
 
 
@@ -2807,13 +2807,13 @@ async def test_a_failed_template_read_below_the_layer_is_labelled_by_it(
 
     mcp = kit_reads("layer-first-fails", tmp_path)
 
-    @mcp.server.resource("prompts://lib/extra/{id}")
+    @mcp.server.resource("prompt://lib/extra/{id}")
     def extra(id: str) -> str:
         raise ResourceError("no")
 
     async with Client(mcp.server) as client:
         with pytest.raises(MCPError):
-            await client.read_resource("prompts://lib/extra/1")
+            await client.read_resource("prompt://lib/extra/1")
     (point,) = [
         p
         for p in duration_points(metered, "layer-first-fails")
@@ -2823,7 +2823,7 @@ async def test_a_failed_template_read_below_the_layer_is_labelled_by_it(
         point.attributes.get("mcp.resource.template"),
         point.attributes.get("kubed.plugin.library"),
         point.attributes.get("kubed.plugin.name"),
-    ) == ("prompts://{library}/{path}", "lib", "kit")
+    ) == ("prompt://{library}/{path}", "lib", "kit")
     assert point.attributes["error.type"] == "-32603"
 
 
