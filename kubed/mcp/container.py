@@ -83,22 +83,30 @@ def _key_of(annotation: Any) -> Any:
 def _globals_of(factory: Any) -> dict[str, Any]:
     """The globals of the function the signature is read from.
 
-    A class reads ``__init__``, or ``__new__`` when only that is its own; any other
-    callable that is not a function reads its class's ``__call__``.
+    A class reads, as ``inspect.signature`` does, the first of ``__new__`` and
+    ``__init__`` its MRO defines in Python; any other callable that is not a function
+    reads its class's ``__call__``.
     """
-    while True:
+    seen = set()
+    while id(factory) not in seen:
+        seen.add(id(factory))
         if isinstance(factory, functools.partial):
             factory = factory.func
         elif hasattr(factory, "__wrapped__"):
-            factory = inspect.unwrap(factory)
+            factory = factory.__wrapped__
         else:
             break
+    else:
+        raise ValueError(f"wrapper loop when unwrapping {name_of(factory)}")
     if inspect.isclass(factory):
-        if factory.__init__ is not object.__init__:
-            factory = factory.__init__
-        elif factory.__new__ is not object.__new__:
-            factory = factory.__new__
-    elif not (inspect.isroutine(factory) or hasattr(factory, "__globals__")):
+        for base in factory.__mro__:
+            for method in ("__new__", "__init__"):
+                found = base.__dict__.get(method)
+                found = inspect.unwrap(getattr(found, "__func__", found))
+                if hasattr(found, "__globals__"):
+                    return found.__globals__
+        return {}
+    if not (inspect.isroutine(factory) or hasattr(factory, "__globals__")):
         factory = type(factory).__call__
     return getattr(factory, "__globals__", {})
 

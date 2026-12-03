@@ -277,6 +277,35 @@ async def test_a_partial_over_a_callable_instance_builds() -> None:
     assert isinstance(await mcp._container.resolve(Caller), Caller)
 
 
+def test_a_wrapper_loop_is_an_error_not_a_hang() -> None:
+    import functools
+
+    def g() -> None: ...
+
+    loop = functools.partial(g)
+    g.__wrapped__ = loop  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="wrapper loop when unwrapping"):
+        kubed.mcp.container._globals_of(loop)
+
+
+async def test_a_class_reads_the_method_its_signature_does() -> None:
+    namespace: dict[str, object] = {"Marker": Grid}  # no Grid here, no Caller
+    exec(
+        "class Base:\n    def __init__(self, grid: 'Marker'):\n        self.grid = grid\n",
+        namespace,
+    )
+    base = namespace["Base"]
+
+    class Sub(base):  # type: ignore[valid-type, misc]
+        def __new__(cls, grid: Grid):
+            return super().__new__(cls)
+
+    mcp = QuickMCP("t", environ={})
+    mcp.singleton(Grid, Grid)
+    mcp.singleton(Sub, Sub)
+    assert [p.annotation for p in kubed.mcp.container._parameters(Sub)] == [Grid]
+
+
 async def test_a_parameter_annotation_that_names_nothing_is_a_name_error() -> None:
     mcp = QuickMCP("t", environ={})
 
