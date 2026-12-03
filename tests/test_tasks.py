@@ -1,0 +1,265 @@
+"""``TasksComponent``: FastMCP's ``TasksExtension`` on the store's URL."""
+
+from __future__ import annotations
+
+import logging
+import sys
+from datetime import timedelta
+from uuid import uuid4
+
+import pytest
+from fastmcp import Client
+from fastmcp.utilities.tests import asgi_server
+from fastmcp_tasks import TasksExtension
+from fastmcp_tasks.client import call_tool_task
+from pydantic import SecretStr
+
+import kubed.mcp.tasks
+from kubed.mcp import QuickMCP
+from kubed.mcp.store import Store
+from kubed.mcp.tasks import TasksComponent
+
+pytestmark = pytest.mark.unit
+
+
+def settings_of(mcp):
+    (ext,) = [
+        e for e in mcp.server._extensions.values() if isinstance(e, TasksExtension)
+    ]
+    return ext.docket_settings
+
+
+def with_tool(mcp):
+    @mcp.tool(task=True)
+    async def answer() -> int:
+        return 42
+
+    return mcp
+
+
+def test_the_section_defaults_to_the_stores_url_and_prefix():
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent()],
+        environ={"STORE_URL": "memory://x", "STORE_PREFIX": "p"},
+    )
+    s = settings_of(mcp)
+    assert (
+        s.url,
+        s.name,
+        s.concurrency,
+        s.minimum_check_interval,
+        s.execution_ttl,
+    ) == (
+        "memory://x",
+        "p-tasks",
+        10,
+        timedelta(seconds=0.05),
+        timedelta(seconds=900),
+    )
+    assert (
+        settings_of(QuickMCP("t", components=[TasksComponent()], environ={})).name
+        == "t-tasks"
+    )
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "field", "expected"),
+    [
+        ("TASKS_URL", "memory://y", "url", "memory://y"),
+        ("TASKS_NAME", "n", "name", "n"),
+        ("TASKS_CONCURRENCY", "3", "concurrency", 3),
+        (
+            "TASKS_CHECK_INTERVAL",
+            "0.5",
+            "minimum_check_interval",
+            timedelta(seconds=0.5),
+        ),
+        ("TASKS_EXECUTION_TTL", "60", "execution_ttl", timedelta(seconds=60)),
+    ],
+)
+def test_each_tasks_item_has_its_names(env, value, field, expected):
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={env: value})
+    assert getattr(settings_of(mcp), field) == expected
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "field", "expected"),
+    [
+        ("--tasks-url", "memory://z", "url", "memory://z"),
+        ("--tasks-name", "m", "name", "m"),
+        ("--tasks-concurrency", "4", "concurrency", 4),
+        ("--tasks-check-interval", "1", "minimum_check_interval", timedelta(seconds=1)),
+        ("--tasks-execution-ttl", "30", "execution_ttl", timedelta(seconds=30)),
+    ],
+)
+def test_each_tasks_item_has_its_flag(flag, value, field, expected):
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={}, argv=[flag, value])
+    assert getattr(settings_of(mcp), field) == expected
+
+
+@pytest.mark.parametrize(
+    ("env", "value"),
+    [
+        ("TASKS_CONCURRENCY", "0"),
+        ("TASKS_CHECK_INTERVAL", "0"),
+        ("TASKS_EXECUTION_TTL", "-1"),
+        ("TASKS_URL", "http://example.com"),
+    ],
+)
+def test_a_bad_tasks_value_is_a_load_error(env, value):
+    with pytest.raises(Exception, match="tasks"):
+        QuickMCP("t", components=[TasksComponent()], environ={env: value})
+
+
+def test_fastmcp_docket_variables_are_never_read(monkeypatch):
+    for name, value in {
+        "URL": "redis://example.com:6379/0",
+        "NAME": "other",
+        "CONCURRENCY": "99",
+        "MINIMUM_CHECK_INTERVAL": "9",
+        "EXECUTION_TTL": "9",
+    }.items():
+        monkeypatch.setenv(f"FASTMCP_DOCKET_{name}", value)
+    s = settings_of(QuickMCP("t", components=[TasksComponent()], environ={}))
+    assert (s.url, s.name, s.concurrency) == ("memory://", "t-tasks", 10)
+    assert (s.minimum_check_interval, s.execution_ttl) == (
+        timedelta(seconds=0.05),
+        timedelta(seconds=900),
+    )
+
+
+@pytest.mark.parametrize("name", ["before_drain", "carry", "work"])
+def test_a_non_callable_is_refused(name):
+    value = ["nope"] if name != "carry" else "nope"
+    with pytest.raises(TypeError, match=name):
+        TasksComponent(**{name: value})
+
+
+async def test_the_encryption_key_is_the_sections(monkeypatch):
+    from fastmcp_tasks.settings import tasks_settings
+
+    monkeypatch.setattr(tasks_settings, "encryption_key", SecretStr("from-the-env"))
+    key = "k" * 32
+    mcp = with_tool(
+        QuickMCP(
+            "t", components=[TasksComponent()], environ={"TASKS_ENCRYPTION_KEY": key}
+        )
+    )
+    async with asgi_server(mcp.server) as running:
+        assert tasks_settings.encryption_key.get_secret_value() == key
+        async with Client(running.transport()) as client:
+            task = await call_tool_task(client, "answer")
+            assert (await task.result()).data == 42
+    assert tasks_settings.encryption_key.get_secret_value() == "from-the-env"
+
+    plain = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    async with asgi_server(plain.server):
+        assert tasks_settings.encryption_key is None
+    assert tasks_settings.encryption_key.get_secret_value() == "from-the-env"
+
+
+async def test_the_boot_line_masks_the_encryption_key(caplog):
+    caplog.set_level(logging.INFO)
+    mcp = QuickMCP(
+        "t",
+        components=[TasksComponent()],
+        environ={"TASKS_ENCRYPTION_KEY": "secret-key"},
+    )
+    async with Client(mcp.server):
+        pass
+    assert "tasks.encryption_key=***" in caplog.text
+    assert "secret-key" not in caplog.text
+
+
+async def test_a_task_runs_over_http():
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    async with (
+        asgi_server(mcp.server) as running,
+        Client(running.transport()) as client,
+    ):
+        task = await call_tool_task(client, "answer")
+        assert (await task.result()).data == 42
+
+
+async def test_a_client_without_the_extension_waits_for_the_result():
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("answer")).data == 42
+
+
+async def test_a_task_tool_without_the_component_fails_at_start():
+    mcp = with_tool(QuickMCP("t", environ={}))
+    with pytest.raises(Exception):  # noqa: B017
+        async with Client(mcp.server):
+            pass
+
+
+async def test_the_worker_turns_at_the_check_interval():
+    mcp = with_tool(
+        QuickMCP(
+            "t", components=[TasksComponent()], environ={"TASKS_CHECK_INTERVAL": "0.2"}
+        )
+    )
+    async with Client(mcp.server):
+        worker = mcp.server._worker
+        assert (
+            worker.minimum_check_interval
+            == worker.scheduling_resolution
+            == timedelta(seconds=0.2)
+        )
+
+
+async def test_a_server_with_no_task_tool_warns_nothing(caplog):
+    caplog.set_level(logging.DEBUG, logger="kubed.mcp.tasks")
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={})
+    async with Client(mcp.server):
+        pass
+    assert [r for r in caplog.records if r.name == "kubed.mcp.tasks"] == []
+
+
+async def test_a_worker_without_a_resolution_warns(caplog, monkeypatch):
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.tasks")
+    mcp = with_tool(QuickMCP("t", components=[TasksComponent()], environ={}))
+    (ext,) = [
+        e for e in mcp.server._extensions.values() if isinstance(e, TasksExtension)
+    ]
+
+    class Bare:
+        pass
+
+    monkeypatch.setattr(mcp.server, "_worker", Bare())
+    ext._set_resolution()
+    assert "scheduling resolution stays docket's default" in caplog.text
+
+
+async def test_the_store_never_sees_dockets_keys(store_url):
+    prefix = f"t{uuid4().hex[:12]}"
+    mcp = with_tool(
+        QuickMCP(
+            "t",
+            components=[TasksComponent()],
+            environ={"STORE_URL": store_url, "STORE_PREFIX": prefix},
+        )
+    )
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("answer")).data == 42
+        async with Store(store_url, prefix=prefix) as store:
+            await store.put("stream", 1)
+            assert [k async for k in store.keys()]  # noqa: SIM118 == ["stream"]
+            assert (await client.call_tool("answer")).data == 42
+            await store.delete("stream")
+
+
+def test_without_the_extra_the_component_names_it(monkeypatch):
+    monkeypatch.setitem(sys.modules, "fastmcp_tasks", None)
+    kubed.mcp.tasks._extension_class.cache_clear()
+    try:
+        with pytest.raises(ImportError, match=r"kubed-mcp\[tasks\]"):
+            TasksComponent()
+        monkeypatch.setitem(sys.modules, "docket", None)
+        with pytest.raises(ImportError, match=r"kubed-mcp\[tasks\]"):
+            kubed.mcp.tasks.Docket  # noqa: B018
+    finally:
+        monkeypatch.undo()
+        kubed.mcp.tasks._extension_class.cache_clear()
