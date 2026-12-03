@@ -1345,7 +1345,7 @@ class Urls(Config):
         ("https://token@example.com/a?b=c#d", "https://***@example.com/a?b=c#d"),
         ("REDIS://u:p@h1:1,h2:2/0", "REDIS://***@h1:1,h2:2/0"),
         ("redis://:pw@/0", "redis://***@/0"),
-        ("https://example.com/a@b", "https://example.com/a@b"),
+        ("https://example.com/a@b", "https://***@b"),
         ("user:pw@host", "user:pw@host"),
         ("http://[::1", "http://[::1"),
         ("plain", "plain"),
@@ -1363,7 +1363,11 @@ class Urls(Config):
         ),
         ("https://example.com/?a=1&token=t", "https://example.com/?a=1&token=***"),
         ("https://u@example.com/?Token=t#f", "https://***@example.com/?Token=***#f"),
-        ("https://example.com/p@q?x=y", "https://example.com/p@q?x=y"),
+        ("https://example.com/p@q?x=y", "https://***@q?x=y"),
+        ("http://u@a,http://v@b", "http://***@a,http://***@b"),
+        ("redis://u:p/ss@h", "redis://***@h"),
+        ("redis://u:p?w#x@cache.example.com", "redis://***@cache.example.com"),
+        ("redis://u:p@h1:1,h2:2/0?token=t", "redis://***@h1:1,h2:2/0?token=***"),
     ],
 )
 def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:

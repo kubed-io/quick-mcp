@@ -1425,16 +1425,20 @@ def _json(value: object) -> str:
 _MASK = "**********"
 
 
-# A URL inside a string: its scheme, then the rest up to whitespace. Its userinfo is
-# the authority holds up to the last "@" before "/", "?", "#" or the end.
-_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S*")
-_USERINFO = re.compile(r"(?<=://)[^/?#]*@")
+# A URL inside a string: its scheme and what follows to whitespace or the next scheme.
+# Everything from "://" to the segment's last "@" is userinfo, so a "/", "?" or "#" in a
+# password can't end it early, and an "@" in a path masks the host too: over-masked is
+# safe, leaked is not.
+_SCHEME = r"[A-Za-z][A-Za-z0-9+.-]*://"
+_URL = re.compile(rf"({_SCHEME})((?:(?!{_SCHEME})\S)*)")
 _SECRET_QUERY = re.compile(r"(?i)([?&](?:password|token)=)[^&#]*")
 
 
 def _url_masked(match: re.Match[str]) -> str:
-    url = _USERINFO.sub("***@", match.group(), count=1)
-    return _SECRET_QUERY.sub(r"\1***", url)
+    rest = match.group(2)
+    if "@" in rest:
+        rest = "***@" + rest.rpartition("@")[2]
+    return match.group(1) + _SECRET_QUERY.sub(r"\1***", rest)
 
 
 def _userinfo_masked(text: str) -> str:
