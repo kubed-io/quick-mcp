@@ -10,15 +10,18 @@ import functools
 import inspect
 import logging
 import os
+import signal
+import threading
 from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
 from fastmcp import FastMCP
@@ -222,6 +225,40 @@ def _set_it(section: BaseModel, key: str, field: str) -> str:
     )
 
 
+
+class _Terminated(BaseException):
+    """Raised by the SIGTERM handler ``run()`` installs, to unwind the serving."""
+
+
+@contextmanager
+def _sigterm_unwinds() -> Iterator[None]:
+    """Make SIGTERM a clean stop for the length of the ``with``: ``run()`` returns.
+
+    uvicorn finishes its graceful stop, puts the previous handler back and raises
+    SIGTERM again, inside FastMCP's lifespan, where the components' stops are still
+    to run. With the default handler that ends the process first. Ours raises here
+    instead, so the stops run and the ``with`` ends. Only the default is replaced,
+    and only on the main thread, where handlers can be set.
+    """
+    if (
+        threading.current_thread() is not threading.main_thread()
+        or signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+    ):
+        yield
+        return
+
+    def handler(signum: int, frame: Any) -> None:
+        raise _Terminated
+
+    signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    except _Terminated:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 class QuickMCP:
     """A FastMCP server and a container, built by a factory and run by ``run()``.
 
@@ -303,7 +340,8 @@ class QuickMCP:
             if given:
                 raise TypeError(
                     "loaded= is already loaded: pass "
-                    f"{', '.join(given)} to load_config(), not with loaded="
+                    f"{', '.join(given)} to load_config() (or to Cli(...)), "
+                    "not with loaded="
                 )
         else:
             loaded = load_config(
@@ -755,7 +793,12 @@ class QuickMCP:
         logs = cast(LoggingSettings, self._provided[LoggingSettings])
         _refuse_serving_options(serving, logs, http_options)
         self._serving_starts()
-        LOGS._setup(logs, replace_root=False)
+        if not LOGS._full:  # the Cli's setup, when there was one, stands
+            LOGS._setup(logs, replace_root=False)
+        with _sigterm_unwinds():
+            self._serve(serving, http_options)
+
+    def _serve(self, serving: ServingSettings, http_options: dict[str, Any]) -> None:
         if serving.transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return

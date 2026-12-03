@@ -1,11 +1,13 @@
 """A server entrypoint of its own for the CLI tests: ``cli_server.py [command] [flags]``.
 
-Its one component, ``Gate``, refuses to start with exit code 3 when ``GATE=closed``.
+Its one component, ``Gate``, refuses to start with exit code 3 when ``GATE=closed``, and
+prints ``gate: stopped`` to stderr when it stops.
 """
 
 from __future__ import annotations
 
 import os
+import sys
 
 from kubed.mcp import Cli, Component, LoadedConfig, QuickMCP, Refused
 
@@ -14,6 +16,9 @@ class Gate(Component):
     async def start(self, section) -> None:
         if os.environ.get("GATE") == "closed":
             raise Refused("gate closed", code=int(os.environ.get("GATE_CODE", "3")))
+
+    async def stop(self) -> None:
+        print("gate: stopped", file=sys.stderr, flush=True)
 
 
 def _build(loaded: LoadedConfig) -> QuickMCP:

@@ -10,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -118,10 +119,28 @@ def test_refused_exits_with_its_code(capsys, logs_kept):
     assert capsys.readouterr().err == "t: no access\n"
 
 
-@pytest.mark.parametrize("code", [0, 2, -1])
-def test_refused_takes_1_or_3_and_up(code):
+@pytest.mark.parametrize("code", [0, 2, -1, 256, 1000])
+def test_refused_takes_1_or_3_to_255(code):
     with pytest.raises(ValueError):
         Refused("x", code=code)
+
+
+@pytest.mark.parametrize("code", [1, 3, 255])
+def test_refused_keeps_a_code_in_range(code):
+    assert Refused("x", code=code).code == code
+
+
+@pytest.mark.parametrize("result", [256, -1])
+def test_a_command_result_outside_0_to_255_is_a_value_error(result, capsys):
+    command = Command(lambda inv: result, "compose", "x")
+    assert cli(["x"], commands={"x": command}) == 1
+    err = capsys.readouterr().err
+    assert "ValueError" in err and "'x'" in err
+
+
+def test_a_command_result_of_255_is_kept():
+    command = Command(lambda inv: 255, "compose", "x")
+    assert cli(["x"], commands={"x": command}) == 255
 
 
 def test_anything_else_exits_1_with_its_traceback(capsys, logs_kept):
@@ -346,6 +365,25 @@ def test_two_runs_in_one_process_leave_one_root_handler(logs_kept, ran):
     assert len(logging.getLogger().handlers) == 1 and len(handlers) == 1
 
 
+def test_run_does_not_set_logging_up_again_after_the_cli_did(logs_kept, ran, monkeypatch):
+    from kubed.mcp.logs import LOGS
+
+    setups = []
+    real = LOGS._setup
+    monkeypatch.setattr(
+        LOGS, "_setup", lambda *a, **k: setups.append(k) or real(*a, **k)
+    )
+    assert make()([], {}) == 0
+    assert setups == [{"replace_root": True}]
+
+
+def test_a_default_factory_shows_its_value_in_help(capsys):
+    assert cli(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "a factory" not in out
+    assert re.search(r"telemetry\.tags.*default \{\}", out), out
+
+
 @config("outer")
 class Outer(Config):
     class Inner(Config):
@@ -531,10 +569,47 @@ def test_the_entrypoint_serves_and_stops_cleanly():
 
     with served(script=CLI_SERVER) as server:
         seconds, err = server.stop()
-    # uvicorn stops cleanly, then re-raises the signal, so the exit is SIGTERM's
-    assert server.process.returncode == -signal.SIGTERM, err
+    # SIGTERM is Kubernetes' stop: every component stops first, and the exit is 0 (CLI-7)
+    assert server.process.returncode == 0, err
+    assert "gate: stopped" in err
     assert "Traceback" not in err
     assert seconds < 15
+
+
+def _stdio_signalled(sig: int):
+    """The stdio entrypoint, once it has started, sent ``sig``: (returncode, stderr)."""
+    process = subprocess.Popen(
+        [sys.executable, str(CLI_SERVER)],
+        env={**os.environ},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        time.sleep(3)  # imports and start; there is no port to wait on
+        assert process.poll() is None, process.stderr.read()
+        process.send_signal(sig)
+        _, err = process.communicate(timeout=30)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+    return process.returncode, err
+
+
+def test_sigterm_on_stdio_is_a_clean_stop():
+    code, err = _stdio_signalled(signal.SIGTERM)
+    assert code == 0, err
+    assert "gate: stopped" in err
+    assert "Traceback" not in err
+
+
+def test_sigint_on_stdio_exits_130_and_stops_the_components():
+    code, err = _stdio_signalled(signal.SIGINT)
+    assert code == 130, err
+    assert "gate: stopped" in err
+    assert "Traceback" not in err
 
 
 def test_the_entrypoint_exits_2_on_a_config_error():

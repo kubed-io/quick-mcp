@@ -52,17 +52,19 @@ _NAME = re.compile(r"[a-z][a-z0-9-]*")
 class Refused(Exception):
     """The server refuses to start or go on: ``Cli`` prints the message and exits.
 
-    ``code`` is the exit code: 1, or 3 and up (2 is the config's, 0 is success).
+    ``code`` is the exit code: 1, or 3 to 255 (2 is the config's, 0 is success, and a
+    process exit status is a byte).
     """
 
     def __init__(self, message: str, *, code: int = 1) -> None:
         if (
             isinstance(code, bool)
             or not isinstance(code, int)
-            or code < 0
+            or code > 255
             or code in (0, 2)
+            or code < 0
         ):
-            raise ValueError(f"code= takes 1 or 3 and up, got {code!r}")
+            raise ValueError(f"code= takes 1 or 3 to 255, got {code!r}")
         super().__init__(message)
         self.code = code
 
@@ -206,9 +208,7 @@ def _commands(
 def _default(info: FieldInfo) -> str:
     if info.is_required():
         return "required"
-    if info.default_factory is not None:
-        return "a factory"
-    return f"default {_json(_masked(info.default))}"
+    return f"default {_json(_masked(info.get_default(call_default_factory=True)))}"
 
 
 def _help(cli: Cli) -> str:
@@ -410,5 +410,9 @@ class Cli:
             raise TypeError(
                 f"the command {name!r} returned {type(result).__name__}: "
                 "a command returns an int exit code or None"
+            )
+        if not 0 <= result <= 255:
+            raise ValueError(
+                f"the command {name!r} returned {result}: an exit code is 0 to 255"
             )
         return result

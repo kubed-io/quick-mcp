@@ -48,7 +48,8 @@ class Component:
 
     - ``commands`` is a mapping of a name to a ``Command`` the component adds to its
       server's ``Cli``, replacing a built-in of the same name. A name two components
-      both give is a ``ValueError`` at ``Cli(...)``.
+      both give is a ``ValueError`` at ``Cli(...)``. Write it as
+      ``commands: ClassVar[Mapping[str, Command]] = {...}``, which RUF012 accepts.
 
     Entries may overlap: FastMCP marks its lifespan entered only once the server's has
     been, so two entries racing at start-up each run every ``start`` before either
