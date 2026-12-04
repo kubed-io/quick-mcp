@@ -2,25 +2,29 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+import math
 
 import anyio
 import httpx2 as httpx
 import pytest
 from openapi_spec_validator import validate
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.testclient import TestClient
 
 from kubed.mcp import (
     Component,
     Config,
+    ConfigError,
     Field,
-    HealthSettings,
     QuickMCP,
     Readiness,
     config,
+    config_schema,
+    load_config,
 )
-from kubed.mcp.health import _quiet_probes
+from kubed.mcp.health import HealthComponent, _quiet_probes
 from kubed.mcp.openapi import OpenAPI
 
 pytestmark = pytest.mark.unit
@@ -234,17 +238,131 @@ def test_the_probes_log_no_access_line() -> None:
     assert access.filter(record("/flows/a"))
 
 
-def test_the_section_has_its_names() -> None:
-    mcp = _server()
-    schema = mcp.config.health
-    assert (schema.ready_timeout, schema.ready_ttl) == (5, 2)
-    props = HealthSettings.model_json_schema()["properties"]
-    assert props["ready_timeout"]["env"] == "HEALTH_READY_TIMEOUT"
-    assert props["ready_ttl"]["arg"] == "--health-ready-ttl"
-    with pytest.raises(ValidationError):
-        HealthSettings(ready_timeout=0)
-    got = QuickMCP("t", environ={"HEALTH_READY_TTL": "0"}).config.health
-    assert got.ready_ttl == 0
+def test_the_defaults_are_5_and_2() -> None:  # HLT-9
+    params = inspect.signature(HealthComponent).parameters
+    assert set(params) == {"ready_timeout", "ready_ttl"}
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in params.values())
+    assert (params["ready_timeout"].default, params["ready_ttl"].default) == (5, 2)
+    assert HealthComponent().name == "health"
+    assert HealthComponent.section is None
+    HealthComponent(ready_timeout=0.2, ready_ttl=0)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "text"),
+    [
+        (
+            {"ready_timeout": 0},
+            "ready_timeout= must be a finite number of seconds above 0, got 0",
+        ),
+        (
+            {"ready_timeout": -1},
+            "ready_timeout= must be a finite number of seconds above 0, got -1",
+        ),
+        (
+            {"ready_timeout": math.nan},
+            "ready_timeout= must be a finite number of seconds above 0, got nan",
+        ),
+        (
+            {"ready_timeout": math.inf},
+            "ready_timeout= must be a finite number of seconds above 0, got inf",
+        ),
+        (
+            {"ready_timeout": True},
+            "ready_timeout= takes a number of seconds, got bool",
+        ),
+        (
+            {"ready_timeout": "5"},
+            "ready_timeout= takes a number of seconds, got str",
+        ),
+        (
+            {"ready_ttl": -1},
+            "ready_ttl= must be a finite number of seconds, 0 or more, got -1",
+        ),
+        (
+            {"ready_ttl": math.nan},
+            "ready_ttl= must be a finite number of seconds, 0 or more, got nan",
+        ),
+        (
+            {"ready_ttl": math.inf},
+            "ready_ttl= must be a finite number of seconds, 0 or more, got inf",
+        ),
+        ({"ready_ttl": True}, "ready_ttl= takes a number of seconds, got bool"),
+    ],
+)
+def test_a_bad_value_is_a_value_error(kwargs, text) -> None:  # HLT-9
+    with pytest.raises(ValueError) as caught:
+        HealthComponent(**kwargs)
+    assert str(caught.value) == text
+
+
+def test_there_is_no_health_section_or_env() -> None:  # HLT-9, CFG-21
+    assert "health" not in config_schema()["properties"]
+    assert "HealthSettings" not in config_schema()["$defs"]
+    assert "health" not in type(QuickMCP("t", environ={}).config).model_fields
+    with pytest.raises(ConfigError) as caught:
+        QuickMCP("t", environ={"HEALTH_READY_TTL": "17"})
+    assert (
+        "  the environment (env HEALTH_READY_TTL): no item reads it any more; "
+        "pass HealthComponent(ready_ttl=...) in components="
+    ) in str(caught.value)
+    assert "17" not in str(caught.value)
+    with pytest.raises(ConfigError) as caught:
+        QuickMCP("t", environ={}, argv=["--health-ready-ttl", "0"])
+    assert "--health-ready-ttl" in str(caught.value)
+    assert "no item takes this flag" in str(caught.value)
+    with pytest.raises(ImportError):
+        exec("from kubed.mcp import HealthSettings", {})
+
+
+def test_a_servers_own_instance_takes_the_built_ins_place() -> None:  # HLT-9
+    own = HealthComponent(ready_ttl=30)
+    mcp = QuickMCP("t", environ={}, components=[Backend(), own])
+    assert [type(c).__name__ for c, _ in mcp._parts] == [
+        "_ServerComponent",
+        "_TelemetryComponent",
+        "_DeliveryComponent",
+        "_LoggingComponent",
+        "_OpenAPIComponent",
+        "HealthComponent",
+        "_RedisComponent",
+        "_StoreComponent",
+        "Backend",
+    ]
+    assert mcp._parts[5][0] is own
+    doc = anyio.run(OpenAPI(mcp).document)
+    names = doc["components"]["schemas"]["HealthComponents"]["properties"]
+    assert list(names) == [
+        "server",
+        "telemetry",
+        "delivery",
+        "logging",
+        "openapi",
+        "health",
+        "redis",
+        "store",
+        "backend",
+    ]
+    with TestClient(mcp.server.http_app()) as client:
+        for path in ("/started", "/health", "/ready"):
+            assert client.get(path).status_code == 200
+
+
+def test_two_health_components_are_a_value_error() -> None:  # HLT-9
+    text = (
+        "components= holds 2 HealthComponent instances: "
+        "pass one, which takes the health built-in's place"
+    )
+    with pytest.raises(ValueError) as caught:
+        load_config(
+            environ={}, components=[HealthComponent(), HealthComponent(ready_ttl=0)]
+        )
+    assert str(caught.value) == text
+    h = HealthComponent()
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", environ={}, components=[h, h])
+    assert str(caught.value) == text
+    load_config(environ={}, components=[HealthComponent()])
 
 
 def test_a_route_on_a_probes_path_fails_the_start() -> None:

@@ -1,6 +1,6 @@
 """The sections every server has, ``server``, ``telemetry``, ``delivery``,
-``logging``, ``health``, ``redis`` and ``store``, and the components that take them,
-with the ``openapi`` component, which has none.
+``logging``, ``redis`` and ``store``, and the components that take them, with the
+``openapi`` and ``health`` components, which have none.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -118,26 +118,6 @@ class DeliverySettings(Config):
         return str(value) if isinstance(value, bool | float) else value
 
 
-@config("health")
-class HealthSettings(Config):
-    """How the readiness probe runs the components' ``ready()``."""
-
-    ready_timeout: float = Field(
-        5,
-        gt=0,
-        doc="Seconds each component's ready() gets before it counts as failed.",
-        env="HEALTH_READY_TIMEOUT",
-        arg="--health-ready-timeout",
-    )
-    ready_ttl: float = Field(
-        2,
-        ge=0,
-        doc="Seconds an answer of the readiness probe is reused; 0 reuses none.",
-        env="HEALTH_READY_TTL",
-        arg="--health-ready-ttl",
-    )
-
-
 @config("store")
 class StoreSettings(Config):
     """Which engine the server's ``Store`` keeps its values on, and under what prefix.
@@ -184,7 +164,6 @@ BUILTINS: tuple[type[BaseModel], ...] = (
     TelemetrySettings,
     DeliverySettings,
     LoggingSettings,
-    HealthSettings,
     RedisSettings,
     StoreSettings,
 )
@@ -367,97 +346,6 @@ class _OpenAPIComponent(Component):
             )
 
 
-class _HealthComponent(Component):
-    """Takes ``health``: the public ``/started``, ``/health`` and ``/ready`` probes."""
-
-    section = HealthSettings
-
-    def __init__(self) -> None:
-        self._mcp: QuickMCP | None = None
-        self._owned: list[Any] = []
-        self._probes: Any = None
-
-    async def start(self, section: BaseModel | None) -> None:
-        # Every lifespan answers /ready from its own run, not the last one's.
-        if self._probes is not None:
-            self._probes.reset()
-        # A route another part put on a probe's path would be shadowed: refuse the boot.
-        if self._mcp is None:
-            return
-        from .health import _PROBES
-
-        for route in getattr(self._mcp.server, "_additional_http_routes", ()):
-            path = getattr(route, "path", None)
-            if path in _PROBES and getattr(route, "endpoint", None) not in self._owned:
-                methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
-                methods = methods or ["GET"]
-                raise ValueError(
-                    f"route {methods[0]} {path} is served twice: "
-                    "the health built-in owns it"
-                )
-
-    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
-        from starlette.responses import JSONResponse, Response
-
-        self._mcp = mcp
-        from .health import Ready, Started, _Health, _health_model, _keys, _quiet_probes
-        from .openapi import _declare
-
-        probes = self._probes = _Health(mcp, cast(HealthSettings, section))
-        shape = _health_model(
-            {key: part.health_model for key, part, _ in _keys(mcp._parts)}
-        )
-
-        async def started(request: Any) -> Response:
-            """Whether every component has started: 503 until it has."""
-            live = mcp._live > 0
-            return JSONResponse(
-                {"status": "started" if live else "starting"},
-                status_code=200 if live else 503,
-            )
-
-        async def health(request: Any) -> Response:
-            """What each component reports; 200 for as long as the server serves."""
-            return JSONResponse(probes.report())
-
-        async def ready(request: Any) -> Response:
-            """Whether every component can serve now: 503 when one has failed."""
-            code, body = await probes.readiness()
-            return JSONResponse(body, status_code=code)
-
-        self._owned = [started, health, ready]
-        _declare(
-            mcp,
-            "GET",
-            "/started",
-            started,
-            response=Started,
-            responses={503: ("Starting", Started)},
-            public=True,
-            tags=("probes",),
-        )
-        _declare(
-            mcp,
-            "GET",
-            "/health",
-            health,
-            response=shape,
-            public=True,
-            tags=("probes",),
-        )
-        _declare(
-            mcp,
-            "GET",
-            "/ready",
-            ready,
-            response=Ready,
-            responses={503: ("Not ready", Ready)},
-            public=True,
-            tags=("probes",),
-        )
-        _quiet_probes()
-
-
 class _RedisComponent(Component):
     """Takes ``redis``: registers the ``Redis`` singleton. Nothing connects, or imports
     a Redis module, until something asks it for a client."""
@@ -517,16 +405,21 @@ class _StoreComponent(Component):
 
 
 def _builtin_components(
-    name: str,
+    name: str, health: Component | None = None
 ) -> tuple[Component, ...]:
-    """The built-in components of the server named ``name``, made for it alone."""
+    """The built-in components of the server named ``name``, made for it alone.
+
+    ``health`` is the server's own ``HealthComponent``, which takes the built-in's
+    place; None makes the default."""
+    from .health import HealthComponent
+
     return (
         _ServerComponent(),
         _TelemetryComponent(name),
         _DeliveryComponent(),
         _LoggingComponent(),
         _OpenAPIComponent(),
-        _HealthComponent(),
+        health if health is not None else HealthComponent(),
         _RedisComponent(),
         _StoreComponent(),
     )

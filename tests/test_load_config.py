@@ -324,6 +324,11 @@ def test_a_refused_header_prefix_leaves_the_load_unbuilt() -> None:
             "the document's description is the distribution's summary",
         ),
         ("OPENAPI_SERVERS", "call mcp.openapi_servers(...) in code"),
+        (
+            "HEALTH_READY_TIMEOUT",
+            "pass HealthComponent(ready_timeout=...) in components=",
+        ),
+        ("HEALTH_READY_TTL", "pass HealthComponent(ready_ttl=...) in components="),
     ],
 )
 def test_a_removed_variable_fails_the_load_naming_its_replacement(

@@ -1265,6 +1265,8 @@ _REMOVED_ENV: dict[str, str] = {
     "OPENAPI_TITLE": "the document's title is the server's name",
     "OPENAPI_DESCRIPTION": "the document's description is the distribution's summary",
     "OPENAPI_SERVERS": "call mcp.openapi_servers(...) in code",
+    "HEALTH_READY_TIMEOUT": "pass HealthComponent(ready_timeout=...) in components=",
+    "HEALTH_READY_TTL": "pass HealthComponent(ready_ttl=...) in components=",
 }
 
 
@@ -1801,7 +1803,7 @@ def _load(
     validator that isn't idempotent runs twice on them.
 
     ``hooks`` maps a built-in's key, ``server``, ``telemetry``, ``delivery``,
-    ``logging``, ``health``, ``redis`` or ``store``, to a callable that
+    ``logging``, ``redis`` or ``store``, to a callable that
     supplies that section from the server's own config. ``transport`` is the config's
     own item, which no hook supplies. An env var the config no longer reads, which no
     item declares, is a load error naming what replaced it. A hooked key is left out of
@@ -1966,6 +1968,16 @@ def load_config(
     reads no source again.
     """
     checked = _components(components)
+    if checked:
+        # Imported only here: the probes need anyio, which a bare load must not load.
+        from .health import HealthComponent
+
+        held = sum(isinstance(c, HealthComponent) for c in checked)
+        if held > 1:
+            raise ValueError(
+                f"components= holds {held} HealthComponent instances: pass one, "
+                "which takes the health built-in's place"
+            )
     loaded = _load(
         [[c.section for c in checked if c.section is not None], sections],
         config,

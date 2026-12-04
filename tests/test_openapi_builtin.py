@@ -225,7 +225,7 @@ def test_the_old_openapi_section_is_gone(tmp_path):
     assert "Extra inputs are not permitted" in str(caught.value)
     assert "openapi" not in config_schema()["properties"]
     assert "OpenAPISettings" not in config_schema()["$defs"]
-    keys = "one of 'server', 'telemetry', 'delivery', 'logging', 'health', 'redis', 'store'"
+    keys = "one of 'server', 'telemetry', 'delivery', 'logging', 'redis', 'store'"
     with pytest.raises(ValueError) as hooks:
         QuickMCP("t", environ={}, hooks={"openapi": lambda c: c})
     assert f"{keys}; got 'openapi'" in str(hooks.value)

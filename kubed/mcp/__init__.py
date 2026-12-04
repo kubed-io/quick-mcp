@@ -7,7 +7,7 @@ Protocol plumbing is in ``kubed.mcp.protocol``, auth in ``kubed.mcp.auth`` and t
 request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
-``Field``, ``HealthSettings``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
+``Field``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
 ``NoDecode``, ``Readiness``, ``RedisSettings``,
 ``ServerSettings``, ``Source``, ``StoreSettings``, ``TelemetrySettings``, ``config``,
 ``config_schema`` and ``load_config`` resolves on first use, so importing ``kubed.mcp``
@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 
 from ._builtins import (
     DeliverySettings,
-    HealthSettings,
     ServerSettings,
     StoreSettings,
 )
@@ -86,7 +85,6 @@ __all__ = [
     "Depends",
     "FastMCPError",
     "Field",
-    "HealthSettings",
     "Image",
     "Inject",
     "LoadedConfig",

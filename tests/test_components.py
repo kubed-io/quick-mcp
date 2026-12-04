@@ -31,6 +31,7 @@ from kubed.mcp import (
     DeliverySettings,
     Field,
     QuickMCP,
+    RedisSettings,
     ServerSettings,
     Source,
     StoreSettings,
@@ -54,7 +55,7 @@ class Pod(ServerSettings):
 # -- built-ins
 
 
-def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
+def test_every_server_has_the_six_built_in_sections_with_their_defaults() -> None:
     mcp = QuickMCP("t", environ={})
     assert set(type(mcp.config).model_fields) == {
         "transport",
@@ -62,7 +63,6 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "logging",
-        "health",
         "redis",
         "store",
     }
@@ -80,7 +80,6 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "logging",
-        "health",
         "redis",
         "store",
     }
@@ -240,7 +239,7 @@ def test_server_has_host_port_graceful_timeout_and_openapi(
     assert mcp.config_sources["server.port"] == Source("file", str(path))
 
 
-@pytest.mark.parametrize("key", ["serving", "tasks", "openapi"])
+@pytest.mark.parametrize("key", ["serving", "tasks", "openapi", "health"])
 def test_a_0_9_files_serving_key_fails_the_load(tmp_path, key) -> None:
     path = tmp_path / "c.yaml"
     path.write_text(f"{key}: {{port: 9000}}\n")
@@ -1067,7 +1066,7 @@ def test_a_hooked_server_leaves_transport_to_the_sources(ran) -> None:
     with pytest.raises(ValueError) as caught:
         QuickMCP("t", hooks={"transport": lambda c: c}, environ={})
     assert (
-        "one of 'server', 'telemetry', 'delivery', 'logging', 'health', "
+        "one of 'server', 'telemetry', 'delivery', 'logging', "
         "'redis', 'store'; got 'transport'"
     ) in str(caught.value)
 
@@ -1196,7 +1195,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'server', 'telemetry', 'delivery', 'logging', 'health', 'redis', 'store'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'server', 'telemetry', 'delivery', 'logging', 'redis', 'store'; got 'recording'",
         ),
         ({"server": 1}, TypeError, r"hooks\['server'\] must be callable"),
         ([("server", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1306,7 +1305,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'server', 'telemetry', "
-            r"'delivery', 'logging', 'health', 'redis', 'store'; got 'recording'",
+            r"'delivery', 'logging', 'redis', 'store'; got 'recording'",
         ),
         ("server", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],
@@ -1314,3 +1313,32 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
 def test_a_bad_hooked_argument_is_refused(hooked, error, match) -> None:
     with pytest.raises(error, match=match):
         config_schema(hooked=hooked)
+
+
+def test_the_hook_keys_are_the_six_in_order() -> None:  # CMP-12
+    calls: list[str] = []
+
+    def hook(key, settings):
+        def call(config):
+            calls.append(key)
+            return settings
+
+        return call
+
+    QuickMCP(
+        "t",
+        environ={},
+        hooks={
+            "store": hook("store", StoreSettings()),
+            "server": hook("server", ServerSettings()),
+            "redis": hook("redis", RedisSettings()),
+        },
+    )
+    assert calls == ["server", "redis", "store"]
+    keys = "one of 'server', 'telemetry', 'delivery', 'logging', 'redis', 'store'"
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", environ={}, hooks={"health": lambda c: c})
+    assert f"{keys}; got 'health'" in str(caught.value)
+    with pytest.raises(ValueError) as caught:
+        config_schema(hooked=["health"])
+    assert f"{keys}; got 'health'" in str(caught.value)

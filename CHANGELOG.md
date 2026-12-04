@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `serving:` is `server:`, and `serving.transport` is the top-level `transport` (still `stdio` by default): a server that restated it as `http` drops that, and its image sets `TRANSPORT=http`. `ServingSettings` is `ServerSettings`, and the hook key `serving` is `server`.
 - **BREAKING:** a leftover `STORE_URL` or `TASKS_*` variable fails the boot, naming what replaced it.
 - **BREAKING:** the `openapi` section is `server.openapi` (`OPENAPI`, `--openapi`), a boolean; `OPENAPI_ENABLED`, `OPENAPI_TITLE`, `OPENAPI_DESCRIPTION` and `OPENAPI_SERVERS` are gone and fail the boot. `OpenAPISettings` and the hook key `openapi` are gone: hook `server`.
+- **BREAKING:** the `health` section and its `HEALTH_*` variables are gone, and a leftover one fails the boot: pass `HealthComponent(ready_timeout=, ready_ttl=)` from `kubed.mcp.health` in `components=` to change the timings.
 
 ## [0.9.0] - 2026-12-03
 
