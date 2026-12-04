@@ -44,9 +44,9 @@ your branch, push it, then commit the `docs` pointer here. Never push the wiki's
 ## Changing a public name
 
 Servers import this package, so renaming, retyping or removing a public name is a breaking change.
-Its two consumers are both ours: the change ships with a **BREAKING:** changelog line and the matching
-change in mcp-kb and selenium-flow, and the old shape is removed rather than carried. Adding an optional
-argument is safe.
+Its consumers are all ours: the change ships with a **BREAKING:** changelog line and the matching
+change in each repo `.github/downstream.json` lists, and the old shape is removed rather than carried.
+Adding an optional argument is safe.
 
 ## The changelog
 
