@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Redis`: one `redis` section (`REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_SSL`) and an injectable `Redis` that gives async, subscriber and sync clients.
 - `mcp.store_prefix` is the one base prefix everything a server keeps starts from.
+- `mcp.openapi_servers(...)` gives a server mounted under a path its OpenAPI `servers`.
 
 ### Changed
 

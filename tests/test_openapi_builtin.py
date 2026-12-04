@@ -28,6 +28,7 @@ from kubed.mcp import (
     config,
     config_schema,
 )
+from kubed.mcp.app import _SERVERS_FIXED
 from kubed.mcp.openapi import OpenAPI
 
 pytestmark = pytest.mark.unit
@@ -242,3 +243,85 @@ async def test_the_served_schema_has_an_id_with_a_repository():
     )
     assert "server" in schema["properties"]
     assert "openapi" not in schema["properties"]
+
+
+async def test_a_server_mounted_under_a_path_gives_servers_in_code():
+    mcp = flows_server()
+    mcp.openapi_servers([{"url": "/api"}])
+    doc = await OpenAPI(mcp).document()
+    assert doc["servers"] == [{"url": "/api"}]
+    validate(doc)
+
+    mcp2 = flows_server()
+    api = OpenAPI(mcp2)
+    assert "servers" not in await api.document()
+    mcp2.openapi_servers([{"url": "/kb"}])
+    assert (await api.document())["servers"] == [{"url": "/kb"}]
+
+    mcp.server.http_app()
+    with pytest.raises(RuntimeError) as fixed:
+        mcp.openapi_servers([{"url": "/x"}])
+    assert str(fixed.value) == _SERVERS_FIXED
+    assert (await OpenAPI(mcp).document())["servers"] == [{"url": "/api"}]
+
+    other = flows_server()
+    async with Client(other.server):
+        pass
+    with pytest.raises(RuntimeError) as fixed:
+        other.openapi_servers([{"url": "/x"}])
+    assert str(fixed.value) == _SERVERS_FIXED
+
+
+@pytest.mark.parametrize(
+    ("servers", "error", "text"),
+    [
+        (
+            "/api",
+            TypeError,
+            "openapi_servers takes a list of server objects, such as [{'url': '/api'}], got an instance of str",
+        ),
+        (
+            {"url": "/api"},
+            TypeError,
+            "openapi_servers takes a list of server objects, such as [{'url': '/api'}], got an instance of dict",
+        ),
+        (
+            [{"url": "/a"}, 1],
+            TypeError,
+            "openapi_servers takes a list of server objects: item 1 is an instance of int",
+        ),
+        (
+            [{"description": "behind the gateway"}],
+            ValueError,
+            "openapi_servers: item 0 has no 'url'",
+        ),
+        ([{"url": 1}], ValueError, "openapi_servers: item 0 has no 'url'"),
+    ],
+)
+async def test_openapi_servers_refuses_what_is_not_a_list_of_server_objects(
+    servers, error, text
+):
+    mcp = flows_server()
+    with pytest.raises(error) as refused:
+        mcp.openapi_servers(servers)
+    assert str(refused.value) == text
+    assert "servers" not in await OpenAPI(mcp).document()
+
+
+async def test_the_servers_are_copied_and_a_second_call_replaces_them():
+    mcp = flows_server()
+    api = OpenAPI(mcp)
+    given = [{"url": "/a", "variables": {"v": {"default": "x"}}}]
+    mcp.openapi_servers(given)
+    given[0]["url"] = "/changed"
+    given[0]["variables"]["v"]["default"] = "y"
+    given.append({"url": "/b"})
+    assert (await api.document())["servers"] == [
+        {"url": "/a", "variables": {"v": {"default": "x"}}}
+    ]
+    mcp.openapi_servers([{"url": "/c"}])
+    assert (await api.document())["servers"] == [{"url": "/c"}]
+    mcp.openapi_servers([])
+    assert "servers" not in await api.document()
+    mcp.openapi_servers(({"url": "/t"},))
+    assert (await api.document())["servers"] == [{"url": "/t"}]

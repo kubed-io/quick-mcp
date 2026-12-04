@@ -6,6 +6,7 @@ for what this class does not cover.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import logging
@@ -123,6 +124,10 @@ _BOOT = logging.getLogger("kubed.mcp.config")
 
 _AUTH_FIXED = (
     "auth is fixed once serving starts: set mcp.auth before run() or http_app()"
+)
+_SERVERS_FIXED = (
+    "the OpenAPI servers are fixed once serving starts: "
+    "call mcp.openapi_servers before run() or http_app()"
 )
 
 
@@ -398,6 +403,7 @@ class QuickMCP:
         loaded_config = loaded._loaded
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
+        self._openapi_servers: list[dict[str, Any]] = []
         self._distribution = distribution
         self._schema = loaded_config.schema
         # Whether the server named its own version, which the document then shows.
@@ -561,6 +567,35 @@ class QuickMCP:
         """Records a pydantic model as a component of the schema, and returns it."""
         self._routes.schema(model)
         return model
+
+    def openapi_servers(self, servers: Sequence[Mapping[str, Any]]) -> None:
+        """Gives the OpenAPI document its ``servers``, for a server mounted on a path.
+
+        ``servers`` is a list of OpenAPI server objects, each with a ``url``, such as
+        ``[{"url": "/api"}]``. They are copied, and a second call replaces the first
+        (``[]`` leaves ``servers`` out again). Call it before serving starts
+        (``run()``, ``http_app()`` or the lifespan), or it raises ``RuntimeError``.
+        Anything but a list of mappings is a ``TypeError``, and an item without a
+        string ``url`` is a ``ValueError``.
+        """
+        if isinstance(servers, str | bytes) or not isinstance(servers, Sequence):
+            raise TypeError(
+                "openapi_servers takes a list of server objects, such as "
+                f"[{{'url': '/api'}}], got {_what(servers)}"
+            )
+        for index, item in enumerate(servers):
+            if not isinstance(item, Mapping):
+                raise TypeError(
+                    "openapi_servers takes a list of server objects: "
+                    f"item {index} is {_what(item)}"
+                )
+        for index, item in enumerate(servers):
+            if not isinstance(item.get("url"), str):
+                raise ValueError(f"openapi_servers: item {index} has no 'url'")
+        if self._serving:
+            raise RuntimeError(_SERVERS_FIXED)
+        self._openapi_servers = copy.deepcopy([dict(s) for s in servers])
+        self._routes.version += 1
 
     def _started(self) -> None:
         self._live += 1

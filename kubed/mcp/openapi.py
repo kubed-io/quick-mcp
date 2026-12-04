@@ -82,7 +82,8 @@ class _Routes:
     def __init__(self) -> None:
         self.routes: list[_Route] = []
         self.models: list[type[BaseModel]] = []
-        # Counts every change, so a built document knows when it is stale.
+        # Counts every change to what the document is built from, the servers included,
+        # so a built document knows when it is stale.
         self.version = 0
 
     def add(self, route: _Route) -> None:
@@ -428,6 +429,8 @@ class OpenAPI:
         if about.license:
             info["license"] = {"name": about.license, "identifier": about.license}
         doc: dict[str, Any] = {"openapi": "3.1.0", "info": info}
+        if mcp._openapi_servers:
+            doc["servers"] = copy.deepcopy(mcp._openapi_servers)
 
         security = _security(mcp.auth)
         paths: dict[str, dict[str, Any]] = {}
