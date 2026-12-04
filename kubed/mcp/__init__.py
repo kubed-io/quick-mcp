@@ -7,12 +7,12 @@ Protocol plumbing is in ``kubed.mcp.protocol``, auth in ``kubed.mcp.auth`` and t
 request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
-``Field``, ``HealthSettings``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
-``NoDecode``, ``OpenAPISettings``, ``Readiness``, ``ServingSettings``, ``Source``,
-``StoreSettings``, ``TelemetrySettings``, ``config``, ``config_schema`` and
-``load_config`` resolves on first use, so importing ``kubed.mcp`` loads no FastMCP until
-one of them is used, and a config module can declare its sections and components and
-write their schema without loading FastMCP.
+``Field``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
+``NoDecode``, ``Readiness``, ``RedisSettings``,
+``ServerSettings``, ``Source``, ``StoreSettings``, ``TelemetrySettings``, ``config``,
+``config_schema`` and ``load_config`` resolves on first use, so importing ``kubed.mcp``
+loads no FastMCP until one of them is used, and a config module can declare its sections
+and components and write their schema without loading FastMCP.
 """
 
 from __future__ import annotations
@@ -23,9 +23,7 @@ from typing import TYPE_CHECKING
 
 from ._builtins import (
     DeliverySettings,
-    HealthSettings,
-    OpenAPISettings,
-    ServingSettings,
+    ServerSettings,
     StoreSettings,
 )
 from ._config import (
@@ -41,6 +39,7 @@ from ._config import (
 )
 from .components import Component, Readiness
 from .logs import LoggingSettings, Logs
+from .redis import RedisSettings
 from .telemetry import TelemetrySettings
 
 if TYPE_CHECKING:
@@ -86,7 +85,6 @@ __all__ = [
     "Depends",
     "FastMCPError",
     "Field",
-    "HealthSettings",
     "Image",
     "Inject",
     "LoadedConfig",
@@ -95,19 +93,19 @@ __all__ = [
     "Middleware",
     "NoDecode",
     "NotFoundError",
-    "OpenAPISettings",
     "Prompt",
     "PromptArgument",
     "PromptError",
     "QuickMCP",
     "Readiness",
+    "RedisSettings",
     "Refused",
     "Resource",
     "ResourceContent",
     "ResourceError",
     "ResourceResult",
     "ResourceTemplate",
-    "ServingSettings",
+    "ServerSettings",
     "Source",
     "StoreSettings",
     "TelemetrySettings",

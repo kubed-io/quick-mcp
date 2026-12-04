@@ -1,5 +1,6 @@
-"""The sections every server has, ``serving``, ``telemetry``, ``delivery``,
-``logging``, ``openapi``, ``health`` and ``store``, and the components that take them.
+"""The sections every server has, ``server``, ``telemetry``, ``delivery``,
+``logging``, ``redis`` and ``store``, and the components that take them, with the
+``openapi`` and ``health`` components, which have none.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -14,11 +15,12 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from pydantic import BaseModel, SecretStr, field_validator
+from pydantic import BaseModel, field_validator
 
 from ._config import Config, Field, config
-from .components import Component
+from .components import Component, Readiness
 from .logs import LOGS, LoggingSettings, Logs
+from .redis import Redis, RedisSettings
 from .telemetry import (
     TelemetrySettings,
     _call_metrics,
@@ -32,48 +34,16 @@ if TYPE_CHECKING:
     from .app import QuickMCP
 
 
-def _scheme(url: str) -> str:
-    """The store URL's scheme, one the group ``stores.mcp.kubed.io`` answers: an entry
-    name, else a scheme an engine lists. Any other is a ``ValueError`` listing the
-    installed names."""
-    from .store import STORES
+@config("server")
+class ServerSettings(Config):
+    """What an HTTP transport serves with: ``QuickMCP.run()`` reads it off stdio.
 
-    scheme = url.partition("://")[0] if "://" in url else ""
-    try:
-        STORES.for_url(url)
-    except LookupError:
-        names = [f"{name}://" for name in STORES.schemes]
-        listed = (
-            ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else names[0]
-        )
-        raise ValueError(f"unknown scheme {scheme!r}; use {listed}") from None
-    return scheme
-
-
-def _checked(url: str) -> str:
-    """``_scheme`` for a config value: a stale install is a ``ValueError`` the config
-    layer names the field of."""
-    try:
-        return _scheme(url)
-    except RuntimeError as error:
-        raise ValueError(str(error)) from None
-
-
-@config("serving")
-class ServingSettings(Config):
-    """How ``QuickMCP.run()`` serves.
-
-    A server changes a default by subclassing it, marked ``@config("serving")``, and
+    A server changes a default by subclassing it, marked ``@config("server")``, and
     restates ``Field(default, env=..., arg=...)`` on each field it changes: a field
-    redefined without its names is refused.
+    redefined without its names is refused. A server that serves its own OpenAPI
+    document restates ``openapi = Field(False, env="OPENAPI", arg="--openapi")``.
     """
 
-    transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
-        "stdio",
-        doc="The transport FastMCP serves on.",
-        env="TRANSPORT",
-        arg="--transport",
-    )
     host: str = Field(
         "127.0.0.1",
         doc="The address an HTTP transport listens on.",
@@ -96,6 +66,12 @@ class ServingSettings(Config):
         ),
         env="GRACEFUL_TIMEOUT",
         arg="--graceful-timeout",
+    )
+    openapi: bool = Field(
+        True,
+        doc="Whether the server serves its OpenAPI document and config schema.",
+        env="OPENAPI",
+        arg="--openapi",
     )
 
 
@@ -142,74 +118,21 @@ class DeliverySettings(Config):
         return str(value) if isinstance(value, bool | float) else value
 
 
-@config("openapi")
-class OpenAPISettings(Config):
-    """Whether the server serves its OpenAPI document and config schema, and what the
-    document says of the server.
-
-    With ``enabled`` false the document isn't served, and the routes still are.
-    """
-
-    enabled: bool = Field(
-        True,
-        doc="Whether the server serves its OpenAPI document and config schema.",
-        env="OPENAPI_ENABLED",
-        arg="--openapi-enabled",
-    )
-    title: str | None = Field(
-        None,
-        doc="The document's title; the server's name when unset.",
-        env="OPENAPI_TITLE",
-        arg="--openapi-title",
-    )
-    description: str | None = Field(
-        None,
-        doc="The document's description; the distribution's summary when unset.",
-        env="OPENAPI_DESCRIPTION",
-        arg="--openapi-description",
-    )
-    servers: list[dict[str, Any]] = Field(
-        default_factory=list,
-        doc="The document's servers, as OpenAPI writes them.",
-        env="OPENAPI_SERVERS",
-        arg="--openapi-servers",
-    )
-
-
-@config("health")
-class HealthSettings(Config):
-    """How the readiness probe runs the components' ``ready()``."""
-
-    ready_timeout: float = Field(
-        5,
-        gt=0,
-        doc="Seconds each component's ready() gets before it counts as failed.",
-        env="HEALTH_READY_TIMEOUT",
-        arg="--health-ready-timeout",
-    )
-    ready_ttl: float = Field(
-        2,
-        ge=0,
-        doc="Seconds an answer of the readiness probe is reused; 0 reuses none.",
-        env="HEALTH_READY_TTL",
-        arg="--health-ready-ttl",
-    )
-
-
 @config("store")
 class StoreSettings(Config):
-    """Where the server's ``Store`` keeps its values, and under what prefix.
+    """Which engine the server's ``Store`` keeps its values on, and under what prefix.
 
-    ``memory://`` keeps them in the process; ``redis://`` and ``rediss://`` keep them on
-    a Redis server. Both need ``kubed-mcp[store]``. The store is opened when a tool asks
-    for it, and at start-up on Redis, so an unreachable server fails the boot.
+    ``memory`` keeps them in the process; ``redis`` keeps them on the server the
+    ``redis`` section names. Both need ``kubed-mcp[store]``. The store is built when a
+    tool asks for it, and at start-up on ``redis``, so an unreachable server fails the
+    boot.
     """
 
-    url: SecretStr = Field(
-        SecretStr("memory://"),
-        doc="The store's engine: memory://, redis:// or rediss://, with credentials.",
-        env="STORE_URL",
-        arg="--store-url",
+    engine: str = Field(
+        "memory",
+        doc="The store's engine, by name: memory or redis.",
+        env="STORE_ENGINE",
+        arg="--store-engine",
     )
     prefix: str | None = Field(
         None,
@@ -219,28 +142,38 @@ class StoreSettings(Config):
         arg="--store-prefix",
     )
 
-    @field_validator("url", mode="after")
+    @field_validator("engine", mode="after")
     @classmethod
-    def _known_scheme(cls, value: SecretStr) -> SecretStr:
-        _checked(value.get_secret_value())
+    def _known_engine(cls, value: str) -> str:
+        """A name the group ``stores.mcp.kubed.io`` holds, read without importing an
+        engine. A stale install is a ``ValueError`` the config layer names the field
+        of."""
+        from . import store
+
+        try:
+            names = store.STORES.names
+        except RuntimeError as error:
+            raise ValueError(str(error)) from None
+        if value not in names:
+            raise ValueError(f"unknown engine {value!r}; use {' or '.join(names)}")
         return value
 
 
 BUILTINS: tuple[type[BaseModel], ...] = (
-    ServingSettings,
+    ServerSettings,
     TelemetrySettings,
     DeliverySettings,
     LoggingSettings,
-    OpenAPISettings,
-    HealthSettings,
+    RedisSettings,
     StoreSettings,
 )
 
 
-class _ServingComponent(Component):
-    """Takes ``serving``, which ``QuickMCP.run()`` reads: it does nothing else."""
+class _ServerComponent(Component):
+    """Takes ``server``, which ``QuickMCP.run()`` reads off stdio: it does nothing
+    else."""
 
-    section = ServingSettings
+    section = ServerSettings
 
 
 class TelemetryHealth(BaseModel):
@@ -325,17 +258,18 @@ class _LoggingComponent(Component):
 
 
 class _OpenAPIComponent(Component):
-    """Takes ``openapi``: the ``OpenAPI`` singleton, and with ``enabled`` the public
-    routes that serve the document and the config schema.
-
-    Starting warns, once per path, of a route served with ``custom_route`` that the
-    document leaves out (OAS-5). Off, it warns nothing.
+    """The ``OpenAPI`` singleton, and with ``server.openapi`` the public routes that
+    serve the document and the config schema. It has no section: ``register`` keeps the
+    switch for ``start``, which warns, once per path, of a route served with
+    ``custom_route`` that the document leaves out (OAS-5). Off, it warns nothing. Its
+    ``name`` keeps its health key ``openapi``.
     """
 
-    section = OpenAPISettings
+    name = "openapi"
 
     def __init__(self) -> None:
         self._mcp: QuickMCP | None = None
+        self._on = False
         self._warned: set[str] = set()
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
@@ -343,7 +277,8 @@ class _OpenAPIComponent(Component):
 
         self._mcp = mcp
         mcp.singleton(OpenAPI, lambda: OpenAPI(mcp))
-        if not cast("OpenAPISettings", section).enabled:
+        self._on = cast(ServerSettings, mcp._provided[ServerSettings]).openapi
+        if not self._on:
             return
 
         from starlette.responses import JSONResponse, Response
@@ -395,7 +330,7 @@ class _OpenAPIComponent(Component):
         )
 
     async def start(self, section: BaseModel | None) -> None:
-        if self._mcp is None or not cast("OpenAPISettings", section).enabled:
+        if self._mcp is None or not self._on:
             return
         from .openapi import _unlisted
 
@@ -411,148 +346,104 @@ class _OpenAPIComponent(Component):
             )
 
 
-class _HealthComponent(Component):
-    """Takes ``health``: the public ``/started``, ``/health`` and ``/ready`` probes."""
+class _RedisComponent(Component):
+    """Takes ``redis``: registers the ``Redis`` singleton. Nothing connects, or imports
+    a Redis module, until something asks it for a client."""
 
-    section = HealthSettings
-
-    def __init__(self) -> None:
-        self._mcp: QuickMCP | None = None
-        self._owned: list[Any] = []
-        self._probes: Any = None
-
-    async def start(self, section: BaseModel | None) -> None:
-        # Every lifespan answers /ready from its own run, not the last one's.
-        if self._probes is not None:
-            self._probes.reset()
-        # A route another part put on a probe's path would be shadowed: refuse the boot.
-        if self._mcp is None:
-            return
-        from .health import _PROBES
-
-        for route in getattr(self._mcp.server, "_additional_http_routes", ()):
-            path = getattr(route, "path", None)
-            if path in _PROBES and getattr(route, "endpoint", None) not in self._owned:
-                methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
-                methods = methods or ["GET"]
-                raise ValueError(
-                    f"route {methods[0]} {path} is served twice: "
-                    "the health built-in owns it"
-                )
+    section = RedisSettings
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
-        from starlette.responses import JSONResponse, Response
+        mcp.singleton(Redis)
 
-        self._mcp = mcp
-        from .health import Ready, Started, _Health, _health_model, _keys, _quiet_probes
-        from .openapi import _declare
 
-        probes = self._probes = _Health(mcp, cast(HealthSettings, section))
-        shape = _health_model(
-            {key: part.health_model for key, part, _ in _keys(mcp._parts)}
-        )
+class StoreHealth(BaseModel):
+    """The store's engine and the prefix of every key it writes."""
 
-        async def started(request: Any) -> Response:
-            """Whether every component has started: 503 until it has."""
-            live = mcp._live > 0
-            return JSONResponse(
-                {"status": "started" if live else "starting"},
-                status_code=200 if live else 503,
-            )
-
-        async def health(request: Any) -> Response:
-            """What each component reports; 200 for as long as the server serves."""
-            return JSONResponse(probes.report())
-
-        async def ready(request: Any) -> Response:
-            """Whether every component can serve now: 503 when one has failed."""
-            code, body = await probes.readiness()
-            return JSONResponse(body, status_code=code)
-
-        self._owned = [started, health, ready]
-        _declare(
-            mcp,
-            "GET",
-            "/started",
-            started,
-            response=Started,
-            responses={503: ("Starting", Started)},
-            public=True,
-            tags=("probes",),
-        )
-        _declare(
-            mcp,
-            "GET",
-            "/health",
-            health,
-            response=shape,
-            public=True,
-            tags=("probes",),
-        )
-        _declare(
-            mcp,
-            "GET",
-            "/ready",
-            ready,
-            response=Ready,
-            responses={503: ("Not ready", Ready)},
-            public=True,
-            tags=("probes",),
-        )
-        _quiet_probes()
+    engine: str
+    prefix: str
 
 
 class _StoreComponent(Component):
     """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
 
-    Both take the section's URL and prefix. The ``Store`` is opened at start on Redis;
-    the ``Bus`` is built on first use. Nothing is opened for ``memory://`` until a tool
-    asks. The engine's module is imported when either is built, inside the factory.
+    Both take the section's engine and ``mcp.store_prefix``. The ``Store`` is built at
+    start on a remote engine, which pings it; the ``Bus`` is built on first use. Nothing
+    is built for ``memory`` until a tool asks. The engine's module is imported when
+    either is built, inside the factory. It reports its engine and prefix on
+    ``/health``, and on a remote engine ``/ready`` pings the store.
     """
 
     section = StoreSettings
+    health_model = StoreHealth
 
-    def __init__(self, name: str) -> None:
-        self._name = name
+    def __init__(self) -> None:
         self._container: Any = None
         self._store: type | None = None
+        self._prefix = ""
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from .bus import Bus, _make_bus
         from .store import STORES, Store, _make_store
 
         settings = cast("StoreSettings", section)
-        url = settings.url.get_secret_value()
-        prefix = settings.prefix or self._name
+        self._prefix = mcp.store_prefix
         self._container = mcp._container
         self._store = Store
         mcp.add_group(STORES)
-        mcp.singleton(Store, functools.partial(_make_store, url=url, prefix=prefix))
-        mcp.singleton(Bus, functools.partial(_make_bus, url=url, prefix=prefix))
+        mcp.singleton(
+            Store,
+            functools.partial(
+                _make_store, engine=settings.engine, prefix=self._prefix
+            ),
+        )
+        mcp.singleton(
+            Bus,
+            functools.partial(_make_bus, engine=settings.engine, prefix=self._prefix),
+        )
 
     async def start(self, section: BaseModel | None) -> None:
-        from .store import STORES, _masked
+        from .store import STORES
 
-        settings = cast("StoreSettings", section)
-        url = settings.url.get_secret_value()
+        engine = cast("StoreSettings", section).engine
         logging.getLogger("kubed.mcp.store").info(
-            "store: %s, prefix %s", _masked(url), settings.prefix or self._name
+            "store: %s, prefix %s", engine, self._prefix
         )
-        if STORES.for_url(url).closes:
-            # Entered here, so an unreachable server fails the boot.
+        if STORES.get(engine).remote:
+            # Built here, so a failed ping fails the boot.
             await self._container.resolve(self._store)
+
+    def health(self, section: BaseModel | None) -> StoreHealth:
+        return StoreHealth(
+            engine=cast("StoreSettings", section).engine, prefix=self._prefix
+        )
+
+    async def ready(self, section: BaseModel | None) -> Readiness | None:
+        from .store import STORES
+
+        engine = cast("StoreSettings", section).engine
+        if not STORES.get(engine).remote:
+            return None
+        store = await self._container.resolve(self._store)
+        await store._ping()
+        return Readiness(status="ok")
 
 
 def _builtin_components(
-    name: str,
-) -> tuple[Component, Component, Component, Component, Component, Component, Component]:
-    """The built-in components of the server named ``name``, made for it alone."""
+    name: str, health: Component | None = None
+) -> tuple[Component, ...]:
+    """The built-in components of the server named ``name``, made for it alone.
+
+    ``health`` is the server's own ``HealthComponent``, which takes the built-in's
+    place; None makes the default."""
+    from .health import HealthComponent
+
     return (
-        _ServingComponent(),
+        _ServerComponent(),
         _TelemetryComponent(name),
         _DeliveryComponent(),
         _LoggingComponent(),
         _OpenAPIComponent(),
-        _HealthComponent(),
-        _StoreComponent(name),
+        health if health is not None else HealthComponent(),
+        _RedisComponent(),
+        _StoreComponent(),
     )

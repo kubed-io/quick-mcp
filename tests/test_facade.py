@@ -6,6 +6,7 @@ import ast
 import importlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import warnings
@@ -21,6 +22,8 @@ FACADES = (
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.openapi",
+    "kubed.mcp.health",
+    "kubed.mcp.redis",
     "kubed.mcp.store",
     "kubed.mcp.tasks",
 )
@@ -88,7 +91,9 @@ SOURCES = {
         "get_http_request": "fastmcp.server.dependencies",
     },
     "kubed.mcp.openapi": {},
+    "kubed.mcp.health": {},
     "kubed.mcp.bus": {},
+    "kubed.mcp.redis": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
@@ -108,17 +113,16 @@ OWN = {
         "Delivery",
         "DeliverySettings",
         "Field",
-        "HealthSettings",
         "Inject",
         "LoadedConfig",
         "LoggingSettings",
         "Logs",
         "NoDecode",
-        "OpenAPISettings",
         "QuickMCP",
         "Readiness",
+        "RedisSettings",
         "Refused",
-        "ServingSettings",
+        "ServerSettings",
         "Source",
         "StoreSettings",
         "TelemetrySettings",
@@ -131,6 +135,7 @@ OWN = {
     "kubed.mcp.auth": set(),
     "kubed.mcp.request": {"Values", "request_values"},
     "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
+    "kubed.mcp.health": {"HealthComponent"},
     "kubed.mcp.skills": {
         "EntryOnlySkillProvider",
         "FolderNotFound",
@@ -142,6 +147,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
+    "kubed.mcp.redis": {"Redis", "RedisSettings"},
     "kubed.mcp.store": {
         "Engine",
         "MemoryEngine",
@@ -151,7 +157,7 @@ OWN = {
         "StoreConflict",
         "StoreUnavailable",
     },
-    "kubed.mcp.tasks": {"TasksComponent", "TasksSettings", "heartbeat"},
+    "kubed.mcp.tasks": {"TasksComponent", "heartbeat"},
 }
 
 
@@ -198,6 +204,20 @@ print(json.dumps({{
 """
 
 
+# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the six modules of kubed.mcp's eager imports.
+LIGHT = {
+    "loaded": [
+        "kubed.mcp._builtins",
+        "kubed.mcp._config",
+        "kubed.mcp.components",
+        "kubed.mcp.logs",
+        "kubed.mcp.redis",
+        "kubed.mcp.telemetry",
+    ],
+    "missing_from_dir": [],
+}
+
+
 def _run(code: str) -> list[str]:
     """``code`` then REPORT, in a new interpreter (``-I``: the installed package, no cwd)."""
     out = subprocess.run(
@@ -223,7 +243,8 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import telemetry",
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
-        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings, StoreSettings",
+        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServerSettings, StoreSettings",
+        "from kubed.mcp import ServerSettings, RedisSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
@@ -233,16 +254,40 @@ def _fresh(code: str) -> dict:
     ],
 )
 def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
-    assert _fresh(code) == {
-        "loaded": [
-            "kubed.mcp._builtins",
-            "kubed.mcp._config",
-            "kubed.mcp.components",
-            "kubed.mcp.logs",
-            "kubed.mcp.telemetry",
-        ],
-        "missing_from_dir": [],
-    }
+    assert _fresh(code) == LIGHT
+
+
+def test_importing_the_redis_module_loads_no_server_library() -> None:  # FAC-15
+    code = (
+        "import sys\n"
+        "from kubed.mcp.redis import Redis, RedisSettings\n"
+        "settings = RedisSettings(password='p@ss')\n"
+        "settings.url\n"
+        "Redis(settings).address\n"
+        "bad = [m for m in ('fastmcp', 'fastmcp_tasks', 'mcp', 'mcp_types', 'redis', 'anyio', 'starlette')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    assert _fresh(code) == LIGHT
+
+
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("kubed.mcp", "ServingSettings"),
+        ("kubed.mcp", "OpenAPISettings"),
+        ("kubed.mcp", "HealthSettings"),
+        ("kubed.mcp", "HealthComponent"),
+        ("kubed.mcp.tasks", "TasksSettings"),
+    ],
+)
+def test_the_removed_names_are_gone(module: str, name: str) -> None:  # FAC-14
+    with pytest.raises(
+        ImportError,
+        match=rf"^cannot import name '{name}' from '{re.escape(module)}'",
+    ):
+        exec(f"from {module} import {name}", {})
+    assert name not in importlib.import_module(module).__all__
 
 
 def test_importing_kubed_mcp_openapi_imports_no_fastmcp() -> None:
@@ -292,11 +337,16 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.telemetry", set(), {"_config"}),
         ("kubed.mcp.logs", set(), {"_config"}),
         ("kubed.mcp._config", {"yaml"}, {"components"}),
-        ("kubed.mcp._builtins", set(), {"_config", "telemetry", "components", "logs"}),
+        (
+            "kubed.mcp._builtins",
+            set(),
+            {"_config", "telemetry", "components", "logs", "redis"},
+        ),
+        ("kubed.mcp.redis", set(), {"_config"}),
         ("kubed.mcp.cli", set(), {"_config", "logs", "components", "_builtins"}),
         ("kubed.mcp.components", set(), set()),
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
-        ("kubed.mcp.store", set(), {"_builtins", "entrypoints"}),
+        ("kubed.mcp.store", set(), {"_builtins", "entrypoints", "redis"}),
         ("kubed.mcp.bus", set(), {"_builtins", "store", "entrypoints"}),
         ("kubed.mcp.entrypoints", set(), set()),
     ],

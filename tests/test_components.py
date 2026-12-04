@@ -27,10 +27,12 @@ import kubed.mcp.telemetry
 from kubed.mcp import (
     Component,
     Config,
+    ConfigError,
     DeliverySettings,
     Field,
     QuickMCP,
-    ServingSettings,
+    RedisSettings,
+    ServerSettings,
     Source,
     StoreSettings,
     TelemetrySettings,
@@ -45,42 +47,40 @@ from kubed.mcp.container import Container
 pytestmark = pytest.mark.unit
 
 
-@config("serving")
-class Pod(ServingSettings):
-    transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
-        "http", env="TRANSPORT", arg="--transport"
-    )
+@config("server")
+class Pod(ServerSettings):
     host: str = Field("0.0.0.0", env="HOST", arg="--host")
 
 
 # -- built-ins
 
 
-def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
+def test_every_server_has_the_six_built_in_sections_with_their_defaults() -> None:
     mcp = QuickMCP("t", environ={})
     assert set(type(mcp.config).model_fields) == {
-        "serving",
+        "transport",
+        "server",
         "telemetry",
         "delivery",
         "logging",
-        "openapi",
-        "health",
+        "redis",
         "store",
     }
-    s = mcp.config.serving
-    assert (s.transport, s.host, s.port) == ("stdio", "127.0.0.1", 8000)
+    assert mcp.config.transport == "stdio"
+    s = mcp.config.server
+    assert (s.host, s.port) == ("127.0.0.1", 8000)
     assert mcp.config.telemetry == TelemetrySettings()
     assert mcp.config.delivery == DeliverySettings()
-    assert mcp.config.store.url.get_secret_value() == "memory://"
+    assert mcp.config.store.engine == "memory"
     assert mcp.config.store.prefix is None
     assert set(config_schema()["properties"]) == {
         "$schema",
-        "serving",
+        "transport",
+        "server",
         "telemetry",
         "delivery",
         "logging",
-        "openapi",
-        "health",
+        "redis",
         "store",
     }
 
@@ -88,10 +88,11 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
 @pytest.mark.parametrize(
     "path, env, arg",
     [
-        ("serving.transport", "TRANSPORT", "--transport"),
-        ("serving.host", "HOST", "--host"),
-        ("serving.port", "PORT", "--port"),
-        ("serving.graceful_timeout", "GRACEFUL_TIMEOUT", "--graceful-timeout"),
+        ("transport", "TRANSPORT", "--transport"),
+        ("server.host", "HOST", "--host"),
+        ("server.port", "PORT", "--port"),
+        ("server.graceful_timeout", "GRACEFUL_TIMEOUT", "--graceful-timeout"),
+        ("server.openapi", "OPENAPI", "--openapi"),
         ("telemetry.profiles", "TELEMETRY_PROFILES", "--telemetry-profiles"),
         ("telemetry.profile_cpu", "TELEMETRY_PROFILE_CPU", "--telemetry-profile-cpu"),
         (
@@ -106,7 +107,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         ("delivery.via", "DELIVERY_VIA", "--delivery-via"),
         ("delivery.max", "DELIVERY_MAX", "--delivery-max"),
         ("logging.level", "LOG_LEVEL", "--log-level"),
-        ("store.url", "STORE_URL", "--store-url"),
+        ("store.engine", "STORE_ENGINE", "--store-engine"),
         ("store.prefix", "STORE_PREFIX", "--store-prefix"),
     ],
 )
@@ -145,54 +146,277 @@ def test_the_transports_are_fastmcps() -> None:
         for a in typing.get_args(m) or (m,)
         if a is not type(None)
     }
-    annotation = ServingSettings.model_fields["transport"].annotation
+    annotation = _compose([]).model.model_fields["transport"].annotation
     assert set(typing.get_args(annotation)) == theirs
 
 
-def test_a_serving_subclass_changes_the_defaults_and_keeps_the_names() -> None:
-    mcp = QuickMCP("t", sections=[Pod], environ={})
-    assert (mcp.config.serving.transport, mcp.config.serving.host) == (
-        "http",
-        "0.0.0.0",
+# -- transport, the config's own item
+
+
+def test_transport_is_a_top_level_item_defaulting_to_stdio() -> None:
+    assert QuickMCP("t", environ={}).config.transport == "stdio"
+    items = {i.path: i for i in _compose([]).items}
+    assert (items["transport"].env, items["transport"].arg) == (
+        "TRANSPORT",
+        "--transport",
     )
+    assert "server.transport" not in items
+    assert _compose([]).items[0].path == "transport"
+    prop = config_schema()["properties"]["transport"]
+    assert set(prop["enum"]) == {"stdio", "http", "sse", "streamable-http"}
+    assert prop["default"] == "stdio"
+    assert (prop["env"], prop["arg"]) == ("TRANSPORT", "--transport")
+
+
+@pytest.mark.parametrize("how", ["file", "env", "arg", "code"])
+def test_transport_is_read_from_every_source(tmp_path, how) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("transport: http\n")
+    if how == "file":
+        mcp = QuickMCP("t", environ={"CONFIG_FILE": str(path)})
+        source = Source("file", str(path))
+    elif how == "env":
+        mcp = QuickMCP("t", environ={"TRANSPORT": "http"})
+        source = Source("env", "TRANSPORT")
+    elif how == "arg":
+        mcp = QuickMCP("t", argv=["--transport", "http"], environ={})
+        source = Source("arg", "--transport")
+    else:
+        mcp = QuickMCP("t", config={"transport": "http"})
+        source = Source("code")
+    assert mcp.config.transport == "http"
+    assert mcp.config_sources["transport"] == source
+
+
+def test_an_env_transport_beats_the_files(tmp_path) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text("transport: http\n")
+    environ = {"CONFIG_FILE": str(path), "TRANSPORT": "stdio"}
+    mcp = QuickMCP("t", environ=environ)
+    assert mcp.config.transport == "stdio"
+    assert mcp.config_sources["transport"] == Source("env", "TRANSPORT")
+    flagged = QuickMCP("t", argv=["--transport", "sse"], environ=environ)
+    assert flagged.config.transport == "sse"
+    assert flagged.config_sources["transport"] == Source("arg", "--transport")
+
+
+def test_a_bad_transport_is_a_load_error() -> None:
+    with pytest.raises(ConfigError) as caught:
+        QuickMCP("t", environ={"TRANSPORT": "ftp"})
+    assert "  transport (env TRANSPORT): " in str(caught.value)
+    assert "ftp" not in str(caught.value)
+
+
+def test_the_boot_line_lists_transport_only_when_set() -> None:
+    assert _load([[]], None, environ={}).boot_line == "config: all defaults"
+    assert _load([[]], None, environ={"TRANSPORT": "http"}).boot_line == (
+        'config: transport="http" (env TRANSPORT)'
+    )
+
+
+def test_server_has_host_port_graceful_timeout_and_openapi(
+    tmp_path,
+) -> None:
+    assert set(ServerSettings.model_fields) == {
+        "host",
+        "port",
+        "graceful_timeout",
+        "openapi",
+    }
+    s = ServerSettings()
+    assert (s.host, s.port, s.graceful_timeout, s.openapi) == (
+        "127.0.0.1",
+        8000,
+        15,
+        True,
+    )
+    with pytest.raises(ConfigError):
+        QuickMCP("t", environ={"GRACEFUL_TIMEOUT": "-1"})
+    path = tmp_path / "c.yaml"
+    path.write_text("server: {port: 9000}\n")
+    mcp = QuickMCP("t", environ={"CONFIG_FILE": str(path)})
+    assert mcp.config.server.port == 9000
+    assert mcp.config_sources["server.port"] == Source("file", str(path))
+
+
+@pytest.mark.parametrize("key", ["serving", "tasks", "openapi", "health"])
+def test_a_0_9_files_serving_key_fails_the_load(tmp_path, key) -> None:
+    path = tmp_path / "c.yaml"
+    path.write_text(f"{key}: {{port: 9000}}\n")
+    with pytest.raises(ConfigError) as caught:
+        QuickMCP("t", environ={"CONFIG_FILE": str(path)})
+    assert f"{key} (file {path})" in str(caught.value)
+    assert "Extra inputs are not permitted" in str(caught.value)
+
+
+def test_run_reads_transport_and_server(ran) -> None:
+    QuickMCP(
+        "t",
+        environ={
+            "TRANSPORT": "http",
+            "HOST": "0.0.0.0",
+            "PORT": "9",
+            "GRACEFUL_TIMEOUT": "3",
+        },
+    ).run()
+    assert ran[0]["transport"] == "http"
+    assert ran[0]["host"] == "0.0.0.0"
+    assert ran[0]["port"] == 9
+    assert ran[0]["uvicorn_config"]["timeout_graceful_shutdown"] == 3
+    QuickMCP("t", environ={"PORT": "9"}).run()
+    assert ran[1] == {"transport": "stdio", "show_banner": False}
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        (
+            {"port": 1},
+            "run() takes no 'port': set server.port in the config (PORT, --port, a "
+            "server: file key) or through hooks={'server': ...}",
+        ),
+        (
+            {"host": "h"},
+            "run() takes no 'host': set server.host in the config (HOST, --host, a "
+            "server: file key) or through hooks={'server': ...}",
+        ),
+        (
+            {"uvicorn_config": {"timeout_graceful_shutdown": 1}},
+            "run() takes no uvicorn_config['timeout_graceful_shutdown']: set "
+            "server.graceful_timeout in the config (GRACEFUL_TIMEOUT, "
+            "--graceful-timeout, a server: file key) or through hooks={'server': ...}",
+        ),
+        (
+            {"transport": "http"},
+            "run() takes no 'transport': set transport in the config (TRANSPORT, "
+            "--transport, a transport: file key)",
+        ),
+    ],
+    ids=["port", "host", "graceful_timeout", "transport"],
+)
+def test_run_refuses_a_serving_setting_naming_the_new_key(ran, kwargs, message) -> None:
+    with pytest.raises(TypeError) as raised:
+        QuickMCP("t", environ={}).run(**kwargs)
+    assert str(raised.value) == message
+    assert ran == []
+
+
+def _mine(key: str | None, body: dict[str, object]) -> type[Config]:
+    """A section named ``Mine``, its qualified name too, holding ``body``."""
+    mine = types.new_class("Mine", (Config,), exec_body=lambda ns: ns.update(body))
+    return config(key)(mine)
+
+
+@pytest.mark.parametrize(
+    "key, body, message",
+    [
+        (
+            None,
+            {"__annotations__": {"transport": str}, "transport": "x"},
+            "The key 'transport' is a field of the root section Mine, and the "
+            "config's own item transport",
+        ),
+        (
+            None,
+            {"transport": property(lambda self: "x")},
+            "The key 'transport' is an attribute of the root section Mine, and the "
+            "config's own item transport",
+        ),
+        (
+            "transport",
+            {"__annotations__": {"x": int}, "x": 1},
+            "The key 'transport' is the config's own item transport, and the key of "
+            "Mine",
+        ),
+    ],
+    ids=["root-field", "root-property", "section"],
+)
+def test_a_section_shadowing_transport_is_refused(key, body, message) -> None:
+    mine = _mine(key, body)
+    assert mine.__qualname__ == "Mine"
+    with pytest.raises(ValueError) as caught:
+        _compose([[mine]])
+    assert str(caught.value) == message
+
+
+def test_a_server_section_keeping_transport_is_told_to_drop_it() -> None:
+    @config("server")
+    class Old(ServerSettings):
+        transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
+            "http", env="TRANSPORT", arg="--transport"
+        )
+
+    with pytest.raises(ValueError) as caught:
+        _compose([[Old]])
+    assert str(caught.value) == (
+        "The env var 'TRANSPORT' is declared by both transport and server.transport; "
+        "the top-level item transport takes no hook: drop server.transport's "
+        "env='TRANSPORT'"
+    )
+
+
+def test_a_hooked_server_section_keeping_transport_is_still_told_to_drop_it() -> None:
+    @config("server")
+    class Old(ServerSettings):
+        transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
+            "http", env="TRANSPORT", arg="--transport"
+        )
+
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", sections=[Old], hooks={"server": lambda c: Old()}, environ={})
+    assert str(caught.value) == (
+        "The env var 'TRANSPORT' is declared by both transport and server.transport; "
+        "the top-level item transport takes no hook: drop server.transport's "
+        "env='TRANSPORT'"
+    )
+
+
+# -- server subclasses
+
+
+def test_a_server_subclass_changes_the_defaults_and_keeps_the_names() -> None:
+    mcp = QuickMCP("t", sections=[Pod], environ={})
+    assert mcp.config.server.host == "0.0.0.0"
     hosted = QuickMCP("t", sections=[Pod], environ={"HOST": "10.0.0.1"})
-    assert hosted.config.serving.host == "10.0.0.1"
+    assert hosted.config.server.host == "10.0.0.1"
 
 
-def test_a_subclass_field_that_drops_its_names_is_refused() -> None:
-    @config("serving")
-    class Bare(ServingSettings):
+def test_restating_server_host_keeps_its_names() -> None:
+    @config("server")
+    class Bare(ServerSettings):
         host: str = "0.0.0.0"
 
     with pytest.raises(TypeError) as caught:
         _compose([[Bare]])
     assert str(caught.value) == (
-        "serving.host: redefines ServingSettings.host without its env='HOST' and "
+        "server.host: redefines ServerSettings.host without its env='HOST' and "
         "arg='--host': restate Field(..., env='HOST', arg='--host') to keep them"
     )
+    hosted = QuickMCP("t", sections=[Pod], environ={"HOST": "10.0.0.1"})
+    assert hosted.config.server.host == "10.0.0.1"
 
 
 def test_a_subclass_field_that_drops_one_name_is_refused_for_it() -> None:
-    @config("serving")
-    class Flagless(ServingSettings):
+    @config("server")
+    class Flagless(ServerSettings):
         port: int = Field(9000, env="PORT")
 
     with pytest.raises(TypeError) as caught:
         _compose([[Flagless]])
     assert str(caught.value) == (
-        "serving.port: redefines ServingSettings.port without its arg='--port': "
+        "server.port: redefines ServerSettings.port without its arg='--port': "
         "restate Field(..., arg='--port') to keep it"
     )
 
 
-@config("serving")
-class NoHostFlag(ServingSettings):
+@config("server")
+class NoHostFlag(ServerSettings):
     """Drops ``--host``: refused alone, and in every class below it."""
 
     host: str = Field("0.0.0.0", env="HOST")
 
 
-class UnmarkedNoHostFlag(ServingSettings):
+class UnmarkedNoHostFlag(ServerSettings):
     """``NoHostFlag`` with no ``@config`` of its own."""
 
     host: str = Field("0.0.0.0", env="HOST")
@@ -203,52 +427,52 @@ class UnmarkedNoHostFlag(ServingSettings):
     [(NoHostFlag, False), (NoHostFlag, True), (UnmarkedNoHostFlag, False)],
 )
 def test_a_name_dropped_up_the_chain_is_refused_below_it(middle, alongside) -> None:
-    @config("serving")
+    @config("server")
     class Leaf(middle):
         port: int = Field(9000, env="PORT", arg="--port")
 
     with pytest.raises(TypeError) as caught:
         _compose([[middle, Leaf] if alongside else [Leaf]])
     assert str(caught.value) == (
-        "serving.host: redefines ServingSettings.host without its arg='--host': "
+        "server.host: redefines ServerSettings.host without its arg='--host': "
         "restate Field(..., arg='--host') to keep it"
     )
 
 
 def test_a_redefined_chain_names_the_nearest_base_with_a_dropped_name() -> None:
-    @config("serving")
+    @config("server")
     class Leaf(NoHostFlag):
         host: str = "10.0.0.1"
 
     with pytest.raises(TypeError) as caught:
         _compose([[Leaf]])
-    # env='HOST' is dropped from NoHostFlag, arg='--host' from ServingSettings.
+    # env='HOST' is dropped from NoHostFlag, arg='--host' from ServerSettings.
     assert str(caught.value) == (
-        "serving.host: redefines NoHostFlag.host without its env='HOST' and "
+        "server.host: redefines NoHostFlag.host without its env='HOST' and "
         "arg='--host': restate Field(..., env='HOST', arg='--host') to keep them"
     )
 
 
 def test_a_chain_that_renames_its_names_is_accepted() -> None:
-    @config("serving")
-    class Renamed(ServingSettings):
+    @config("server")
+    class Renamed(ServerSettings):
         host: str = Field("0.0.0.0", env="APP_HOST", arg="--app-host")
 
-    @config("serving")
+    @config("server")
     class Leaf(Renamed):
         port: int = Field(9000, env="PORT", arg="--port")
 
     mcp = QuickMCP("t", sections=[Leaf], environ={"APP_HOST": "10.0.0.2"})
-    assert mcp.config.serving.host == "10.0.0.2"
+    assert mcp.config.server.host == "10.0.0.2"
 
 
 def test_a_subclass_may_restate_a_name_under_another() -> None:
-    @config("serving")
-    class Renamed(ServingSettings):
+    @config("server")
+    class Renamed(ServerSettings):
         port: int = Field(9000, env="APP_PORT", arg="--app-port")
 
     mcp = QuickMCP("t", sections=[Renamed], environ={"APP_PORT": "9002"})
-    assert mcp.config.serving.port == 9002
+    assert mcp.config.server.port == 9002
 
 
 @config("telemetry")
@@ -262,27 +486,27 @@ def test_a_servers_telemetry_subclass_replaces_the_built_in() -> None:
     assert mcp._provided[TelemetrySettings] is mcp.config.telemetry
 
 
-# -- serving (moved here from test_config_sources.py's "a server's sources", onto the
-# real serving)
+# -- server (moved here from test_config_sources.py's "a server's sources", onto the
+# real server section)
 
 
 def test_a_server_reads_only_the_flags_and_env_it_is_given(monkeypatch) -> None:
     monkeypatch.setenv("PORT", "1")
     mcp = QuickMCP("t", argv=["--port", "2"], environ={})
-    assert mcp.config.serving.port == 2
-    assert mcp.config_sources["serving.port"] == Source("arg", "--port")
-    assert QuickMCP("t", environ={"PORT": "3"}).config.serving.port == 3
+    assert mcp.config.server.port == 2
+    assert mcp.config_sources["server.port"] == Source("arg", "--port")
+    assert QuickMCP("t", environ={"PORT": "3"}).config.server.port == 3
 
 
 def test_a_server_built_without_environ_reads_the_process_env(monkeypatch) -> None:
     monkeypatch.setenv("PORT", "4")
     mcp = QuickMCP("t")
-    assert mcp.config_sources["serving.port"] == Source("env", "PORT")
+    assert mcp.config_sources["server.port"] == Source("env", "PORT")
 
 
 def test_config_with_argv_or_environ_is_a_type_error_through_the_server() -> None:
     with pytest.raises(TypeError, match="config= reads no flags or env vars"):
-        QuickMCP("t", config={"serving": {"port": 1}}, argv=["--port", "2"])
+        QuickMCP("t", config={"server": {"port": 1}}, argv=["--port", "2"])
 
 
 def test_a_bad_flag_stops_construction_without_exiting() -> None:
@@ -295,7 +519,7 @@ def test_config_sources_is_read_only() -> None:
     with pytest.raises(AttributeError):
         mcp.config_sources = {}
     with pytest.raises(TypeError):
-        mcp.config_sources["serving.port"] = Source("code")
+        mcp.config_sources["server.port"] = Source("code")
 
 
 def test_run_reads_host_and_port_from_environ(ran) -> None:
@@ -334,7 +558,7 @@ def test_run_gives_uvicorn_the_graceful_timeout(ran, environ, argv, timeout) -> 
 
 
 def test_the_graceful_timeout_is_never_negative() -> None:
-    with pytest.raises(ValueError, match=r"serving\.graceful_timeout"):
+    with pytest.raises(ValueError, match=r"server\.graceful_timeout"):
         QuickMCP("t", environ={"GRACEFUL_TIMEOUT": "-1"})
 
 
@@ -433,9 +657,9 @@ def test_run_takes_no_serving(ran) -> None:
 @pytest.mark.parametrize(
     "key, hint",
     [
-        ("transport", "set serving.transport in the config (TRANSPORT, --transport"),
-        ("host", "set serving.host in the config (HOST, --host"),
-        ("port", "set serving.port in the config (PORT, --port"),
+        ("transport", "set transport in the config (TRANSPORT, --transport"),
+        ("host", "set server.host in the config (HOST, --host"),
+        ("port", "set server.port in the config (PORT, --port"),
         ("log_level", "set logging.level in the config (LOG_LEVEL, --log-level"),
         ("show_banner", "no banner is ever printed"),
     ],
@@ -463,8 +687,8 @@ def test_run_refuses_uvicorns_graceful_timeout_before_it_does_anything(
         mcp.run(uvicorn_config={"timeout_graceful_shutdown": 1})
     assert str(caught.value) == (
         "run() takes no uvicorn_config['timeout_graceful_shutdown']: set "
-        "serving.graceful_timeout in the config (GRACEFUL_TIMEOUT, --graceful-timeout, "
-        "a serving: file key) or through hooks={'serving': ...}"
+        "server.graceful_timeout in the config (GRACEFUL_TIMEOUT, --graceful-timeout, "
+        "a server: file key) or through hooks={'server': ...}"
     )
     assert ran == [] and root_logging.level == level
     mcp.auth = Refuse()  # serving has not started
@@ -474,8 +698,8 @@ def test_the_hint_for_a_serving_setting_names_the_config_and_the_hook(ran) -> No
     with pytest.raises(TypeError) as caught:
         QuickMCP("t", environ={}).run(port=8080)
     assert str(caught.value) == (
-        "run() takes no 'port': set serving.port in the config (PORT, --port, a "
-        "serving: file key) or through hooks={'serving': ...}"
+        "run() takes no 'port': set server.port in the config (PORT, --port, a "
+        "server: file key) or through hooks={'server': ...}"
     )
 
 
@@ -722,7 +946,7 @@ async def test_the_start_lines_are_the_boot_line_then_telemetry_then_the_compone
     assert (
         lines
         == [
-            "config: serving.port=9000 (env PORT)",
+            "config: server.port=9000 (env PORT)",
             "telemetry: off",
             "start a",
         ]
@@ -812,62 +1036,79 @@ class Kb(Config):
     bind: str = "0.0.0.0"
 
 
-def from_root(config) -> ServingSettings:
-    return ServingSettings(transport="http", host=config.bind, port=config.port)
+def from_root(config) -> ServerSettings:
+    return ServerSettings(host=config.bind, port=config.port)
 
 
-def test_a_hook_builds_serving_from_the_servers_own_fields() -> None:
+def test_a_hooked_server_leaves_transport_to_the_sources(ran) -> None:
     mcp = QuickMCP(
-        "kb", sections=[Kb], hooks={"serving": from_root}, environ={"PORT": "9200"}
+        "kb",
+        sections=[Kb],
+        hooks={"server": from_root},
+        environ={"PORT": "9200", "TRANSPORT": "http"},
     )
-    s = mcp.config.serving
-    assert (s.transport, s.host, s.port) == ("http", "0.0.0.0", 9200)
+    s = mcp.config.server
+    assert (s.host, s.port) == ("0.0.0.0", 9200)
+    assert mcp.config.transport == "http"
+    assert mcp.config_sources["transport"] == Source("env", "TRANSPORT")
     assert mcp.config.port == 9200 and mcp.config_sources["port"] == Source(
         "env", "PORT"
     )
-    assert {
-        mcp.config_sources[f"serving.{n}"] for n in ("transport", "host", "port")
-    } == {Source("hook")}
+    assert {mcp.config_sources[f"server.{n}"] for n in ("host", "port")} == {
+        Source("hook")
+    }
+    mcp.run()
+    assert (ran[0]["transport"], ran[0]["host"], ran[0]["port"]) == (
+        "http",
+        "0.0.0.0",
+        9200,
+    )
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", hooks={"transport": lambda c: c}, environ={})
+    assert (
+        "one of 'server', 'telemetry', 'delivery', 'logging', "
+        "'redis', 'store'; got 'transport'"
+    ) in str(caught.value)
 
 
 def test_a_hooked_built_ins_env_and_flags_are_not_read() -> None:
     seen: list[object] = []
 
     def keep(config):
-        seen.append(config.serving)
-        return ServingSettings()
+        seen.append(config.server)
+        return ServerSettings()
 
     mcp = QuickMCP(
-        "t", hooks={"serving": keep}, environ={"HOST": "10.0.0.1", "PORT": "1"}
+        "t", hooks={"server": keep}, environ={"HOST": "10.0.0.1", "PORT": "1"}
     )
-    assert seen[0].host == "127.0.0.1" and mcp.config.serving.port == 8000
+    assert seen[0].host == "127.0.0.1" and mcp.config.server.port == 8000
     with pytest.raises(
         ValueError, match=r"  the arguments \(arg --port\): no item takes this flag"
     ):
-        QuickMCP("t", hooks={"serving": keep}, argv=["--port", "1"], environ={})
+        QuickMCP("t", hooks={"server": keep}, argv=["--port", "1"], environ={})
 
 
 def test_a_hooked_sections_file_entries_are_not_read(tmp_path) -> None:
     f = tmp_path / "c.yaml"
-    f.write_text("serving:\n  port: 1\n")
+    f.write_text("server:\n  port: 1\n")
     mcp = QuickMCP(
         "t",
-        hooks={"serving": lambda c: ServingSettings(port=2)},
+        hooks={"server": lambda c: ServerSettings(port=2)},
         environ={"CONFIG_FILE": str(f)},
     )
-    assert mcp.config.serving.port == 2 and mcp.config_sources[
-        "serving.port"
+    assert mcp.config.server.port == 2 and mcp.config_sources[
+        "server.port"
     ] == Source("hook")
 
 
 def test_a_servers_port_and_a_hooked_serving_do_not_clash() -> None:
     with pytest.raises(
-        ValueError, match=r"'PORT' is declared by both port and serving\.port"
+        ValueError, match=r"'PORT' is declared by both port and server\.port"
     ):
         QuickMCP("kb", sections=[Kb], environ={})
-    QuickMCP("kb", sections=[Kb], hooks={"serving": from_root}, environ={})
-    schema = config_schema(Kb, hooked=["serving"])
-    serving = schema["$defs"]["ServingSettings"]["properties"]["port"]
+    QuickMCP("kb", sections=[Kb], hooks={"server": from_root}, environ={})
+    schema = config_schema(Kb, hooked=["server"])
+    serving = schema["$defs"]["ServerSettings"]["properties"]["port"]
     assert (
         "env" not in serving
         and "arg" not in serving
@@ -878,11 +1119,11 @@ def test_a_servers_port_and_a_hooked_serving_do_not_clash() -> None:
 
 
 def test_a_clash_with_a_built_in_says_to_hook_it() -> None:
-    hint = "; to keep your own, hook the built-in: hooks={'serving': ...}"
+    hint = "; to keep your own, hook the built-in: hooks={'server': ...}"
     with pytest.raises(ValueError) as caught:
         QuickMCP("kb", sections=[Kb], environ={})
     assert str(caught.value) == (
-        f"The env var 'PORT' is declared by both port and serving.port{hint}"
+        f"The env var 'PORT' is declared by both port and server.port{hint}"
     )
 
     @config("own")
@@ -901,51 +1142,51 @@ def test_a_clash_with_a_built_in_says_to_hook_it() -> None:
 
 
 def test_a_hooked_sections_class_is_still_checked_for_dropped_names() -> None:
-    @config("serving")
-    class Bare(ServingSettings):
+    @config("server")
+    class Bare(ServerSettings):
         port: int = 9000
 
-    with pytest.raises(TypeError, match=r"serving\.port: redefines ServingSettings"):
+    with pytest.raises(TypeError, match=r"server\.port: redefines ServerSettings"):
         QuickMCP(
             "t",
             sections=[Bare],
-            hooks={"serving": lambda c: Bare()},
+            hooks={"server": lambda c: Bare()},
             environ={},
         )
-    with pytest.raises(TypeError, match=r"serving\.port: redefines ServingSettings"):
-        config_schema(Bare, hooked=["serving"])
+    with pytest.raises(TypeError, match=r"server\.port: redefines ServerSettings"):
+        config_schema(Bare, hooked=["server"])
 
 
 def test_a_hook_returning_the_wrong_type_is_a_type_error() -> None:
     with pytest.raises(
         TypeError,
-        match=r"hooks\['serving'\] returned a dict, not an instance of ServingSettings",
+        match=r"hooks\['server'\] returned a dict, not an instance of ServerSettings",
     ):
-        QuickMCP("t", hooks={"serving": lambda c: {"port": 1}}, environ={})
+        QuickMCP("t", hooks={"server": lambda c: {"port": 1}}, environ={})
 
 
 def test_a_hook_may_return_the_servers_subclass_and_must_when_one_holds_the_key() -> (
     None
 ):
     mcp = QuickMCP(
-        "t", sections=[Pod], hooks={"serving": lambda c: Pod(port=3)}, environ={}
+        "t", sections=[Pod], hooks={"server": lambda c: Pod(port=3)}, environ={}
     )
-    assert type(mcp.config.serving) is Pod and mcp.config.serving.port == 3
+    assert type(mcp.config.server) is Pod and mcp.config.server.port == 3
     with pytest.raises(TypeError, match=r"not an instance of Pod"):
         QuickMCP(
             "t",
             sections=[Pod],
-            hooks={"serving": lambda c: ServingSettings()},
+            hooks={"server": lambda c: ServerSettings()},
             environ={},
         )
 
 
 def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
-    bad = ServingSettings.model_construct(port="not a port")
+    bad = ServerSettings.model_construct(port="not a port")
     with pytest.raises(
-        ValueError, match=r"  serving\.port \(hook\): Input should be a valid integer"
+        ValueError, match=r"  server\.port \(hook\): Input should be a valid integer"
     ):
-        QuickMCP("t", hooks={"serving": lambda c: bad}, environ={})
+        QuickMCP("t", hooks={"server": lambda c: bad}, environ={})
 
 
 @pytest.mark.parametrize(
@@ -954,10 +1195,10 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'serving', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'server', 'telemetry', 'delivery', 'logging', 'redis', 'store'; got 'recording'",
         ),
-        ({"serving": 1}, TypeError, r"hooks\['serving'\] must be callable"),
-        ([("serving", from_root)], TypeError, r"hooks= takes a mapping"),
+        ({"server": 1}, TypeError, r"hooks\['server'\] must be callable"),
+        ([("server", from_root)], TypeError, r"hooks= takes a mapping"),
     ],
 )
 def test_a_bad_hooks_argument_is_refused(hooks, error, match) -> None:
@@ -984,26 +1225,26 @@ def test_every_built_in_takes_a_hook() -> None:
 
 def test_the_boot_line_shows_hooked_items_as_hook() -> None:
     loaded = _load(
-        [[]], None, environ={}, hooks={"serving": lambda c: ServingSettings(port=1)}
+        [[]], None, environ={}, hooks={"server": lambda c: ServerSettings(port=1)}
     )
-    assert "serving.port=1 (hook)" in loaded.boot_line
+    assert "server.port=1 (hook)" in loaded.boot_line
 
 
 def test_a_hooks_result_missing_a_field_is_a_load_error() -> None:
-    bad = ServingSettings.model_construct()
+    bad = ServerSettings.model_construct()
     vars(bad).pop("port")
-    with pytest.raises(ValueError, match=r"  serving\.port \(hook\): Field required"):
-        QuickMCP("t", hooks={"serving": lambda c: bad}, environ={})
+    with pytest.raises(ValueError, match=r"  server\.port \(hook\): Field required"):
+        QuickMCP("t", hooks={"server": lambda c: bad}, environ={})
 
 
 def test_config_entries_under_a_hooked_key_are_dropped() -> None:
     mcp = QuickMCP(
         "t",
-        config={"serving": {"port": 5}},
-        hooks={"serving": lambda c: ServingSettings(port=2)},
+        config={"server": {"port": 5}},
+        hooks={"server": lambda c: ServerSettings(port=2)},
     )
-    assert mcp.config.serving.port == 2
-    assert mcp.config_sources["serving.port"] == Source("hook")
+    assert mcp.config.server.port == 2
+    assert mcp.config_sources["server.port"] == Source("hook")
 
 
 @config("remote")
@@ -1015,7 +1256,7 @@ def test_the_flags_of_the_sections_after_a_hooked_one_line_up() -> None:
     mcp = QuickMCP(
         "t",
         sections=[Remote],
-        hooks={"serving": lambda c: ServingSettings()},
+        hooks={"server": lambda c: ServerSettings()},
         argv=["--backend-url", "y"],
         environ={},
     )
@@ -1032,7 +1273,7 @@ def test_a_hook_that_raises_propagates_unchanged() -> None:
         raise HookFailed("boom")
 
     with pytest.raises(HookFailed, match=r"^boom$"):
-        QuickMCP("t", hooks={"serving": fail}, environ={})
+        QuickMCP("t", hooks={"server": fail}, environ={})
 
 
 SEEN_PORTS: list[int] = []
@@ -1042,7 +1283,7 @@ SEEN_PORTS: list[int] = []
 class Watching(Config):
     @model_validator(mode="after")
     def watch(self):
-        SEEN_PORTS.append(self.serving.port)
+        SEEN_PORTS.append(self.server.port)
         return self
 
 
@@ -1051,7 +1292,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
     QuickMCP(
         "t",
         sections=[Watching],
-        hooks={"serving": lambda c: ServingSettings(port=9)},
+        hooks={"server": lambda c: ServerSettings(port=9)},
         environ={},
     )
     assert SEEN_PORTS == [8000, 9]
@@ -1063,12 +1304,41 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
         (
             ["recording"],
             ValueError,
-            r"hooked= takes a built-in's key, one of 'serving', 'telemetry', "
-            r"'delivery', 'logging', 'openapi', 'health', 'store'; got 'recording'",
+            r"hooked= takes a built-in's key, one of 'server', 'telemetry', "
+            r"'delivery', 'logging', 'redis', 'store'; got 'recording'",
         ),
-        ("serving", TypeError, r"hooked= takes an iterable of built-in keys"),
+        ("server", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],
 )
 def test_a_bad_hooked_argument_is_refused(hooked, error, match) -> None:
     with pytest.raises(error, match=match):
         config_schema(hooked=hooked)
+
+
+def test_the_hook_keys_are_the_six_in_order() -> None:  # CMP-12
+    calls: list[str] = []
+
+    def hook(key, settings):
+        def call(config):
+            calls.append(key)
+            return settings
+
+        return call
+
+    QuickMCP(
+        "t",
+        environ={},
+        hooks={
+            "store": hook("store", StoreSettings()),
+            "server": hook("server", ServerSettings()),
+            "redis": hook("redis", RedisSettings()),
+        },
+    )
+    assert calls == ["server", "redis", "store"]
+    keys = "one of 'server', 'telemetry', 'delivery', 'logging', 'redis', 'store'"
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", environ={}, hooks={"health": lambda c: c})
+    assert f"{keys}; got 'health'" in str(caught.value)
+    with pytest.raises(ValueError) as caught:
+        config_schema(hooked=["health"])
+    assert f"{keys}; got 'health'" in str(caught.value)

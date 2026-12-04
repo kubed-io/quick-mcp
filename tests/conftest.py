@@ -6,13 +6,22 @@ import asyncio
 import inspect
 import logging
 import os
+from typing import Any
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 import pytest
+from pydantic import ConfigDict
 
 import kubed.mcp._config
 from kubed.mcp import request
-from kubed.mcp._config import _compose
+from kubed.mcp._config import _REMOVED_ENV, Config, _compose
+
+
+class _NoTop(Config):
+    """The composed config's top with no item of its own: ``_Top`` without ``transport``."""
+
+    model_config = ConfigDict(frozen=True)
 
 
 @pytest.fixture(autouse=True)
@@ -24,15 +33,18 @@ def forget_warnings():
 
 @pytest.fixture(autouse=True)
 def no_config_from_the_runner(monkeypatch):
-    """A server built without ``environ=`` reads ``CONFIG_FILE`` and the built-in
-    sections' env vars from the process (``TRANSPORT``, ``HOST``, ``PORT``,
-    ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*`` and ``STORE_*`` ones, which
-    ``_compose([]).items`` yields), and a CI runner may have set any of them: each test
-    starts with none of them set."""
+    """A server built without ``environ=`` reads ``CONFIG_FILE`` and its items' env
+    vars from the process (``TRANSPORT``, the config's own item, then the built-in
+    sections' ``HOST``, ``PORT``, ``LOG_LEVEL`` and the ``TELEMETRY_*``, ``DELIVERY_*``
+    and ``STORE_*`` ones, which ``_compose([]).items`` yields), and a CI runner may
+    have set any of them, or a removed one (``_REMOVED_ENV``, which fails a load): each
+    test starts with none of them set."""
     monkeypatch.delenv("CONFIG_FILE", raising=False)
     for item in _compose([]).items:
         if item.env is not None:
             monkeypatch.delenv(item.env, raising=False)
+    for name in _REMOVED_ENV:
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -64,10 +76,12 @@ def no_probe(request, monkeypatch):
 
 @pytest.fixture
 def no_builtins(monkeypatch):
-    """No built-in sections, for tests of composition that name their own ``PORT`` or
-    ``telemetry`` key, or assert a composition's exact keys. A ``QuickMCP`` can't be
-    built under it: it reads the built-in sections by class."""
+    """No built-in sections and no ``transport``, for tests of composition that name
+    their own ``PORT`` or ``telemetry`` key, or assert a composition's exact keys: the
+    config's top is ``_NoTop``, which has no item. A ``QuickMCP`` can't be built under
+    it: it reads the built-in sections by class."""
     monkeypatch.setattr(kubed.mcp._config, "_builtin_sections", lambda: ())
+    monkeypatch.setattr(kubed.mcp._config, "_Top", _NoTop)
 
 
 @pytest.fixture
@@ -148,38 +162,91 @@ def logs_kept():
         lg.propagate = propagate
 
 
+def _redis_parts(url: str) -> dict[str, Any]:
+    """``RedisSettings``' parts from a ``redis://`` or ``rediss://`` URL."""
+    split = urlsplit(url)
+    path = split.path.lstrip("/")
+    parts: dict[str, Any] = {
+        "host": split.hostname or "localhost",
+        "port": split.port or 6379,
+        "db": int(path) if path else 0,
+    }
+    if split.username:
+        parts["username"] = unquote(split.username)
+    if split.password is not None:
+        parts["password"] = unquote(split.password)
+    if split.scheme == "rediss":
+        parts["ssl"] = True
+    return parts
+
+
 @pytest.fixture(params=["memory", "redis"])
-def store_url(request) -> str:
-    """The URL a ``Store`` test runs on: ``memory://``, and the Redis that
+def engine_name(request) -> str:
+    """The store engine a test runs on: ``memory``, and ``redis`` on the Redis that
     ``STORE_TEST_REDIS_URL`` names, which skips its leg when it is unset."""
-    if request.param == "memory":
-        return "memory://"
-    url = os.environ.get("STORE_TEST_REDIS_URL")
-    if not url:
+    if request.param == "redis" and not os.environ.get("STORE_TEST_REDIS_URL"):
         pytest.skip("STORE_TEST_REDIS_URL is not set")
-    return url
+    return request.param
 
 
 @pytest.fixture
-async def store(store_url):
+def store_environ(engine_name) -> dict[str, str]:
+    """The ``environ=`` of a server on ``engine_name``: ``STORE_ENGINE``, and on
+    ``redis`` the ``REDIS_*`` parts of ``STORE_TEST_REDIS_URL``."""
+    environ = {"STORE_ENGINE": engine_name}
+    if engine_name == "redis":
+        parts = _redis_parts(os.environ["STORE_TEST_REDIS_URL"])
+        environ |= {
+            "REDIS_HOST": parts["host"],
+            "REDIS_PORT": str(parts["port"]),
+            "REDIS_DB": str(parts["db"]),
+        }
+        if "username" in parts:
+            environ["REDIS_USERNAME"] = parts["username"]
+        if "password" in parts:
+            environ["REDIS_PASSWORD"] = parts["password"]
+        if parts.get("ssl"):
+            environ["REDIS_SSL"] = "true"
+    return environ
+
+
+@pytest.fixture
+async def engine(engine_name):
+    """The ``Engine`` a test runs on: a ``MemoryEngine``, or a ``RedisEngine`` whose
+    ``Redis`` is closed after the test."""
+    from kubed.mcp.redis import Redis, RedisSettings
+    from kubed.mcp.store import MemoryEngine, RedisEngine
+
+    if engine_name == "memory":
+        yield MemoryEngine()
+        return
+    redis = Redis(RedisSettings(**_redis_parts(os.environ["STORE_TEST_REDIS_URL"])))
+    try:
+        yield RedisEngine(redis)
+    finally:
+        await redis.aclose()
+
+
+@pytest.fixture
+async def store(engine):
     """An entered ``Store`` under a prefix of its own, its keys deleted after the test."""
     from kubed.mcp.store import Store
 
     prefix = f"t{uuid4().hex[:12]}"
-    async with Store(store_url, prefix=prefix) as entered:
+    async with Store(engine, prefix=prefix) as entered:
         yield entered
-        client = entered._client
+        client = await entered._conn()
         keys = [key async for key in client.scan_iter(match=f"{prefix}:*")]
         if keys:
             await client.delete(*keys)
 
 
 @pytest.fixture
-async def bus(store_url):
+async def bus(engine):
     """An entered ``Bus`` under a prefix of its own. Nothing is kept, so nothing is deleted."""
     from kubed.mcp.bus import Bus
 
-    async with Bus(store_url, prefix=f"t{uuid4().hex[:12]}") as entered:
+    async with Bus(engine, prefix=f"t{uuid4().hex[:12]}") as entered:
         yield entered
 
 

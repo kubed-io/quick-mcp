@@ -6,6 +6,7 @@ for what this class does not cover.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import logging
@@ -30,8 +31,13 @@ from fastmcp.server.middleware import Middleware
 from pydantic import BaseModel
 from starlette.routing import WebSocketRoute
 
-from ._builtins import DeliverySettings, ServingSettings, _builtin_components
-from ._config import Config, LoadedConfig, Source, load_config
+from ._builtins import (
+    DeliverySettings,
+    ServerSettings,
+    StoreSettings,
+    _builtin_components,
+)
+from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._shutdown import _listen_ender, _stop_hook
 from .components import Component, _start_all, _stop_all, _what
@@ -56,6 +62,7 @@ from .delivery import (
 )
 from .entrypoints import Group, Implementations
 from .gateway import _TakeThePrefix
+from .health import HealthComponent
 from .logs import LOGS, LoggingSettings, Logs
 from .openapi import Param, Shape, _declare, _Routes
 from .plugins import (
@@ -118,6 +125,10 @@ _BOOT = logging.getLogger("kubed.mcp.config")
 
 _AUTH_FIXED = (
     "auth is fixed once serving starts: set mcp.auth before run() or http_app()"
+)
+_SERVERS_FIXED = (
+    "the OpenAPI servers are fixed once serving starts: "
+    "call mcp.openapi_servers before run() or http_app()"
 )
 
 
@@ -188,23 +199,26 @@ def _with_teardown(
 
 
 def _refuse_serving_options(
-    serving: ServingSettings, logging_: LoggingSettings, http_options: Mapping[str, Any]
+    config: BaseModel,
+    server: ServerSettings,
+    logging_: LoggingSettings,
+    http_options: Mapping[str, Any],
 ) -> None:
     """Refuse a serving setting passed to ``run()``: it is the config's to set.
 
     Given one, FastMCP would serve stdio with it unread, or take it twice. A
     ``uvicorn_config`` holding ``timeout_graceful_shutdown`` is refused the same way,
-    as ``serving.graceful_timeout`` sets it. The error names the first such key and
+    as ``server.graceful_timeout`` sets it. The error names the first such key and
     where it is set: the field's own env var and flag, read from the loaded class, so
     a subclass's names are the ones shown.
     """
     for key in http_options:
         if key == "show_banner":
             raise TypeError("run() takes no 'show_banner': no banner is ever printed")
-        if key in ("transport", "host", "port"):
-            raise TypeError(
-                f"run() takes no {key!r}: {_set_it(serving, 'serving', key)}"
-            )
+        if key == "transport":
+            raise TypeError(f"run() takes no {key!r}: {_set_top(config, key)}")
+        if key in ("host", "port"):
+            raise TypeError(f"run() takes no {key!r}: {_set_it(server, 'server', key)}")
         if key == "log_level":
             raise TypeError(
                 f"run() takes no {key!r}: {_set_it(logging_, 'logging', 'level')}"
@@ -214,7 +228,7 @@ def _refuse_serving_options(
         if "timeout_graceful_shutdown" in uvicorn_config:
             raise TypeError(
                 "run() takes no uvicorn_config['timeout_graceful_shutdown']: "
-                f"{_set_it(serving, 'serving', 'graceful_timeout')}"
+                f"{_set_it(server, 'server', 'graceful_timeout')}"
             )
         for key in ("log_config", "log_level"):
             if key in uvicorn_config:
@@ -224,14 +238,30 @@ def _refuse_serving_options(
                 )
 
 
+def _names(model: BaseModel, field: str) -> list[str]:
+    """The env var and the flag of ``model``'s ``field``, those it has, read from its
+    class."""
+    extra = type(model).model_fields[field].json_schema_extra
+    return [extra[k] for k in ("env", "arg") if isinstance(extra, dict) and k in extra]
+
+
 def _set_it(section: BaseModel, key: str, field: str) -> str:
     """Where ``<key>.<field>`` is set: its env var and flag, a file key, a hook."""
-    extra = type(section).model_fields[field].json_schema_extra
-    names = [extra[k] for k in ("env", "arg") if isinstance(extra, dict) and k in extra]
     return (
         f"set {key}.{field} in the config "
-        f"({', '.join([*names, f'a {key}: file key'])}) or through "
+        f"({', '.join([*_names(section, field), f'a {key}: file key'])}) or through "
         f"hooks={{{key!r}: ...}}"
+    )
+
+
+def _set_top(config: BaseModel, field: str) -> str:
+    """Where the config's own item ``field`` is set: its env var and flag, a file key.
+
+    No hook supplies it, so the text names none.
+    """
+    return (
+        f"set {field} in the config "
+        f"({', '.join([*_names(config, field), f'a {field}: file key'])})"
     )
 
 
@@ -282,11 +312,13 @@ class QuickMCP:
     ``mcp.distribution`` reads it back.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
-    beside the built-in ``serving``, ``telemetry``, ``delivery``, ``logging``,
-    ``openapi``, ``health`` and ``store`` sections every server has: a subclass under
-    one of their keys replaces it. ``components`` are
+    beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
+    ``redis`` and ``store`` sections every server has: a
+    subclass under one of their keys replaces it. ``transport`` is the config's own
+    item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
-    registers at the end of construction, after the built-in components, and each
+    registers at the end of construction, after the built-in components (a
+    ``HealthComponent`` among them takes the health built-in's place instead), and each
     starts when serving starts and stops when it ends (``Component``). ``config``
     gives their values in code: a mapping, a section instance, or an iterable of them.
     The config loads first thing in ``__init__`` (unless ``loaded`` gives it already
@@ -302,8 +334,9 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"serving"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
-    ``"health"`` or ``"store"`` to a callable. Once the config validates, with the
+    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``,
+    ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
+    own item, takes no hook. Once the config validates, with the
     hooked sections at their defaults (a hooked section's every field needs a default,
     since its own sources aren't read), each hook is called
     with it, in that order, and returns an instance of the class holding its key, the
@@ -372,6 +405,7 @@ class QuickMCP:
         loaded_config = loaded._loaded
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
+        self._openapi_servers: list[dict[str, Any]] = []
         self._distribution = distribution
         self._schema = loaded_config.schema
         # Whether the server named its own version, which the document then shows.
@@ -383,6 +417,7 @@ class QuickMCP:
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
         self._provided = loaded_config.provided
+        health = next((c for c in checked if isinstance(c, HealthComponent)), None)
         parts = [
             (
                 c,
@@ -390,7 +425,10 @@ class QuickMCP:
                 if c.section is None
                 else cast(BaseModel, loaded_config.provided[c.section]),
             )
-            for c in (*_builtin_components(name), *checked)
+            for c in (
+                *_builtin_components(name, health),
+                *(c for c in checked if not isinstance(c, HealthComponent)),
+            )
         ]
         # Before the components register: the probes read them.
         self._parts = parts
@@ -536,6 +574,35 @@ class QuickMCP:
         self._routes.schema(model)
         return model
 
+    def openapi_servers(self, servers: Sequence[Mapping[str, Any]]) -> None:
+        """Gives the OpenAPI document its ``servers``, for a server under a path.
+
+        ``servers`` is a list of OpenAPI server objects, each with a ``url``, such as
+        ``[{"url": "/api"}]``. They are copied, and a second call replaces the first
+        (``[]`` leaves ``servers`` out again). Call it before serving starts
+        (``run()``, ``http_app()`` or the lifespan), or it raises ``RuntimeError``.
+        Anything but a list of mappings is a ``TypeError``, and an item without a
+        string ``url`` is a ``ValueError``.
+        """
+        if isinstance(servers, str | bytes) or not isinstance(servers, Sequence):
+            raise TypeError(
+                "openapi_servers takes a list of server objects, such as "
+                f"[{{'url': '/api'}}], got {_what(servers)}"
+            )
+        for index, item in enumerate(servers):
+            if not isinstance(item, Mapping):
+                raise TypeError(
+                    "openapi_servers takes a list of server objects: "
+                    f"item {index} is {_what(item)}"
+                )
+        for index, item in enumerate(servers):
+            if not isinstance(item.get("url"), str):
+                raise ValueError(f"openapi_servers: item {index} has no 'url'")
+        if self._serving:
+            raise RuntimeError(_SERVERS_FIXED)
+        self._openapi_servers = copy.deepcopy([dict(s) for s in servers])
+        self._routes.version += 1
+
     def _started(self) -> None:
         self._live += 1
 
@@ -579,6 +646,14 @@ class QuickMCP:
         """Where each leaf item's value came from, by its dotted path, in item order:
         read-only, as ``config`` is."""
         return self._config_sources
+
+    @property
+    def store_prefix(self) -> str:
+        """The base prefix of every key and channel the server's store writes:
+        ``store.prefix``, else the server's name. Read-only."""
+        return cast(StoreSettings, self._provided[StoreSettings]).prefix or (
+            self.server.name
+        )
 
     @_signed_as(FastMCP.resource)
     def resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
@@ -886,10 +961,12 @@ class QuickMCP:
         call only what lives until shutdown resolves: a singleton, an instance, an
         override or a config section. Inside a call it shares the call's transients.
 
-        Resolve while the server serves, on its loop: a ``Store`` resolved before
-        ``run()`` or on another loop is bound to that loop. A task spawned inside a
-        tool inherits the call, so ``resolve`` there sees that call's transients: spawn
-        work through Docket, or resolve singletons only.
+        A ``Store`` resolved before ``run()`` or on another loop is bound to no loop:
+        it asks its engine for the running loop's client on each operation. On the
+        ``memory`` engine each event loop has its own records, so what a loop wrote is
+        gone with that loop. A task spawned inside a tool inherits the call, so
+        ``resolve`` there sees that call's transients: spawn work through Docket, or
+        resolve singletons only.
         """
         call = _CALL.get()
         if call is None or call.container is not self._container:
@@ -901,7 +978,8 @@ class QuickMCP:
         await self._container.end_session(value)
 
     def run(self, **http_options: Any) -> None:
-        """Serves until the process stops, as the config's ``serving`` section says.
+        """Serves until the process stops, on the config's ``transport``, with the
+        ``server`` section off stdio.
 
         Its ``transport``, ``host`` and ``port`` come from the loaded config, so from
         ``config=``, or the file, env vars and flags the server was built with. Its
@@ -910,7 +988,7 @@ class QuickMCP:
 
         ``http_options`` go to FastMCP's HTTP transport (``path``, ``middleware``,
         ``uvicorn_config``) and are not used on stdio. On HTTP, ``uvicorn_config``
-        gets ``timeout_graceful_shutdown`` from ``serving.graceful_timeout`` and
+        gets ``timeout_graceful_shutdown`` from ``server.graceful_timeout`` and
         ``log_config`` None, so uvicorn's lines take the server's handler, and
         ``middleware`` gets the listen-ender first, ahead of the caller's: when the
         server begins to stop, open ``subscriptions/listen`` streams end cleanly
@@ -927,30 +1005,32 @@ class QuickMCP:
                 ``log_config`` or ``log_level``: those are
                 the config's, and nothing runs.
         """
-        serving = cast(ServingSettings, self._provided[ServingSettings])
+        server = cast(ServerSettings, self._provided[ServerSettings])
         logs = cast(LoggingSettings, self._provided[LoggingSettings])
-        _refuse_serving_options(serving, logs, http_options)
+        _refuse_serving_options(self._config, server, logs, http_options)
         self._serving_starts()
         if not LOGS._full:  # the Cli's setup, when there was one, stands
             LOGS._setup(logs, replace_root=False)
         with _sigterm_unwinds():
-            self._serve(serving, http_options)
+            self._serve(cast(_Top, self._config).transport, server, http_options)
 
-    def _serve(self, serving: ServingSettings, http_options: dict[str, Any]) -> None:
-        if serving.transport == "stdio":
+    def _serve(
+        self, transport: str, server: ServerSettings, http_options: dict[str, Any]
+    ) -> None:
+        if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
         with _stop_hook() as stop:
             self.server.run(
-                transport=serving.transport,
-                host=serving.host,
-                port=serving.port,
+                transport=transport,
+                host=server.host,
+                port=server.port,
                 show_banner=False,
                 **{
                     **http_options,
                     "uvicorn_config": {
                         **(http_options.get("uvicorn_config") or {}),
-                        "timeout_graceful_shutdown": serving.graceful_timeout,
+                        "timeout_graceful_shutdown": server.graceful_timeout,
                         # the one handler on root writes uvicorn's lines too
                         "log_config": None,
                     },

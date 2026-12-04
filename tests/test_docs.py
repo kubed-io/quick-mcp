@@ -70,7 +70,8 @@ async def test_the_resource_tools_are_listed_with_a_plugin():
 
 async def test_configuration_lists_every_item_at_any_depth():
     text = await page("Configuration.md")
-    assert "| `serving.port` | `PORT` | `--port` | integer | `8000` |" in text
+    assert "| `server.port` | `PORT` | `--port` | integer | `8000` |" in text
+    assert "| `transport` | `TRANSPORT` | `--transport` |" in text
     row = next(r for r in text.splitlines() if r.startswith("| `backend.token` |"))
     assert "| yes |" in row and "hunter2" not in text
     assert "`backend.pool.size`" in text
