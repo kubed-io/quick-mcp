@@ -9,6 +9,7 @@ import math
 import anyio
 import httpx2 as httpx
 import pytest
+from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
 from pydantic import BaseModel
 from starlette.testclient import TestClient
@@ -31,6 +32,8 @@ pytestmark = pytest.mark.unit
 
 # What the telemetry built-in reports with its signals off.
 OFF = {"signals": []}
+# What the store built-in reports on a default server named "t".
+STORE = {"engine": "memory", "prefix": "t"}
 
 
 @config("backend")
@@ -131,6 +134,7 @@ def test_health_reports_each_component() -> None:
         "version": "1.2.3",
         "components": {
             "telemetry": OFF,
+            "store": STORE,
             "backend": {"url": "https://backend.example.com"},
         },
     }
@@ -142,6 +146,7 @@ def test_a_component_without_a_section_is_keyed_by_its_class() -> None:
         components = client.get("/health").json()["components"]
     assert components == {
         "telemetry": OFF,
+        "store": STORE,
         "Plain": {"up": True},
         "Plain-2": {"up": True},
     }
@@ -153,6 +158,7 @@ def test_a_name_keys_a_component_over_its_class() -> None:
         components = client.get("/health").json()["components"]
     assert components == {
         "telemetry": OFF,
+        "store": STORE,
         "backends": {"n": 1},
         "Unnamed": {"n": 2},
     }
@@ -169,6 +175,7 @@ def test_a_health_that_raises_is_failed_and_logged_by_type(
         answer = client.get("/health")
     assert answer.json()["components"] == {
         "telemetry": OFF,
+        "store": STORE,
         "Raising": {"status": "failed", "detail": None},
     }
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
@@ -187,7 +194,11 @@ def test_health_never_calls_ready() -> None:
     with TestClient(_server(Hung()).server.http_app()) as client:
         answer = client.get("/health")
     assert answer.status_code == 200
-    assert answer.json()["components"] == {"telemetry": OFF, "Hung": {"ok": 1}}
+    assert answer.json()["components"] == {
+        "telemetry": OFF,
+        "store": STORE,
+        "Hung": {"ok": 1},
+    }
 
 
 def test_the_default_members_report_nothing() -> None:
@@ -408,6 +419,7 @@ def test_an_invalid_health_model_is_failed_not_a_500(
     assert answer.status_code == 200
     assert answer.json()["components"] == {
         "telemetry": OFF,
+        "store": STORE,
         "Bad": {"status": "failed", "detail": None},
     }
     assert "Bad health() raised" in caplog.text
@@ -543,3 +555,22 @@ def test_health_reads_the_version_once(monkeypatch: pytest.MonkeyPatch) -> None:
         for _ in range(3):
             client.get("/health")
     assert len(calls) <= 1
+
+
+async def test_the_store_reports_its_engine_and_prefix() -> None:  # HLT-10
+    doc = await OpenAPI(_server()).document()
+    store = doc["components"]["schemas"]["StoreHealth"]
+    assert set(store["properties"]) == {"engine", "prefix"}
+    assert sorted(store["required"]) == ["engine", "prefix"]
+    assert "StoreHealth" in str(
+        doc["components"]["schemas"]["HealthComponents"]["properties"]["store"]
+    )
+    with TestClient(_server().server.http_app()) as client:
+        body = client.get("/health").json()
+    assert body["components"]["store"] == STORE
+    schema = {"components": doc["components"], "$ref": "#/components/schemas/Health"}
+    Draft202012Validator(schema).validate(body)
+    based = QuickMCP("t", environ={"STORE_PREFIX": "base"})
+    with TestClient(based.server.http_app()) as client:
+        got = client.get("/health").json()["components"]["store"]
+    assert got == {"engine": "memory", "prefix": "base"}

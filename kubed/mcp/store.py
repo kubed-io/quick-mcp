@@ -327,10 +327,14 @@ class Store:
         self._reported: set[str] = set()
 
     async def __aenter__(self) -> Store:
+        await self._ping()
+        return self
+
+    async def _ping(self) -> None:
+        """On a remote engine, ping the server; nothing on another."""
         if self._engine.remote:
             async with _guarded(self._engine, "store"):
                 await (await self._conn()).ping()
-        return self
 
     async def __aexit__(self, *exc: object) -> None:
         """Closes nothing: the engine owns its clients."""

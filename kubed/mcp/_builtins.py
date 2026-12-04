@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from pydantic import BaseModel, field_validator
 
 from ._config import Config, Field, config
-from .components import Component
+from .components import Component, Readiness
 from .logs import LOGS, LoggingSettings, Logs
 from .redis import Redis, RedisSettings
 from .telemetry import (
@@ -356,16 +356,25 @@ class _RedisComponent(Component):
         mcp.singleton(Redis)
 
 
+class StoreHealth(BaseModel):
+    """The store's engine and the prefix of every key it writes."""
+
+    engine: str
+    prefix: str
+
+
 class _StoreComponent(Component):
     """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
 
     Both take the section's engine and ``mcp.store_prefix``. The ``Store`` is built at
     start on a remote engine, which pings it; the ``Bus`` is built on first use. Nothing
     is built for ``memory`` until a tool asks. The engine's module is imported when
-    either is built, inside the factory.
+    either is built, inside the factory. It reports its engine and prefix on
+    ``/health``, and on a remote engine ``/ready`` pings the store.
     """
 
     section = StoreSettings
+    health_model = StoreHealth
 
     def __init__(self) -> None:
         self._container: Any = None
@@ -402,6 +411,21 @@ class _StoreComponent(Component):
         if STORES.get(engine).remote:
             # Built here, so a failed ping fails the boot.
             await self._container.resolve(self._store)
+
+    def health(self, section: BaseModel | None) -> StoreHealth:
+        return StoreHealth(
+            engine=cast("StoreSettings", section).engine, prefix=self._prefix
+        )
+
+    async def ready(self, section: BaseModel | None) -> Readiness | None:
+        from .store import STORES
+
+        engine = cast("StoreSettings", section).engine
+        if not STORES.get(engine).remote:
+            return None
+        store = await self._container.resolve(self._store)
+        await store._ping()
+        return Readiness(status="ok")
 
 
 def _builtin_components(
