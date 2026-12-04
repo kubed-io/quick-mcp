@@ -1965,7 +1965,8 @@ def load_config(
     Loads as ``QuickMCP(...)`` does with the same arguments, the built-in sections
     included, and raises what it raises, with the same text. It logs nothing and
     imports no FastMCP. Its result goes to ``QuickMCP(name, loaded=...)``, which
-    reads no source again.
+    reads no source again. Two ``HealthComponent`` instances in ``components=`` are a
+    ``ValueError``.
     """
     checked = _components(components)
     if checked:

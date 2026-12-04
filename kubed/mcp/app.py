@@ -317,7 +317,8 @@ class QuickMCP:
     subclass under one of their keys replaces it. ``transport`` is the config's own
     item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
-    registers at the end of construction, after the built-in components, and each
+    registers at the end of construction, after the built-in components (a
+    ``HealthComponent`` among them takes the health built-in's place instead), and each
     starts when serving starts and stops when it ends (``Component``). ``config``
     gives their values in code: a mapping, a section instance, or an iterable of them.
     The config loads first thing in ``__init__`` (unless ``loaded`` gives it already

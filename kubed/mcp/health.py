@@ -211,8 +211,12 @@ def _seconds(name: str, value: object, *, zero: bool) -> float:
         raise ValueError(
             f"{name}= takes a number of seconds, got {type(value).__name__}"
         )
-    # NaN fails every comparison; inf is not finite.
-    if not math.isfinite(value) or (value < 0 if zero else value <= 0):
+    # NaN fails every comparison; inf is not finite; a huge int overflows isfinite.
+    try:
+        bad = not math.isfinite(value) or (value < 0 if zero else value <= 0)
+    except OverflowError:
+        bad = True
+    if bad:
         bound = "0 or more" if zero else "above 0"
         raise ValueError(
             f"{name}= must be a finite number of seconds"
@@ -259,6 +263,11 @@ class HealthComponent(Component):
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from starlette.responses import JSONResponse, Response
 
+        if self._mcp is not None and self._mcp is not mcp:
+            raise ValueError(
+                "this HealthComponent already serves another server's probes: "
+                "give each server its own"
+            )
         self._mcp = mcp
         from .openapi import _declare
 

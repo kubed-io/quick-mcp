@@ -299,12 +299,33 @@ def test_the_defaults_are_5_and_2() -> None:  # HLT-9
             "ready_ttl= must be a finite number of seconds, 0 or more, got inf",
         ),
         ({"ready_ttl": True}, "ready_ttl= takes a number of seconds, got bool"),
+        (
+            {"ready_timeout": 10**400},
+            "ready_timeout= must be a finite number of seconds above 0, "
+            f"got {10**400!r}",
+        ),
+        (
+            {"ready_ttl": 10**400},
+            "ready_ttl= must be a finite number of seconds, 0 or more, "
+            f"got {10**400!r}",
+        ),
     ],
 )
 def test_a_bad_value_is_a_value_error(kwargs, text) -> None:  # HLT-9
     with pytest.raises(ValueError) as caught:
         HealthComponent(**kwargs)
     assert str(caught.value) == text
+
+
+def test_one_health_component_serves_one_server() -> None:  # HLT-9
+    h = HealthComponent(ready_ttl=0)
+    QuickMCP("a", environ={}, components=[h])
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("b", environ={}, components=[h])
+    assert str(caught.value) == (
+        "this HealthComponent already serves another server's probes: "
+        "give each server its own"
+    )
 
 
 def test_there_is_no_health_section_or_env() -> None:  # HLT-9, CFG-21
