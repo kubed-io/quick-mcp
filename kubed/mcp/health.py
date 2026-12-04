@@ -1,8 +1,10 @@
-"""The probes' models and logic: ``/started``, ``/health`` and their access lines."""
+"""The health built-in, ``HealthComponent``, and the probes' models and logic:
+``/started``, ``/health``, ``/ready`` and their access lines."""
 
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
@@ -14,8 +16,9 @@ from ._config import _STAMP
 from .components import Component, Readiness
 
 if TYPE_CHECKING:
-    from ._builtins import HealthSettings
     from .app import QuickMCP
+
+__all__ = ["HealthComponent"]
 
 log = logging.getLogger(__name__)
 
@@ -95,9 +98,10 @@ def _health_model(keyed: Mapping[str, type[BaseModel] | None]) -> type[BaseModel
 class _Health:
     """What ``/health`` reports for one server."""
 
-    def __init__(self, mcp: QuickMCP, settings: HealthSettings) -> None:
+    def __init__(self, mcp: QuickMCP, ready_timeout: float, ready_ttl: float) -> None:
         self._mcp = mcp
-        self.settings = settings
+        self._ready_timeout = ready_timeout
+        self._ready_ttl = ready_ttl
         self._lock = anyio.Lock()
         self._cached: tuple[int, dict[str, Any]] | None = None
         self._ended = 0.0
@@ -145,8 +149,7 @@ class _Health:
         async with self._lock:
             # A run that ended since this probe arrived answers it, whatever the ttl.
             if self._cached is not None and (
-                self._runs > arrived
-                or clock() - self._ended < self.settings.ready_ttl
+                self._runs > arrived or clock() - self._ended < self._ready_ttl
             ):
                 return self._cached
             answer = await self._run()
@@ -156,7 +159,7 @@ class _Health:
             return answer
 
     async def _run(self) -> tuple[int, dict[str, Any]]:
-        timeout = self.settings.ready_timeout
+        timeout = self._ready_timeout
         results: dict[str, Readiness] = {}
 
         async def one(key: str, component: Component, section: Any) -> None:
@@ -200,6 +203,127 @@ class _Health:
             },
         }
         return (503 if status == "failed" else 200), body
+
+
+def _seconds(name: str, value: object, *, zero: bool) -> float:
+    """``value`` as seconds: above 0, or 0 or more when ``zero``."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        raise ValueError(
+            f"{name}= takes a number of seconds, got {type(value).__name__}"
+        )
+    # NaN fails every comparison; inf is not finite; a huge int overflows isfinite.
+    try:
+        bad = not math.isfinite(value) or (value < 0 if zero else value <= 0)
+    except OverflowError:
+        bad = True
+    if bad:
+        bound = "0 or more" if zero else "above 0"
+        raise ValueError(
+            f"{name}= must be a finite number of seconds"
+            f"{',' if zero else ''} {bound}, got {value!r}"
+        )
+    return float(value)
+
+
+class HealthComponent(Component):
+    """The health built-in: the public ``/started``, ``/health`` and ``/ready`` probes.
+
+    ``ready_timeout`` is the seconds each component's ``ready()`` gets, and
+    ``ready_ttl`` the seconds an answer of ``/ready`` is reused (0 reuses none). Every
+    server has one; a server that wants other timings passes its own in
+    ``components=``, which takes the built-in's place.
+    """
+
+    name = "health"
+
+    def __init__(self, *, ready_timeout: float = 5, ready_ttl: float = 2) -> None:
+        self._ready_timeout = _seconds("ready_timeout", ready_timeout, zero=False)
+        self._ready_ttl = _seconds("ready_ttl", ready_ttl, zero=True)
+        self._mcp: QuickMCP | None = None
+        self._owned: list[Any] = []
+        self._probes: Any = None
+
+    async def start(self, section: BaseModel | None) -> None:
+        # Every lifespan answers /ready from its own run, not the last one's.
+        if self._probes is not None:
+            self._probes.reset()
+        # A route another part put on a probe's path would be shadowed: refuse the boot.
+        if self._mcp is None:
+            return
+        for route in getattr(self._mcp.server, "_additional_http_routes", ()):
+            path = getattr(route, "path", None)
+            if path in _PROBES and getattr(route, "endpoint", None) not in self._owned:
+                methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
+                methods = methods or ["GET"]
+                raise ValueError(
+                    f"route {methods[0]} {path} is served twice: "
+                    "the health built-in owns it"
+                )
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from starlette.responses import JSONResponse, Response
+
+        if self._mcp is not None and self._mcp is not mcp:
+            raise ValueError(
+                "this HealthComponent already serves another server's probes: "
+                "give each server its own"
+            )
+        self._mcp = mcp
+        from .openapi import _declare
+
+        probes = self._probes = _Health(mcp, self._ready_timeout, self._ready_ttl)
+        shape = _health_model(
+            {key: part.health_model for key, part, _ in _keys(mcp._parts)}
+        )
+
+        async def started(request: Any) -> Response:
+            """Whether every component has started: 503 until it has."""
+            live = mcp._live > 0
+            return JSONResponse(
+                {"status": "started" if live else "starting"},
+                status_code=200 if live else 503,
+            )
+
+        async def health(request: Any) -> Response:
+            """What each component reports; 200 for as long as the server serves."""
+            return JSONResponse(probes.report())
+
+        async def ready(request: Any) -> Response:
+            """Whether every component can serve now: 503 when one has failed."""
+            code, body = await probes.readiness()
+            return JSONResponse(body, status_code=code)
+
+        self._owned = [started, health, ready]
+        _declare(
+            mcp,
+            "GET",
+            "/started",
+            started,
+            response=Started,
+            responses={503: ("Starting", Started)},
+            public=True,
+            tags=("probes",),
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/health",
+            health,
+            response=shape,
+            public=True,
+            tags=("probes",),
+        )
+        _declare(
+            mcp,
+            "GET",
+            "/ready",
+            ready,
+            response=Ready,
+            responses={503: ("Not ready", Ready)},
+            public=True,
+            tags=("probes",),
+        )
+        _quiet_probes()
 
 
 class _ProbeFilter(logging.Filter):

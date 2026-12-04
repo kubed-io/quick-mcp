@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 
 from kubed.mcp import Component, QuickMCP, Readiness
 from kubed.mcp import health as health_module
+from kubed.mcp.health import HealthComponent
 
 pytestmark = pytest.mark.unit
 
@@ -109,7 +110,7 @@ async def test_a_slow_ready_times_out_and_the_others_run_at_once() -> None:
     class Quick2(Quick):
         pass
 
-    mcp = _server(Slow(), Quick(), Quick2(), HEALTH_READY_TIMEOUT="0.2")
+    mcp = _server(Slow(), Quick(), Quick2(), HealthComponent(ready_timeout=0.2))
     app = mcp.server.http_app()
     transport = httpx.ASGITransport(app=app)
     done = anyio.Event()
@@ -161,7 +162,7 @@ def test_an_answer_is_reused_for_the_ttl(monkeypatch: pytest.MonkeyPatch) -> Non
 
     calls.clear()
     with TestClient(
-        _server(Counting(), HEALTH_READY_TTL="0").server.http_app()
+        _server(Counting(), HealthComponent(ready_ttl=0)).server.http_app()
     ) as client:
         client.get("/ready")
         client.get("/ready")
@@ -219,7 +220,7 @@ async def test_concurrent_probes_share_one_run_at_ttl_zero() -> None:
             await gate.wait()
             return Readiness(status="ok")
 
-    app = _server(Waiting(), HEALTH_READY_TTL="0").server.http_app()
+    app = _server(Waiting(), HealthComponent(ready_ttl=0)).server.http_app()
     transport = httpx.ASGITransport(app=app)
     done = anyio.Event()
     answers: list[int] = []
@@ -335,9 +336,31 @@ def test_a_ready_that_returns_a_bad_value_fails_only_that_component(
     assert "Bad ready() raised ValidationError" in caplog.text
 
 
+def test_a_servers_own_ttl_reuses_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(health_module, "clock", lambda: now[0])
+    calls = []
+
+    class Counting(Component):
+        async def ready(self, section):
+            calls.append(1)
+            return Readiness(status="ok")
+
+    with TestClient(
+        _server(Counting(), HealthComponent(ready_ttl=30)).server.http_app()
+    ) as client:
+        client.get("/ready")
+        now[0] = 125.0
+        client.get("/ready")
+        assert len(calls) == 1
+        now[0] = 131.0
+        client.get("/ready")
+        assert len(calls) == 2
+
+
 def test_a_new_lifespan_does_not_answer_from_the_last_ones_cache() -> None:
     backend = Backend()
-    app = _server(backend, HEALTH_READY_TTL="30").server.http_app()
+    app = _server(backend, HealthComponent(ready_ttl=30)).server.http_app()
     with TestClient(app) as client:
         assert client.get("/ready").status_code == 200
     backend.status = "failed"

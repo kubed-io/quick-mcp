@@ -62,6 +62,7 @@ from .delivery import (
 )
 from .entrypoints import Group, Implementations
 from .gateway import _TakeThePrefix
+from .health import HealthComponent
 from .logs import LOGS, LoggingSettings, Logs
 from .openapi import Param, Shape, _declare, _Routes
 from .plugins import (
@@ -312,11 +313,12 @@ class QuickMCP:
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
     beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
-    ``health``, ``redis`` and ``store`` sections every server has: a
+    ``redis`` and ``store`` sections every server has: a
     subclass under one of their keys replaces it. ``transport`` is the config's own
     item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
-    registers at the end of construction, after the built-in components, and each
+    registers at the end of construction, after the built-in components (a
+    ``HealthComponent`` among them takes the health built-in's place instead), and each
     starts when serving starts and stops when it ends (``Component``). ``config``
     gives their values in code: a mapping, a section instance, or an iterable of them.
     The config loads first thing in ``__init__`` (unless ``loaded`` gives it already
@@ -333,7 +335,7 @@ class QuickMCP:
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
     ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``,
-    ``"health"``, ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
+    ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
     own item, takes no hook. Once the config validates, with the
     hooked sections at their defaults (a hooked section's every field needs a default,
     since its own sources aren't read), each hook is called
@@ -415,6 +417,7 @@ class QuickMCP:
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
         self._provided = loaded_config.provided
+        health = next((c for c in checked if isinstance(c, HealthComponent)), None)
         parts = [
             (
                 c,
@@ -422,7 +425,10 @@ class QuickMCP:
                 if c.section is None
                 else cast(BaseModel, loaded_config.provided[c.section]),
             )
-            for c in (*_builtin_components(name), *checked)
+            for c in (
+                *_builtin_components(name, health),
+                *(c for c in checked if not isinstance(c, HealthComponent)),
+            )
         ]
         # Before the components register: the probes read them.
         self._parts = parts

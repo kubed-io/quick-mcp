@@ -7,14 +7,19 @@ import json
 import logging
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
+import anyio
 import pytest
 from fastmcp import Client
+from starlette.testclient import TestClient
 
 from kubed.mcp import ConfigError, Inject, QuickMCP, config_schema
+from kubed.mcp._builtins import StoreSettings, _StoreComponent
 from kubed.mcp.bus import Bus
 from kubed.mcp.entrypoints import Implementations
+from kubed.mcp.health import HealthComponent
 from kubed.mcp.redis import Redis
 from kubed.mcp.store import (
     STORES,
@@ -28,6 +33,7 @@ from kubed.mcp.store import (
 pytestmark = pytest.mark.unit
 
 HOST = "127.0.0.1"
+SECRET = "u:s3cret@cache.example.com"
 
 
 def _found(error: BaseException, kind: type[BaseException]) -> BaseException:
@@ -612,3 +618,123 @@ async def test_a_listener_and_a_wait_for_end_when_their_server_stops(store_envir
     assert not pending
     assert all(task.exception() is None for task in done)
     assert len(checks) <= 2
+
+
+class _Client:
+    async def ping(self) -> None:
+        import redis.exceptions
+
+        _Pinged.pings += 1
+        if _Pinged.down:
+            raise redis.exceptions.ConnectionError(f"auth failed at {SECRET}")
+        if _Pinged.hang:
+            await anyio.sleep(10)
+
+
+class _Pinged(MemoryEngine):
+    """A remote engine whose ping is counted, and can fail or hang."""
+
+    remote = True
+    pings = 0
+    down = False
+    hang = False
+
+    async def client(self):
+        return _Client()
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.pings, cls.down, cls.hang = 0, False, False
+
+
+def test_a_remote_store_is_ready_by_a_ping(caplog):  # HLT-10, Review Focus 1
+    _Pinged.reset()
+    try:
+        with STORES.add("pinged", _Pinged):
+            mcp = QuickMCP(
+                "t",
+                environ={"STORE_ENGINE": "pinged"},
+                components=[HealthComponent(ready_ttl=0)],
+            )
+            with (
+                caplog.at_level(logging.ERROR, logger="kubed.mcp.health"),
+                TestClient(mcp.server.http_app()) as client,
+            ):
+                assert _Pinged.pings == 1
+                ready = client.get("/ready")
+                assert ready.status_code == 200
+                assert ready.json()["components"]["store"] == {
+                    "status": "ok",
+                    "detail": None,
+                }
+                assert _Pinged.pings == 2
+                health = client.get("/health")
+                assert health.json()["components"]["store"] == {
+                    "engine": "pinged",
+                    "prefix": "t",
+                }
+                _Pinged.down = True
+                down = client.get("/ready")
+                assert down.status_code == 503
+                assert down.json()["status"] == "failed"
+                assert down.json()["components"]["store"] == {
+                    "status": "failed",
+                    "detail": "raised StoreUnavailable",
+                }
+                after = client.get("/health")
+                assert after.status_code == 200
+                for answer in (ready, health, down, after):
+                    assert SECRET not in answer.text
+        assert SECRET not in caplog.text
+        assert "_StoreComponent ready() raised StoreUnavailable" in caplog.text
+    finally:
+        _Pinged.reset()
+
+
+def test_a_hung_store_ping_times_out():  # Review Focus 2
+    _Pinged.reset()
+    try:
+        with STORES.add("pinged", _Pinged):
+            mcp = QuickMCP(
+                "t",
+                environ={"STORE_ENGINE": "pinged"},
+                components=[HealthComponent(ready_timeout=0.2, ready_ttl=0)],
+            )
+            with TestClient(mcp.server.http_app()) as client:
+                _Pinged.hang = True
+                began = time.monotonic()
+                answer = client.get("/ready")
+                assert time.monotonic() - began < 2
+        assert answer.status_code == 503
+        assert answer.json()["components"]["store"] == {
+            "status": "failed",
+            "detail": "timed out after 0.2s",
+        }
+    finally:
+        _Pinged.reset()
+
+
+def test_a_memory_store_reports_no_readiness():
+    assert anyio.run(_StoreComponent().ready, StoreSettings()) is None
+    with TestClient(QuickMCP("t", environ={}).server.http_app()) as client:
+        answer = client.get("/ready")
+    assert (answer.status_code, answer.json()) == (
+        200,
+        {"status": "ok", "components": {}},
+    )
+
+
+def test_a_redis_store_is_ready_by_a_ping(engine_name, store_environ):  # HLT-10
+    mcp = QuickMCP(
+        f"t{uuid4().hex[:12]}",
+        environ=store_environ,
+        components=[HealthComponent(ready_ttl=0)],
+    )
+    with TestClient(mcp.server.http_app()) as client:
+        answer = client.get("/ready")
+    assert answer.status_code == 200
+    got = answer.json()["components"]
+    if engine_name == "memory":
+        assert "store" not in got
+    else:
+        assert got["store"] == {"status": "ok", "detail": None}
