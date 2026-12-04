@@ -114,15 +114,30 @@ def test_a_bad_argument_is_a_value_error(kwargs, message):
 
 
 def test_there_is_no_tasks_section_and_no_tasks_env(tmp_path):
-    mcp = QuickMCP(
-        "t",
-        components=[TasksComponent()],
-        environ={
-            "TASKS_CONCURRENCY": "1",
-            "TASKS_URL": "redis://example.com:6379/0",
-            "TASKS_NAME": "n",
-        },
-    )
+    with pytest.raises(ConfigError) as removed:
+        QuickMCP(
+            "t",
+            components=[TasksComponent()],
+            environ={
+                "TASKS_CONCURRENCY": "1",
+                "TASKS_URL": f"redis://{REDIS_HOST_NAME}:6379/0",
+                "TASKS_NAME": "n",
+            },
+        )
+    text = str(removed.value)
+    lines = [
+        "  the environment (env TASKS_URL): no item reads it any more; "
+        "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)",
+        "  the environment (env TASKS_NAME): no item reads it any more; "
+        "Docket is named <store prefix>-tasks (STORE_PREFIX)",
+        "  the environment (env TASKS_CONCURRENCY): no item reads it any more; "
+        "pass TasksComponent(concurrency=...) in code",
+    ]
+    positions = [text.index(line) for line in lines]
+    assert positions == sorted(positions)
+    assert REDIS_HOST_NAME not in text
+
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={})
     s = settings_of(mcp)
     assert (s.url, s.name, s.concurrency) == ("memory://", "t-tasks", 10)
     assert not hasattr(mcp.config, "tasks")

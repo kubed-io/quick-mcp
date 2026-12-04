@@ -104,12 +104,6 @@ def _check_hooks(keys: Iterable[object], what: str) -> frozenset[str]:
     return frozenset(checked)
 
 
-class _Top(Config):
-    """The top of the composed config: frozen, whatever the root section says."""
-
-    model_config = ConfigDict(frozen=True)
-
-
 def _check_key(key: object) -> None:
     if not isinstance(key, str):
         raise TypeError(f"A config key must be a str, got a {type(key).__qualname__}")
@@ -221,6 +215,20 @@ def Field(
     if default is _UNSET:
         return _PydanticField(**kwargs)
     return _PydanticField(default, **kwargs)
+
+
+class _Top(Config):
+    """The top of the composed config: frozen, whatever the root section says, and
+    holding the config's own items, which no section supplies."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
+        "stdio",
+        doc="The transport FastMCP serves on.",
+        env="TRANSPORT",
+        arg="--transport",
+    )
 
 
 class NoDecode:
@@ -661,22 +669,34 @@ def _is_hooked(item: _Item, hooked: AbstractSet[str]) -> bool:
     return item.loc[0] in hooked
 
 
+def _is_top(item: _Item) -> bool:
+    """Whether an item is one of the config's own, a field of ``_Top``."""
+    return len(item.loc) == 1 and item.loc[0] in _Top.model_fields
+
+
 def _check_names(
     items: Iterable[_Item], hooked: AbstractSet[str] = frozenset()
 ) -> None:
     """Refuse a malformed name, one of quick-mcp's own, or one declared twice.
 
-    The items under a hooked key are skipped: their names are never read. A name
-    declared twice where one side is under a built-in's key says to hook that
-    built-in, which takes its names out of the check.
+    The items under a hooked key are skipped, as their names are never read, but
+    for one check: the config's own items' names, composed first, are taken whatever
+    is hooked, so a hooked item declaring one is still refused. A name declared twice
+    where one side is under a built-in's key says to hook that built-in, which takes
+    its names out of the check. Where one side is the config's own item, which no
+    hook supplies, it says to drop the other's name instead.
     """
     builtins = _builtin_keys()
     declared: dict[tuple[str, str], _Item] = {}
     for item in items:
-        if _is_hooked(item, hooked):
-            continue
+        skipped = _is_hooked(item, hooked)
         for kind, name in (("env", item.env), ("arg", item.arg)):
             if name is None:
+                continue
+            if skipped:
+                taken = declared.get((kind, name)) if isinstance(name, str) else None
+                if taken is not None and _is_top(taken):
+                    _refuse_clash(kind, name, taken, item, builtins)
                 continue
             if kind == "arg" and not (isinstance(name, str) and _FLAG.fullmatch(name)):
                 raise TypeError(
@@ -697,19 +717,29 @@ def _check_names(
                 )
             first = declared.setdefault((kind, name), item)
             if first.path != item.path:
-                built_in = next(
-                    (i.loc[0] for i in (first, item) if i.loc[0] in builtins), None
-                )
-                hint = (
-                    ""
-                    if built_in is None
-                    else "; to keep your own, hook the built-in: "
-                    f"hooks={{{built_in!r}: ...}}"
-                )
-                raise ValueError(
-                    f"The {_NAME_KIND[kind]} {name!r} is declared by both {first.path} "
-                    f"and {item.path}{hint}"
-                )
+                _refuse_clash(kind, name, first, item, builtins)
+
+
+def _refuse_clash(
+    kind: str, name: str, first: _Item, item: _Item, builtins: Sequence[str]
+) -> typing.NoReturn:
+    """Raise for a name declared by both items, with a hint at how to settle it."""
+    top = next((i for i in (first, item) if _is_top(i)), None)
+    built_in = next((i.loc[0] for i in (first, item) if i.loc[0] in builtins), None)
+    if top is not None:
+        other = item if top is first else first
+        hint = (
+            f"; the top-level item {top.path} takes no hook: drop "
+            f"{other.path}'s {kind}={name!r}"
+        )
+    elif built_in is None:
+        hint = ""
+    else:
+        hint = f"; to keep your own, hook the built-in: hooks={{{built_in!r}: ...}}"
+    raise ValueError(
+        f"The {_NAME_KIND[kind]} {name!r} is declared by both {first.path} "
+        f"and {item.path}{hint}"
+    )
 
 
 def _check_held(held_in: dict[type, str], direct: set[type]) -> None:
@@ -802,6 +832,22 @@ def _compose(
         _check_strict(cls, "the root section" if key is None else key, seen)
 
     root = held.get(None)
+    for name in _Top.model_fields:
+        if root is not None and name in root.model_fields:
+            raise ValueError(
+                f"The key {name!r} is a field of the root section "
+                f"{root.__qualname__}, and the config's own item {name}"
+            )
+        if root is not None and hasattr(root, name):
+            raise ValueError(
+                f"The key {name!r} is an attribute of the root section "
+                f"{root.__qualname__}, and the config's own item {name}"
+            )
+        if name in held:
+            raise ValueError(
+                f"The key {name!r} is the config's own item {name}, and the key of "
+                f"{held[name].__qualname__}"
+            )
     fields: dict[str, Any] = {}
     for key, cls in held.items():
         if key is None:
@@ -1204,6 +1250,34 @@ def _named_layer(
         data = _merge(data, _nest(item.loc, value))
     names = tuple((item.loc, name) for _, item, name, _ in decoded)
     return _Layer(kind, data, names), errors
+
+
+# The env vars a config no longer reads, each with what replaced it (CFG-21).
+_REMOVED_ENV: dict[str, str] = {
+    "STORE_URL": "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)",
+    "TASKS_URL": "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)",
+    "TASKS_NAME": "Docket is named <store prefix>-tasks (STORE_PREFIX)",
+    "TASKS_CONCURRENCY": "pass TasksComponent(concurrency=...) in code",
+    "TASKS_CHECK_INTERVAL": "pass TasksComponent(check_interval=...) in code",
+    "TASKS_EXECUTION_TTL": "pass TasksComponent(execution_ttl=...) in code",
+    "TASKS_ENCRYPTION_KEY": "pass TasksComponent(encryption_key=...) in code",
+}
+
+
+def _removed_env(items: Sequence[_Item], environ: Mapping[str, str]) -> list[str]:
+    """One line for each removed env var that is set, not blank, and that no read
+    item declares: it names the variable and what replaced it, never the value.
+
+    ``items`` are the items whose names are read, so one under a hooked key, which
+    is never read, keeps no removed name.
+    """
+    declared = {item.env for item in items}
+    return [
+        f"  the environment ({Source('env', name)}): no item reads it any more; "
+        f"{replacement}"
+        for name, replacement in _REMOVED_ENV.items()
+        if not _blank(environ.get(name)) and name not in declared
+    ]
 
 
 def _read_env(
@@ -1722,19 +1796,21 @@ def _load(
     rest, as are the values of a default model instance a source merges over, so a
     validator that isn't idempotent runs twice on them.
 
-    ``hooks`` maps a built-in's key, ``serving``, ``telemetry``, ``delivery``,
-    ``logging``, ``openapi``, ``health`` or ``store``, to a callable that supplies that
-    section from the server's own config. A hooked key is left out of every source: its
-    env vars aren't read, its flags aren't parsed, so passing one is an unknown flag,
-    and the entries under it in the file or in ``values`` are dropped. It loads at its
-    defaults, so a hooked section's every field needs a default, since its own sources
-    aren't read, and its names aren't checked against the server's. Once the config
-    validates, the hooks run in built-in order, each given that config, and each must
-    return an instance of the class holding the key. Each result is validated again as
-    its own class, its errors reported together under ``<key>.<path> (hook)``, and then
-    the whole config is validated again with each validated section in place, so a root
-    validator sees the hooked values and runs twice. Every leaf under a hooked key has
-    the source ``hook``. A hook that raises propagates as it is.
+    ``hooks`` maps a built-in's key, ``server``, ``telemetry``, ``delivery``,
+    ``logging``, ``openapi``, ``health``, ``redis`` or ``store``, to a callable that
+    supplies that section from the server's own config. ``transport`` is the config's
+    own item, which no hook supplies. An env var the config no longer reads, which no
+    item declares, is a load error naming what replaced it. A hooked key is left out of
+    every source: its env vars aren't read, its flags aren't parsed, so passing one is
+    an unknown flag, and the entries under it in the file or in ``values`` are dropped.
+    It loads at its defaults, so a hooked section's every field needs a default, since
+    its own sources aren't read, and its names aren't checked against the server's. Once
+    the config validates, the hooks run in built-in order, each given that config, and
+    each must return an instance of the class holding the key. Each result is validated
+    again as its own class, its errors reported together under ``<key>.<path> (hook)``,
+    and then the whole config is validated again with each validated section in place,
+    so a root validator sees the hooked values and runs twice. Every leaf under a hooked
+    key has the source ``hook``. A hook that raises propagates as it is.
 
     Raises:
         TypeError: ``values`` isn't a mapping or section instances, ``values`` is
@@ -1790,7 +1866,7 @@ def _load(
                 for index, raw in sorted(flags.items())
             ),
         )
-        lines += env_errors + arg_errors
+        lines += env_errors + _removed_env(read, environ) + arg_errors
         layers += [layer for layer in (env, arg) if layer.names]
 
     layers, shape_errors = _check_shapes(items, layers)
@@ -2005,7 +2081,7 @@ def _unread(composition: _Composition, hooked: AbstractSet[str]) -> frozenset[ty
     return frozenset(under - read)
 
 
-_BAD_HOOKED = "hooked= takes an iterable of built-in keys, such as ['serving']"
+_BAD_HOOKED = "hooked= takes an iterable of built-in keys, such as ['server']"
 
 
 def config_schema(

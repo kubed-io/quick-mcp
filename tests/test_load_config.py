@@ -14,16 +14,20 @@ import kubed.mcp._config
 from kubed.mcp import (
     Component,
     Config,
+    ConfigError,
     Field,
     LoadedConfig,
     QuickMCP,
-    ServingSettings,
+    ServerSettings,
     Source,
+    StoreSettings,
     config,
     load_config,
 )
 
 pytestmark = pytest.mark.unit
+
+CACHE_HOST = "cache.example.com"
 
 
 @config()
@@ -48,7 +52,7 @@ class Keeper(Component):
 
 
 def to_one(c: Config) -> BaseModel:
-    return ServingSettings(port=1)
+    return ServerSettings(port=1)
 
 
 def every_source(f):
@@ -57,7 +61,7 @@ def every_source(f):
         "components": [Keeper()],
         "argv": ["--cache-url", "s://"],
         "environ": {"CONFIG_FILE": str(f), "KB_NAME": "env"},
-        "hooks": {"serving": to_one},
+        "hooks": {"server": to_one},
     }
 
 
@@ -74,12 +78,12 @@ def test_load_config_gives_the_config_and_its_sources() -> None:
     assert (loaded.config.name, loaded.config.cache.url) == ("env", "s://")
     assert loaded.sources["name"] == Source("env", "KB_NAME")
     assert loaded.sources["cache.url"] == Source("arg", "--cache-url")
-    assert loaded.sources["serving.port"] == Source("default")
+    assert loaded.sources["server.port"] == Source("default")
 
 
 def test_load_config_takes_hooks_and_values_in_code() -> None:
-    hooked = load_config(hooks={"serving": to_one}, environ={})
-    assert hooked.sources["serving.port"] == Source("hook")
+    hooked = load_config(hooks={"server": to_one}, environ={})
+    assert hooked.sources["server.port"] == Source("hook")
     assert load_config(sections=[Root], config={"name": "c"}).sources["name"] == Source(
         "code"
     )
@@ -138,7 +142,7 @@ async def test_a_load_passed_in_is_the_load_quick_mcp_does(tmp_path, caplog) -> 
                 pass
     assert outside.config.model_dump() == inside.config.model_dump()
     assert dict(outside.config_sources) == dict(inside.config_sources)
-    paths = ("title", "name", "cache.url", "serving.port", "delivery.via")
+    paths = ("title", "name", "cache.url", "server.port", "delivery.via")
     assert [outside.config_sources[p] for p in paths] == [
         Source("file", str(f)),
         Source("env", "KB_NAME"),
@@ -277,7 +281,7 @@ def test_a_load_builds_one_server() -> None:
 
 def test_quick_mcp_takes_none_for_sections_and_components() -> None:
     mcp = QuickMCP("t", sections=None, components=None, environ={})
-    assert isinstance(mcp.config.serving, ServingSettings)
+    assert isinstance(mcp.config.server, ServerSettings)
 
 
 def test_a_register_that_raises_leaves_the_load_claimed() -> None:
@@ -301,3 +305,94 @@ def test_a_refused_header_prefix_leaves_the_load_unbuilt() -> None:
     with pytest.raises(ValueError, match="header-name token"):
         QuickMCP("t", loaded=loaded, header_prefix="bad prefix")
     assert QuickMCP("t", loaded=loaded).config is loaded.config
+
+
+@pytest.mark.parametrize(
+    ("name", "replacement"),
+    [
+        ("STORE_URL", "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"),
+        ("TASKS_URL", "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)"),
+        ("TASKS_NAME", "Docket is named <store prefix>-tasks (STORE_PREFIX)"),
+        ("TASKS_CONCURRENCY", "pass TasksComponent(concurrency=...) in code"),
+        ("TASKS_CHECK_INTERVAL", "pass TasksComponent(check_interval=...) in code"),
+        ("TASKS_EXECUTION_TTL", "pass TasksComponent(execution_ttl=...) in code"),
+        ("TASKS_ENCRYPTION_KEY", "pass TasksComponent(encryption_key=...) in code"),
+    ],
+)
+def test_a_removed_variable_fails_the_load_naming_its_replacement(
+    name: str, replacement: str
+) -> None:  # CFG-21
+    with pytest.raises(ConfigError) as raised:
+        load_config(environ={name: "1"})
+    line = f"  the environment (env {name}): no item reads it any more; {replacement}"
+    assert line in str(raised.value)
+
+
+def test_every_removed_variable_is_reported_together() -> None:  # CFG-21
+    with pytest.raises(ConfigError) as raised:
+        load_config(environ={"STORE_URL": "1", "TASKS_NAME": "n", "PORT": "x"})
+    text = str(raised.value)
+    store = text.index("(env STORE_URL)")
+    tasks = text.index("(env TASKS_NAME)")
+    port = text.index("server.port (env PORT)")
+    assert store < tasks < port
+
+
+def test_a_removed_variable_never_shows_its_value() -> None:  # Review Focus 5
+    with pytest.raises(ConfigError) as raised:
+        load_config(
+            environ={
+                "TASKS_ENCRYPTION_KEY": "s3cret",
+                "STORE_URL": f"redis://u:s3cret@{CACHE_HOST}:6379/0",
+            }
+        )
+    text = str(raised.value)
+    assert "TASKS_ENCRYPTION_KEY" in text
+    assert "s3cret" not in text
+    assert CACHE_HOST not in text
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [
+        {"STORE_URL": ""},
+        {"STORE_URL": "  "},
+        {"TASKS_OTHER": "1", "OPENAPI_TITLE": "t"},
+    ],
+)
+def test_a_blank_or_unrelated_variable_is_ignored(environ: dict[str, str]) -> None:
+    load_config(environ=environ)  # Review Focus 4
+
+
+def test_a_removed_name_a_server_still_declares_is_read() -> None:
+    @config("legacy")
+    class Legacy(Config):
+        url: str | None = Field(None, env="TASKS_URL")
+
+    loaded = load_config(sections=[Legacy], environ={"TASKS_URL": "x"})
+    assert loaded.config.legacy.url == "x"
+
+
+def test_a_removed_name_a_hooked_section_declares_is_still_refused() -> None:
+    @config("store")
+    class S(StoreSettings):
+        url: str | None = Field(None, env="STORE_URL")
+
+    with pytest.raises(ConfigError) as raised:
+        QuickMCP(
+            "t",
+            sections=[S],
+            hooks={"store": lambda c: S()},
+            environ={"STORE_URL": "redis://x"},
+        )
+    text = str(raised.value)
+    assert (
+        "  the environment (env STORE_URL): no item reads it any more; "
+        "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"
+    ) in text.splitlines()
+    assert "redis://x" not in text
+
+
+def test_a_config_in_code_checks_no_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STORE_URL", "x")
+    load_config(config={})

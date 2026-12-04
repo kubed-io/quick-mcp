@@ -72,11 +72,11 @@ async def test_the_config_schema_has_the_components_sections():
 
 async def test_the_schema_of_a_hooked_section_has_no_names():
     mcp = QuickMCP(
-        "t", environ={}, hooks={"serving": lambda c: c.serving.__class__(port=9)}
+        "t", environ={}, hooks={"server": lambda c: c.server.__class__(port=9)}
     )
     async with asgi_server(mcp.server) as running, running.http_client() as http:
         schema = (await http.get("/config.schema.json")).json()
-    port = schema["$defs"]["ServingSettings"]["properties"]["port"]
+    port = schema["$defs"]["ServerSettings"]["properties"]["port"]
     assert "env" not in port
     assert "env" in schema["$defs"]["TelemetrySettings"]["properties"]["otel"]
 

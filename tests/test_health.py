@@ -314,10 +314,10 @@ def test_telemetry_names_the_signals_that_are_on(
     assert got == {"signals": ["otel"]}
 
 
-def test_serving_and_delivery_report_nothing() -> None:
+def test_server_and_delivery_report_nothing() -> None:
     with TestClient(_server().server.http_app()) as client:
         components = client.get("/health").json()["components"]
-    assert "serving" not in components
+    assert "server" not in components
     assert "delivery" not in components
 
 

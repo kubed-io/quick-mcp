@@ -121,7 +121,7 @@ OWN = {
         "Readiness",
         "RedisSettings",
         "Refused",
-        "ServingSettings",
+        "ServerSettings",
         "Source",
         "StoreSettings",
         "TelemetrySettings",
@@ -227,7 +227,7 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import telemetry",
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
-        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServingSettings, StoreSettings",
+        "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServerSettings, StoreSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
