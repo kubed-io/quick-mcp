@@ -257,12 +257,16 @@ class _LoggingComponent(Component):
         mcp.singleton(Logs, instance=LOGS)
 
 
+_DOCUMENT_PATHS = frozenset({"/openapi.yaml", "/openapi.json", "/config.schema.json"})
+
+
 class _OpenAPIComponent(Component):
     """The ``OpenAPI`` singleton, and with ``server.openapi`` the public routes that
     serve the document and the config schema. It has no section: ``register`` keeps the
     switch for ``start``, which warns, once per path, of a route served with
-    ``custom_route`` that the document leaves out (OAS-5). Off, it warns nothing. Its
-    ``name`` keeps its health key ``openapi``.
+    ``custom_route`` that the document leaves out (OAS-5), after refusing a route
+    another part serves on one of its paths (OAS-11). Off, it checks and warns nothing.
+    Its ``name`` keeps its health key ``openapi``.
     """
 
     name = "openapi"
@@ -271,6 +275,7 @@ class _OpenAPIComponent(Component):
         self._mcp: QuickMCP | None = None
         self._on = False
         self._warned: set[str] = set()
+        self._owned: list[Any] = []
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from .openapi import OpenAPI, _declare, _yaml
@@ -328,12 +333,20 @@ class _OpenAPIComponent(Component):
             response_media_type="application/schema+json",
             public=True,
         )
+        self._owned = [openapi_yaml, openapi_json, config_schema_json]
 
     async def start(self, section: BaseModel | None) -> None:
         if self._mcp is None or not self._on:
             return
-        from .openapi import _unlisted
+        from .openapi import _refuse_served_twice, _unlisted
 
+        _refuse_served_twice(
+            self._mcp,
+            _DOCUMENT_PATHS,
+            self._owned,
+            "openapi",
+            "; set server.openapi false (OPENAPI=false) to serve your own",
+        )
         for methods, path in _unlisted(self._mcp):
             if path in self._warned:
                 continue

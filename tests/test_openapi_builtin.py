@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import logging
+import re
 
 import pytest
 import yaml
@@ -14,6 +15,7 @@ from fastmcp.utilities.tests import asgi_server
 from openapi_spec_validator import validate
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.testclient import TestClient
 from test_openapi import KEY, flows_server
 
 from kubed.mcp import (
@@ -169,6 +171,57 @@ async def test_a_server_serving_its_own_document_restates_openapi_false(caplog):
     assert on.config.server.openapi is True
     assert on.config_sources["server.openapi"] == Source("env", "OPENAPI")
     assert "/openapi.json" in (await OpenAPI(on).document())["paths"]
+
+
+def _refusal(path: str) -> str:
+    return (
+        f"route GET {path} is served twice: the openapi built-in owns it; "
+        "set server.openapi false (OPENAPI=false) to serve your own"
+    )
+
+
+@pytest.mark.parametrize("include_in_schema", [True, False])
+@pytest.mark.parametrize(
+    "path", ["/openapi.yaml", "/openapi.json", "/config.schema.json"]
+)
+def test_a_route_on_a_document_path_fails_the_start(path, include_in_schema):
+    mcp = QuickMCP("t", environ={})
+
+    @mcp.custom_route(path, methods=["GET"], include_in_schema=include_in_schema)
+    async def mine(request: Request) -> Response:
+        raise AssertionError
+
+    with (
+        pytest.raises(ValueError) as caught,
+        TestClient(mcp.server.http_app()),
+    ):
+        pass
+    assert str(caught.value) == _refusal(path)
+
+
+def test_a_server_serving_its_own_document_with_openapi_on_fails_the_start():
+    mcp = QuickMCP("t", sections=[OwnDocument], environ={"OPENAPI": "true"})
+
+    @mcp.custom_route("/openapi.yaml", methods=["GET"])
+    async def mine(request: Request) -> Response:
+        raise AssertionError
+
+    with (
+        pytest.raises(ValueError, match=re.escape(_refusal("/openapi.yaml"))),
+        TestClient(mcp.server.http_app()),
+    ):
+        pass
+
+
+def test_declaring_a_route_on_a_document_path_fails_when_declared():
+    mcp = QuickMCP("t", environ={})
+    with pytest.raises(
+        ValueError, match=re.escape("route GET /openapi.yaml is declared twice")
+    ):
+
+        @mcp.route("GET", "/openapi.yaml")
+        async def mine(request: Request) -> Response:
+            raise AssertionError
 
 
 async def test_a_plain_route_is_warned_once(caplog):

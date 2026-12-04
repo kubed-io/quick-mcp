@@ -6,7 +6,7 @@ import copy
 import inspect
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
@@ -140,10 +140,31 @@ def _declare(
     return fn
 
 
+def _refuse_served_twice(
+    mcp: QuickMCP,
+    paths: Collection[str],
+    owned: Sequence[Any],
+    owner: str,
+    hint: str = "",
+) -> None:
+    """Raise ``ValueError`` for a route on ``paths`` that ``owned`` does not hold."""
+    # One of the two places quick-mcp touches FastMCP's private list; `_unlisted` is the
+    # other.
+    for route in getattr(mcp.server, "_additional_http_routes", ()):
+        path = getattr(route, "path", None)
+        if path in paths and getattr(route, "endpoint", None) not in owned:
+            methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
+            method = methods[0] if methods else "GET"
+            raise ValueError(
+                f"route {method} {path} is served twice: "
+                f"the {owner} built-in owns it{hint}"
+            )
+
+
 def _unlisted(mcp: QuickMCP) -> list[tuple[str, str]]:
     """``(methods, path)`` of each schema-listed HTTP route no ``route`` declared."""
     held = {r.endpoint for r in mcp._routes.routes}
-    # The second place quick-mcp touches FastMCP's private list.
+    # The other place quick-mcp touches FastMCP's private list.
     return [
         # Starlette adds HEAD to a GET route; it isn't a method the route declared.
         (", ".join(sorted(set(route.methods or ()) - {"HEAD"})), route.path)
