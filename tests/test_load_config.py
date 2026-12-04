@@ -317,6 +317,13 @@ def test_a_refused_header_prefix_leaves_the_load_unbuilt() -> None:
         ("TASKS_CHECK_INTERVAL", "pass TasksComponent(check_interval=...) in code"),
         ("TASKS_EXECUTION_TTL", "pass TasksComponent(execution_ttl=...) in code"),
         ("TASKS_ENCRYPTION_KEY", "pass TasksComponent(encryption_key=...) in code"),
+        ("OPENAPI_ENABLED", "set server.openapi (OPENAPI)"),
+        ("OPENAPI_TITLE", "the document's title is the server's name"),
+        (
+            "OPENAPI_DESCRIPTION",
+            "the document's description is the distribution's summary",
+        ),
+        ("OPENAPI_SERVERS", "call mcp.openapi_servers(...) in code"),
     ],
 )
 def test_a_removed_variable_fails_the_load_naming_its_replacement(
@@ -352,12 +359,31 @@ def test_a_removed_variable_never_shows_its_value() -> None:  # Review Focus 5
     assert CACHE_HOST not in text
 
 
+def test_a_removed_openapi_variable_never_shows_its_value() -> None:  # CFG-21
+    with pytest.raises(ConfigError) as raised:
+        load_config(
+            environ={
+                "OPENAPI_SERVERS": f'[{{"url": "https://{CACHE_HOST}/api"}}]',
+                "OPENAPI_TITLE": "Secret title",
+            }
+        )
+    text = str(raised.value)
+    assert "(env OPENAPI_SERVERS)" in text
+    assert "(env OPENAPI_TITLE)" in text
+    assert CACHE_HOST not in text
+    assert "Secret title" not in text
+
+
+def test_the_openapi_switch_is_read_not_refused() -> None:  # CFG-21
+    assert load_config(environ={"OPENAPI": "false"}).config.server.openapi is False
+
+
 @pytest.mark.parametrize(
     "environ",
     [
         {"STORE_URL": ""},
         {"STORE_URL": "  "},
-        {"TASKS_OTHER": "1", "OPENAPI_TITLE": "t"},
+        {"TASKS_OTHER": "1", "OPENAPI_OTHER": "t"},
     ],
 )
 def test_a_blank_or_unrelated_variable_is_ignored(environ: dict[str, str]) -> None:

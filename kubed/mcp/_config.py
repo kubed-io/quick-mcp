@@ -1261,6 +1261,10 @@ _REMOVED_ENV: dict[str, str] = {
     "TASKS_CHECK_INTERVAL": "pass TasksComponent(check_interval=...) in code",
     "TASKS_EXECUTION_TTL": "pass TasksComponent(execution_ttl=...) in code",
     "TASKS_ENCRYPTION_KEY": "pass TasksComponent(encryption_key=...) in code",
+    "OPENAPI_ENABLED": "set server.openapi (OPENAPI)",
+    "OPENAPI_TITLE": "the document's title is the server's name",
+    "OPENAPI_DESCRIPTION": "the document's description is the distribution's summary",
+    "OPENAPI_SERVERS": "call mcp.openapi_servers(...) in code",
 }
 
 
