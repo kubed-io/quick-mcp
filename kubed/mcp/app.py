@@ -37,7 +37,7 @@ from ._builtins import (
     StoreSettings,
     _builtin_components,
 )
-from ._config import Config, LoadedConfig, Source, load_config
+from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._shutdown import _listen_ender, _stop_hook
 from .components import Component, _start_all, _stop_all, _what
@@ -1012,7 +1012,7 @@ class QuickMCP:
         if not LOGS._full:  # the Cli's setup, when there was one, stands
             LOGS._setup(logs, replace_root=False)
         with _sigterm_unwinds():
-            self._serve(self._config.transport, server, http_options)
+            self._serve(cast(_Top, self._config).transport, server, http_options)
 
     def _serve(
         self, transport: str, server: ServerSettings, http_options: dict[str, Any]

@@ -211,18 +211,20 @@ def _seconds(name: str, value: object, *, zero: bool) -> float:
         raise ValueError(
             f"{name}= takes a number of seconds, got {type(value).__name__}"
         )
-    # NaN fails every comparison; inf is not finite; a huge int overflows isfinite.
-    try:
-        bad = not math.isfinite(value) or (value < 0 if zero else value <= 0)
-    except OverflowError:
-        bad = True
-    if bad:
+    # The first line catches NaN (it fails every comparison) and a value under the
+    # bound, -inf and a huge negative int included; the second catches +inf.
+    # Comparisons never overflow, even on a huge int.
+    if not (value >= 0 if zero else value > 0) or value == math.inf:
         bound = "0 or more" if zero else "above 0"
         raise ValueError(
             f"{name}= must be a finite number of seconds"
             f"{',' if zero else ''} {bound}, got {value!r}"
         )
-    return float(value)
+    # Past the bound but too big to hold: an int past a float.
+    try:
+        return float(value)
+    except OverflowError:
+        raise ValueError(f"{name}= is too large, got {value!r}") from None
 
 
 class HealthComponent(Component):

@@ -301,13 +301,21 @@ def test_the_defaults_are_5_and_2() -> None:  # HLT-9
         ({"ready_ttl": True}, "ready_ttl= takes a number of seconds, got bool"),
         (
             {"ready_timeout": 10**400},
-            "ready_timeout= must be a finite number of seconds above 0, "
-            f"got {10**400!r}",
+            f"ready_timeout= is too large, got {10**400!r}",
         ),
         (
             {"ready_ttl": 10**400},
+            f"ready_ttl= is too large, got {10**400!r}",
+        ),
+        (
+            {"ready_timeout": -(10**400)},
+            "ready_timeout= must be a finite number of seconds above 0, "
+            f"got {-(10**400)!r}",
+        ),
+        (
+            {"ready_ttl": -(10**400)},
             "ready_ttl= must be a finite number of seconds, 0 or more, "
-            f"got {10**400!r}",
+            f"got {-(10**400)!r}",
         ),
     ],
 )

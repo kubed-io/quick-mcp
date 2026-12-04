@@ -378,7 +378,7 @@ async def test_store_prefix_is_the_servers_base():  # STO-21
         assert (await client.call_tool("channel", {})).data == "base:bus:t"
 
 
-async def test_the_store_closes_at_shutdown_and_is_built_again(store_environ, engine):
+async def test_the_store_is_built_again_after_a_restart(store_environ, engine):
     name = f"t{uuid4().hex[:12]}"
     mcp = QuickMCP(name, environ=store_environ)
     stores: list[Store] = []

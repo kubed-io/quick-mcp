@@ -34,13 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING:** `store.url` and `STORE_URL` are replaced by `store.engine` (`STORE_ENGINE`, `memory` or `redis`) and the `redis` section; the `rediss` engine is gone, TLS is `redis.ssl`.
-- **BREAKING:** `Store(...)` and `Bus(...)` take an `Engine`, not a URL, and `Engine` is now built by the container with `client()` and `subscriber()` in place of `schemes`, `closes` and `open(url)`, with `remote` (a redis-py engine, guarded and pinged at start) and `where` new: a distribution's `stores.mcp.kubed.io` entry changes with it.
-- **BREAKING:** the `tasks` section (`TasksSettings`), its `--tasks-*` flags and every `TASKS_*` variable are gone: `TasksComponent(concurrency=, check_interval=, execution_ttl=, encryption_key=)` sets them in code, the tasks always run on the store's engine (`memory`, or `redis.*` with `redis`; any other is refused), and Docket is named `<prefix>-tasks`.
 - **BREAKING:** `serving:` is `server:`, and `serving.transport` is the top-level `transport` (still `stdio` by default): a server that restated it as `http` drops that, and its image sets `TRANSPORT=http`. `ServingSettings` is `ServerSettings`, and the hook key `serving` is `server`.
-- **BREAKING:** a leftover `STORE_URL` or `TASKS_*` variable fails the boot, naming what replaced it.
+- **BREAKING:** `store.url` and `STORE_URL` are replaced by `store.engine` (`STORE_ENGINE`, `memory` or `redis`) and the `redis` section, and a leftover `STORE_URL` fails the boot; the `rediss` engine is gone, TLS is `redis.ssl`.
 - **BREAKING:** the `openapi` section is `server.openapi` (`OPENAPI`, `--openapi`), a boolean; `OPENAPI_ENABLED`, `OPENAPI_TITLE`, `OPENAPI_DESCRIPTION` and `OPENAPI_SERVERS` are gone and fail the boot. `OpenAPISettings` and the hook key `openapi` are gone: hook `server`.
+- **BREAKING:** the `tasks` section (`TasksSettings`), its six `TASKS_*` variables and its `--tasks-*` flags are gone, and a leftover variable fails the boot: pass `TasksComponent(concurrency=, check_interval=, execution_ttl=, encryption_key=)`. Tasks always run on the store's engine, `memory` or `redis`, and Docket is named `<prefix>-tasks`.
 - **BREAKING:** the `health` section and its `HEALTH_*` variables are gone, and a leftover one fails the boot: pass `HealthComponent(ready_timeout=, ready_ttl=)` from `kubed.mcp.health` in `components=` to change the timings. `HealthSettings` and the hook key `health` are gone.
+- **BREAKING:** `Store(...)` and `Bus(...)` take an `Engine`, not a URL. A distribution's `stores.mcp.kubed.io` engine is built by the container and gives `client()` and `subscriber()`, `remote` and `where`, in place of `schemes`, `closes` and `open(url)`.
 
 ## [0.9.0] - 2026-12-03
 
