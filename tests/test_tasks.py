@@ -74,6 +74,7 @@ def test_the_arguments_have_their_defaults_and_set_in_code():
 
 
 _NOT_ABOVE_0 = "must be a finite number of seconds above 0, got"
+_TOO_LARGE = "is too large, got"
 _EMPTY_KEY = "encryption_key= is empty: pass None to leave the snapshots unencrypted"
 
 
@@ -93,10 +94,14 @@ _EMPTY_KEY = "encryption_key= is empty: pass None to leave the snapshots unencry
             "check_interval= takes a number of seconds, got bool",
         ),
         ({"execution_ttl": 0}, f"execution_ttl= {_NOT_ABOVE_0} 0"),
-        ({"execution_ttl": 1e15}, f"execution_ttl= {_NOT_ABOVE_0} 1000000000000000.0"),
+        ({"execution_ttl": 1e15}, f"execution_ttl= {_TOO_LARGE} 1000000000000000.0"),
         (
             {"check_interval": 10**400},
-            f"check_interval= {_NOT_ABOVE_0} {10**400!r}",
+            f"check_interval= {_TOO_LARGE} {10**400!r}",
+        ),
+        (
+            {"check_interval": -(10**400)},
+            f"check_interval= {_NOT_ABOVE_0} {-(10**400)!r}",
         ),
         (
             {"execution_ttl": None},

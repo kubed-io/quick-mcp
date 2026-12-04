@@ -320,17 +320,17 @@ def _seconds(name: str, value: object) -> float:
         raise ValueError(
             f"{name}= takes a number of seconds, got {type(value).__name__}"
         )
-    # NaN fails > 0; inf and a huge finite value overflow timedelta or float.
-    try:
-        ok = value > 0 and math.isfinite(value)
-        if ok:
-            timedelta(seconds=value)
-    except OverflowError:
-        ok = False
-    if not ok:
+    # The first line catches NaN (it fails every comparison) and 0 or less; the second
+    # catches inf. Comparisons never overflow, even on a huge int.
+    if not (value > 0) or value == math.inf:
         raise ValueError(
             f"{name}= must be a finite number of seconds above 0, got {value!r}"
         )
+    # Past the bound but too big to hold: a huge int, or a float past timedelta's days.
+    try:
+        timedelta(seconds=value)
+    except OverflowError:
+        raise ValueError(f"{name}= is too large, got {value!r}") from None
     return float(value)
 
 
