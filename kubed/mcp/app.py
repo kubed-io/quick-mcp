@@ -569,7 +569,7 @@ class QuickMCP:
         return model
 
     def openapi_servers(self, servers: Sequence[Mapping[str, Any]]) -> None:
-        """Gives the OpenAPI document its ``servers``, for a server mounted on a path.
+        """Gives the OpenAPI document its ``servers``, for a server under a path.
 
         ``servers`` is a list of OpenAPI server objects, each with a ``url``, such as
         ``[{"url": "/api"}]``. They are copied, and a second call replaces the first

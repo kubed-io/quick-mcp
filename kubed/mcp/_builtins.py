@@ -282,8 +282,11 @@ class _OpenAPIComponent(Component):
     """The ``OpenAPI`` singleton, and with ``server.openapi`` the public routes that
     serve the document and the config schema. It has no section: ``register`` keeps the
     switch for ``start``, which warns, once per path, of a route served with
-    ``custom_route`` that the document leaves out (OAS-5). Off, it warns nothing.
+    ``custom_route`` that the document leaves out (OAS-5). Off, it warns nothing. Its
+    ``name`` keeps its health key ``openapi``.
     """
+
+    name = "openapi"
 
     def __init__(self) -> None:
         self._mcp: QuickMCP | None = None

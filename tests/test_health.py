@@ -395,6 +395,18 @@ def test_a_key_is_never_a_raw_field_name() -> None:
     assert got["model_dump"] == {"n": 2}
 
 
+def test_the_built_ins_are_keyed_by_their_section_names() -> None:
+    mcp = QuickMCP("t", environ={})
+    doc = anyio.run(OpenAPI(mcp).document)
+    names = list(doc["components"]["schemas"]["HealthComponents"]["properties"])
+    assert names == [
+        "server", "telemetry", "delivery", "logging", "openapi", "health", "redis", "store",
+    ]
+    with TestClient(mcp.server.http_app()) as client:
+        got = client.get("/health").json()["components"]
+    assert "_OpenAPIComponent" not in got
+
+
 def test_a_component_may_set_its_name_per_instance() -> None:
     first, second = Unnamed(), Unnamed()
     first.name, second.name = "east", "west"
