@@ -33,16 +33,17 @@ This repo ships **a Python distribution and nothing else**: no image, no Kuberne
 
 ## Downstream projects
 
-Two kubed-io servers build on this package. The agent flow reads them from
+These kubed-io servers build on this package. The agent flow reads them from
 [`.github/downstream.json`](.github/downstream.json):
 
 | Repo | What it uses |
 | --- | --- |
 | [kubed-io/selenium-flow](https://github.com/kubed-io/selenium-flow) | the server base, `protocol`, `request`, `skills`, `plugins` and `auth` |
 | [kubed-io/mcp-kb](https://github.com/kubed-io/mcp-kb) | the server base, `protocol`, `skills` and `request` |
+| [kubed-io/hotline](https://github.com/kubed-io/hotline) | the server base and `telemetry`; its own `/health` moves to the built-in probes |
 
-A change to a public name reaches both. An epic's release candidates reach them through the agent
-flow: the first rc opens an "Upgrade `kubed-mcp`" issue in each, linked to the epic, whose agent
+A change to a public name reaches every one of them. An epic's release candidates reach them through
+the agent flow: the first rc opens an "Upgrade `kubed-mcp`" issue in each, linked to the epic, whose agent
 works against the rc and talks to the epic's. The final release tells each of those pull requests
 to move its pin. A merge to main releases at its pull request's `release:patch`, `release:minor`
 or `release:major` label (`publish.yml`); a pull request without one releases nothing.
@@ -70,7 +71,7 @@ or `release:major` label (`publish.yml`); a pull request without one releases no
   tags. Full rules in [CONTRIBUTING.md](CONTRIBUTING.md#the-changelog).
 - **A public name is a contract.** Servers import this package, so renaming, retyping or removing one
   is a breaking change. Adding an optional argument is safe.
-- **No backwards compatibility for its own sake.** There are two consumers, both ours: change both,
+- **No backwards compatibility for its own sake.** Every consumer is ours: change them all,
   and purge the old shape rather than carry it.
 - `.github/zizmor.yml` records *why* each relaxed rule is relaxed. An ignore without a reason does
   not belong there.
