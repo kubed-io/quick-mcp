@@ -204,7 +204,7 @@ print(json.dumps({{
 """
 
 
-# What importing kubed.mcp loads, and all of it: the six modules of its eager imports.
+# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the six modules of kubed.mcp's eager imports.
 LIGHT = {
     "loaded": [
         "kubed.mcp._builtins",
