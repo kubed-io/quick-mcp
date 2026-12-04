@@ -252,15 +252,9 @@ class HealthComponent(Component):
         # A route another part put on a probe's path would be shadowed: refuse the boot.
         if self._mcp is None:
             return
-        for route in getattr(self._mcp.server, "_additional_http_routes", ()):
-            path = getattr(route, "path", None)
-            if path in _PROBES and getattr(route, "endpoint", None) not in self._owned:
-                methods = sorted(set(getattr(route, "methods", None) or ()) - {"HEAD"})
-                methods = methods or ["GET"]
-                raise ValueError(
-                    f"route {methods[0]} {path} is served twice: "
-                    "the health built-in owns it"
-                )
+        from .openapi import _refuse_served_twice
+
+        _refuse_served_twice(self._mcp, _PROBES, self._owned, "health")
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from starlette.responses import JSONResponse, Response
