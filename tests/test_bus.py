@@ -320,7 +320,7 @@ async def test_a_lost_connection_is_store_unavailable(bus, engine, monkeypatch, 
 
 
 class _Remote(Engine):
-    """A remote engine with no client of its own: for the guard, or with `subscriber` patched."""
+    """A remote engine with no client of its own: for the guard, or with ``subscriber`` patched."""
 
     remote = True
 
