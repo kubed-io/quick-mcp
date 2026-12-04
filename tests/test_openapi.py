@@ -285,7 +285,7 @@ async def test_a_route_naming_an_unknown_tool_fails_the_build():
 
 
 async def test_paths_are_sorted_and_head_is_not_described():
-    mcp = QuickMCP("t", environ={"OPENAPI_ENABLED": "false"})
+    mcp = QuickMCP("t", environ={"OPENAPI": "false"})
     mcp.route("GET", "/b")(handler)
     mcp.route("GET", "/a")(_third)
     doc = await built(mcp)
@@ -390,7 +390,7 @@ async def test_twin_names_are_written():
 
 
 async def test_a_route_left_out_of_the_schema_is_not_described():
-    mcp = QuickMCP("t", environ={"OPENAPI_ENABLED": "false"})
+    mcp = QuickMCP("t", environ={"OPENAPI": "false"})
     mcp.route("GET", "/x", include_in_schema=False)(handler)
     assert "/x" not in (await built(mcp))["paths"]
 

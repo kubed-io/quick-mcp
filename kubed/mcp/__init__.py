@@ -8,7 +8,7 @@ request's headers and query in ``kubed.mcp.request``.
 
 Every name but ``Component``, ``Config``, ``ConfigError``, ``DeliverySettings``,
 ``Field``, ``HealthSettings``, ``LoadedConfig``, ``LoggingSettings``, ``Logs``,
-``NoDecode``, ``OpenAPISettings``, ``Readiness``, ``RedisSettings``,
+``NoDecode``, ``Readiness``, ``RedisSettings``,
 ``ServerSettings``, ``Source``, ``StoreSettings``, ``TelemetrySettings``, ``config``,
 ``config_schema`` and ``load_config`` resolves on first use, so importing ``kubed.mcp``
 loads no FastMCP until one of them is used, and a config module can declare its sections
@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING
 from ._builtins import (
     DeliverySettings,
     HealthSettings,
-    OpenAPISettings,
     ServerSettings,
     StoreSettings,
 )
@@ -96,7 +95,6 @@ __all__ = [
     "Middleware",
     "NoDecode",
     "NotFoundError",
-    "OpenAPISettings",
     "Prompt",
     "PromptArgument",
     "PromptError",

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Redis`: one `redis` section (`REDIS_HOST`, `REDIS_PORT`, `REDIS_DB`, `REDIS_USERNAME`, `REDIS_PASSWORD`, `REDIS_SSL`) and an injectable `Redis` that gives async, subscriber and sync clients.
 - `mcp.store_prefix` is the one base prefix everything a server keeps starts from.
+- `mcp.openapi_servers(...)` gives a server mounted under a path its OpenAPI `servers`.
 
 ### Changed
 
@@ -37,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** the `tasks` section (`TasksSettings`), its `--tasks-*` flags and every `TASKS_*` variable are gone: `TasksComponent(concurrency=, check_interval=, execution_ttl=, encryption_key=)` sets them in code, the tasks always run on the store's engine (`memory`, or `redis.*` with `redis`; any other is refused), and Docket is named `<prefix>-tasks`.
 - **BREAKING:** `serving:` is `server:`, and `serving.transport` is the top-level `transport` (still `stdio` by default): a server that restated it as `http` drops that, and its image sets `TRANSPORT=http`. `ServingSettings` is `ServerSettings`, and the hook key `serving` is `server`.
 - **BREAKING:** a leftover `STORE_URL` or `TASKS_*` variable fails the boot, naming what replaced it.
+- **BREAKING:** the `openapi` section is `server.openapi` (`OPENAPI`, `--openapi`), a boolean; `OPENAPI_ENABLED`, `OPENAPI_TITLE`, `OPENAPI_DESCRIPTION` and `OPENAPI_SERVERS` are gone and fail the boot. `OpenAPISettings` and the hook key `openapi` are gone: hook `server`.
 
 ## [0.9.0] - 2026-12-03
 

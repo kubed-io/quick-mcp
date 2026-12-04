@@ -116,7 +116,6 @@ OWN = {
         "LoggingSettings",
         "Logs",
         "NoDecode",
-        "OpenAPISettings",
         "QuickMCP",
         "Readiness",
         "RedisSettings",

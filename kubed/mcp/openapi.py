@@ -82,7 +82,8 @@ class _Routes:
     def __init__(self) -> None:
         self.routes: list[_Route] = []
         self.models: list[type[BaseModel]] = []
-        # Counts every change, so a built document knows when it is stale.
+        # Counts every change to what the document is built from, the servers included,
+        # so a built document knows when it is stale.
         self.version = 0
 
     def add(self, route: _Route) -> None:
@@ -331,11 +332,6 @@ class OpenAPI:
         doc["info"]["version"] = "0.0.0"
         return doc
 
-    def _settings(self) -> Any:
-        from . import _builtins
-
-        return self._mcp._provided.get(_builtins.OpenAPISettings)
-
     async def _tool(self, route: _Route, name: str) -> Any:
         from fastmcp.exceptions import NotFoundError
 
@@ -424,20 +420,17 @@ class OpenAPI:
 
         about = _about(mcp.distribution)
         given = mcp.server.version if mcp._versioned else None
-        settings = self._settings()
         info: dict[str, Any] = {
-            "title": settings.title or mcp.server.name,
+            "title": mcp.server.name,
             "version": given or about.version or "0.0.0",
         }
-        description = settings.description or about.summary
-        if description:
-            info["description"] = description
+        if about.summary:
+            info["description"] = about.summary
         if about.license:
             info["license"] = {"name": about.license, "identifier": about.license}
         doc: dict[str, Any] = {"openapi": "3.1.0", "info": info}
-        servers = settings.servers
-        if servers:
-            doc["servers"] = list(servers)
+        if mcp._openapi_servers:
+            doc["servers"] = copy.deepcopy(mcp._openapi_servers)
 
         security = _security(mcp.auth)
         paths: dict[str, dict[str, Any]] = {}

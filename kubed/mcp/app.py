@@ -6,6 +6,7 @@ for what this class does not cover.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import logging
@@ -123,6 +124,10 @@ _BOOT = logging.getLogger("kubed.mcp.config")
 
 _AUTH_FIXED = (
     "auth is fixed once serving starts: set mcp.auth before run() or http_app()"
+)
+_SERVERS_FIXED = (
+    "the OpenAPI servers are fixed once serving starts: "
+    "call mcp.openapi_servers before run() or http_app()"
 )
 
 
@@ -307,7 +312,7 @@ class QuickMCP:
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
     beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
-    ``openapi``, ``health``, ``redis`` and ``store`` sections every server has: a
+    ``health``, ``redis`` and ``store`` sections every server has: a
     subclass under one of their keys replaces it. ``transport`` is the config's own
     item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
@@ -327,7 +332,7 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
+    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``,
     ``"health"``, ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
     own item, takes no hook. Once the config validates, with the
     hooked sections at their defaults (a hooked section's every field needs a default,
@@ -398,6 +403,7 @@ class QuickMCP:
         loaded_config = loaded._loaded
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
+        self._openapi_servers: list[dict[str, Any]] = []
         self._distribution = distribution
         self._schema = loaded_config.schema
         # Whether the server named its own version, which the document then shows.
@@ -561,6 +567,35 @@ class QuickMCP:
         """Records a pydantic model as a component of the schema, and returns it."""
         self._routes.schema(model)
         return model
+
+    def openapi_servers(self, servers: Sequence[Mapping[str, Any]]) -> None:
+        """Gives the OpenAPI document its ``servers``, for a server under a path.
+
+        ``servers`` is a list of OpenAPI server objects, each with a ``url``, such as
+        ``[{"url": "/api"}]``. They are copied, and a second call replaces the first
+        (``[]`` leaves ``servers`` out again). Call it before serving starts
+        (``run()``, ``http_app()`` or the lifespan), or it raises ``RuntimeError``.
+        Anything but a list of mappings is a ``TypeError``, and an item without a
+        string ``url`` is a ``ValueError``.
+        """
+        if isinstance(servers, str | bytes) or not isinstance(servers, Sequence):
+            raise TypeError(
+                "openapi_servers takes a list of server objects, such as "
+                f"[{{'url': '/api'}}], got {_what(servers)}"
+            )
+        for index, item in enumerate(servers):
+            if not isinstance(item, Mapping):
+                raise TypeError(
+                    "openapi_servers takes a list of server objects: "
+                    f"item {index} is {_what(item)}"
+                )
+        for index, item in enumerate(servers):
+            if not isinstance(item.get("url"), str):
+                raise ValueError(f"openapi_servers: item {index} has no 'url'")
+        if self._serving:
+            raise RuntimeError(_SERVERS_FIXED)
+        self._openapi_servers = copy.deepcopy([dict(s) for s in servers])
+        self._routes.version += 1
 
     def _started(self) -> None:
         self._live += 1
