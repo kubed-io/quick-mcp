@@ -6,6 +6,7 @@ import ast
 import importlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import warnings
@@ -203,6 +204,20 @@ print(json.dumps({{
 """
 
 
+# What importing kubed.mcp loads, and all of it: the six modules of its eager imports.
+LIGHT = {
+    "loaded": [
+        "kubed.mcp._builtins",
+        "kubed.mcp._config",
+        "kubed.mcp.components",
+        "kubed.mcp.logs",
+        "kubed.mcp.redis",
+        "kubed.mcp.telemetry",
+    ],
+    "missing_from_dir": [],
+}
+
+
 def _run(code: str) -> list[str]:
     """``code`` then REPORT, in a new interpreter (``-I``: the installed package, no cwd)."""
     out = subprocess.run(
@@ -229,6 +244,7 @@ def _fresh(code: str) -> dict:
         "from kubed.mcp import TelemetrySettings\nTelemetrySettings(otel=True, tags={'team': 'a'})",
         "from kubed.mcp import Config, Field, NoDecode, Source, config, config_schema",
         "from kubed.mcp import Component, DeliverySettings, LoggingSettings, ServerSettings, StoreSettings",
+        "from kubed.mcp import ServerSettings, RedisSettings",
         "from kubed.mcp import LoadedConfig, load_config\nassert isinstance(load_config(environ={}), LoadedConfig)",
         "from kubed.mcp import Config, Field, config, config_schema\n"
         "@config('recording')\n"
@@ -238,17 +254,40 @@ def _fresh(code: str) -> dict:
     ],
 )
 def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
-    assert _fresh(code) == {
-        "loaded": [
-            "kubed.mcp._builtins",
-            "kubed.mcp._config",
-            "kubed.mcp.components",
-            "kubed.mcp.logs",
-            "kubed.mcp.redis",
-            "kubed.mcp.telemetry",
-        ],
-        "missing_from_dir": [],
-    }
+    assert _fresh(code) == LIGHT
+
+
+def test_importing_the_redis_module_loads_no_server_library() -> None:  # FAC-15
+    code = (
+        "import sys\n"
+        "from kubed.mcp.redis import Redis, RedisSettings\n"
+        "settings = RedisSettings(password='p@ss')\n"
+        "settings.url\n"
+        "Redis(settings).address\n"
+        "bad = [m for m in ('fastmcp', 'fastmcp_tasks', 'mcp', 'mcp_types', 'redis', 'anyio', 'starlette')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    assert _fresh(code) == LIGHT
+
+
+@pytest.mark.parametrize(
+    "module, name",
+    [
+        ("kubed.mcp", "ServingSettings"),
+        ("kubed.mcp", "OpenAPISettings"),
+        ("kubed.mcp", "HealthSettings"),
+        ("kubed.mcp", "HealthComponent"),
+        ("kubed.mcp.tasks", "TasksSettings"),
+    ],
+)
+def test_the_removed_names_are_gone(module: str, name: str) -> None:  # FAC-14
+    with pytest.raises(
+        ImportError,
+        match=rf"^cannot import name '{name}' from '{re.escape(module)}'",
+    ):
+        exec(f"from {module} import {name}", {})
+    assert name not in importlib.import_module(module).__all__
 
 
 def test_importing_kubed_mcp_openapi_imports_no_fastmcp() -> None:
