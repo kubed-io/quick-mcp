@@ -1,7 +1,9 @@
-"""The ``openapi`` built-in: its section, the routes that serve the document, its warning."""
+"""The ``openapi`` built-in: ``server.openapi``, the routes that serve the document, its
+warning."""
 
 from __future__ import annotations
 
+import importlib.metadata
 import logging
 
 import pytest
@@ -11,15 +13,18 @@ from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.utilities.tests import asgi_server
 from openapi_spec_validator import validate
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from test_openapi import KEY, flows_server
 
 from kubed.mcp import (
     Component,
     Config,
+    ConfigError,
+    Field,
     Inject,
-    OpenAPISettings,
     QuickMCP,
+    ServerSettings,
+    Source,
     config,
     config_schema,
 )
@@ -67,7 +72,9 @@ async def test_the_config_schema_has_the_components_sections():
     async with asgi_server(mcp.server) as running, running.http_client() as http:
         answer = await http.get("/config.schema.json")
     assert answer.headers["content-type"].startswith("application/schema+json")
-    assert {"backend", "openapi"} <= set(answer.json()["properties"])
+    props = set(answer.json()["properties"])
+    assert {"backend", "server"} <= props
+    assert "openapi" not in props
 
 
 async def test_the_schema_of_a_hooked_section_has_no_names():
@@ -81,8 +88,10 @@ async def test_the_schema_of_a_hooked_section_has_no_names():
     assert "env" in schema["$defs"]["TelemetrySettings"]["properties"]["otel"]
 
 
-async def test_off_serves_neither_and_the_routes_still_answer():
-    mcp = flows_server(environ={"OPENAPI_ENABLED": "false"})
+async def test_with_openapi_false_the_document_is_not_served_and_the_routes_are(
+    caplog,
+):
+    mcp = flows_server(environ={"OPENAPI": "false"})
     mcp.route("GET", "/flows/{name}")(_answer)
     async with asgi_server(mcp.server) as running, running.http_client() as http:
         gone = [
@@ -93,48 +102,72 @@ async def test_off_serves_neither_and_the_routes_still_answer():
     assert gone == [404, 404, 404]
     assert kept.status_code == 200
     assert "/openapi.json" not in (await OpenAPI(mcp).document())["paths"]
+    quiet = QuickMCP("t", environ={"OPENAPI": "false"})
+    quiet.custom_route("/plain", methods=["GET"])(_answer)
+    with caplog.at_level(logging.WARNING, logger="kubed.mcp.openapi"):
+        async with Client(quiet.server):
+            pass
+    assert not [r for r in caplog.records if r.name == "kubed.mcp.openapi"]
 
 
 async def _answer(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
-def test_the_section_has_its_names():
-    mcp = QuickMCP(
-        "t",
-        environ={
-            "OPENAPI_TITLE": "From env",
-            "OPENAPI_SERVERS": '[{"url": "/"}]',
-            "OPENAPI_ENABLED": "false",
-        },
-    )
-    assert mcp.config.openapi.title == "From env"
-    assert mcp.config.openapi.servers == [{"url": "/"}]
-    assert mcp.config.openapi.enabled is False
-    flagged = QuickMCP(
-        "t",
-        environ={},
-        argv=["--openapi-title", "From flag", "--openapi-description", "D"],
-    )
-    assert flagged.config.openapi.title == "From flag"
-    assert flagged.config.openapi.description == "D"
-    assert isinstance(flagged.config.openapi, OpenAPISettings)
-    assert "openapi" in config_schema()["properties"]
+def test_server_openapi_defaults_true_with_its_names():
+    mcp = QuickMCP("t", environ={})
+    assert mcp.config.server.openapi is True
+    assert mcp.config_sources["server.openapi"] == Source("default")
+    from_env = QuickMCP("t", environ={"OPENAPI": "false"})
+    assert from_env.config.server.openapi is False
+    assert from_env.config_sources["server.openapi"] == Source("env", "OPENAPI")
+    flagged = QuickMCP("t", environ={}, argv=["--openapi", "false"])
+    assert flagged.config.server.openapi is False
+    assert flagged.config_sources["server.openapi"] == Source("arg", "--openapi")
+    prop = config_schema()["$defs"]["ServerSettings"]["properties"]["openapi"]
+    assert (prop["env"], prop["arg"], prop["default"]) == ("OPENAPI", "--openapi", True)
 
 
-async def test_title_description_and_servers_come_from_the_section():
-    mcp = flows_server(
-        environ={
-            "OPENAPI_TITLE": "Mine",
-            "OPENAPI_DESCRIPTION": "About it.",
-            "OPENAPI_SERVERS": '[{"url": "https://example.com"}]',
-        }
+async def test_the_title_and_description_are_the_servers():
+    doc = await OpenAPI(QuickMCP("t", environ={}, distribution="kubed-mcp")).document()
+    assert doc["info"]["title"] == "t"
+    assert (
+        doc["info"]["description"] == importlib.metadata.metadata("kubed-mcp")["Summary"]
     )
-    doc = await OpenAPI(mcp).document()
+
+
+async def test_servers_is_left_out_by_default():
+    doc = await OpenAPI(flows_server()).document()
+    assert "servers" not in doc
     validate(doc)
-    assert doc["info"]["title"] == "Mine"
-    assert doc["info"]["description"] == "About it."
-    assert doc["servers"] == [{"url": "https://example.com"}]
+
+
+@config("server")
+class OwnDocument(ServerSettings):
+    openapi: bool = Field(False, env="OPENAPI", arg="--openapi")
+
+
+async def test_a_server_serving_its_own_document_restates_openapi_false(caplog):
+    mcp = QuickMCP("t", sections=[OwnDocument], environ={})
+
+    @mcp.custom_route("/openapi.yaml", methods=["GET"])
+    async def mine(request: Request) -> Response:
+        return Response("mine", media_type="application/yaml")
+
+    with caplog.at_level(logging.WARNING, logger="kubed.mcp.openapi"):
+        async with asgi_server(mcp.server) as running, running.http_client() as http:
+            own = await http.get("/openapi.yaml")
+            gone = [
+                (await http.get(path)).status_code
+                for path in ("/openapi.json", "/config.schema.json")
+            ]
+    assert (own.status_code, own.text) == (200, "mine")
+    assert gone == [404, 404]
+    assert not [r for r in caplog.records if r.name == "kubed.mcp.openapi"]
+    on = QuickMCP("t", sections=[OwnDocument], environ={"OPENAPI": "true"})
+    assert on.config.server.openapi is True
+    assert on.config_sources["server.openapi"] == Source("env", "OPENAPI")
+    assert "/openapi.json" in (await OpenAPI(on).document())["paths"]
 
 
 async def test_a_plain_route_is_warned_once(caplog):
@@ -161,15 +194,6 @@ async def test_a_plain_route_is_warned_once(caplog):
     )
 
 
-async def test_off_warns_nothing(caplog):
-    mcp = QuickMCP("t", environ={"OPENAPI_ENABLED": "false"})
-    mcp.custom_route("/plain", methods=["GET"])(_answer)
-    with caplog.at_level(logging.WARNING, logger="kubed.mcp.openapi"):
-        async with Client(mcp.server):
-            pass
-    assert not [r for r in caplog.records if r.name == "kubed.mcp.openapi"]
-
-
 async def test_openapi_is_injectable():
     mcp = QuickMCP("t", environ={})
 
@@ -182,12 +206,31 @@ async def test_openapi_is_injectable():
     assert result.data == "3.1.0"
 
 
-def test_openapi_can_be_hooked():
+async def test_a_hooked_server_supplies_openapi():
     mcp = QuickMCP(
-        "t", environ={}, hooks={"openapi": lambda c: OpenAPISettings(title="x")}
+        "t", environ={}, hooks={"server": lambda c: ServerSettings(openapi=False)}
     )
-    assert mcp.config.openapi.title == "x"
-    assert mcp.config_sources["openapi.title"].kind == "hook"
+    assert mcp.config.server.openapi is False
+    assert mcp.config_sources["server.openapi"] == Source("hook")
+    assert "/openapi.json" not in (await OpenAPI(mcp).document())["paths"]
+
+
+def test_the_old_openapi_section_is_gone(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text("openapi: {title: x}\n")
+    with pytest.raises(ConfigError) as caught:
+        QuickMCP("t", environ={"CONFIG_FILE": str(path)})
+    assert f"openapi (file {path})" in str(caught.value)
+    assert "Extra inputs are not permitted" in str(caught.value)
+    assert "openapi" not in config_schema()["properties"]
+    assert "OpenAPISettings" not in config_schema()["$defs"]
+    keys = "one of 'server', 'telemetry', 'delivery', 'logging', 'health', 'redis', 'store'"
+    with pytest.raises(ValueError) as hooks:
+        QuickMCP("t", environ={}, hooks={"openapi": lambda c: c})
+    assert f"{keys}; got 'openapi'" in str(hooks.value)
+    with pytest.raises(ValueError) as hooked:
+        config_schema(hooked=["openapi"])
+    assert f"{keys}; got 'openapi'" in str(hooked.value)
 
 
 async def test_the_served_schema_has_an_id_with_a_repository():
@@ -197,4 +240,5 @@ async def test_the_served_schema_has_an_id_with_a_repository():
     assert schema.get("$id", "").endswith("/HEAD/generated/config.schema.json") or (
         "$id" not in schema
     )
-    assert "openapi" in schema["properties"]
+    assert "server" in schema["properties"]
+    assert "openapi" not in schema["properties"]

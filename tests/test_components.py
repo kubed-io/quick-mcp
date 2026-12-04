@@ -62,7 +62,6 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "logging",
-        "openapi",
         "health",
         "redis",
         "store",
@@ -81,7 +80,6 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         "telemetry",
         "delivery",
         "logging",
-        "openapi",
         "health",
         "redis",
         "store",
@@ -95,6 +93,7 @@ def test_every_server_has_the_four_built_ins_with_their_defaults() -> None:
         ("server.host", "HOST", "--host"),
         ("server.port", "PORT", "--port"),
         ("server.graceful_timeout", "GRACEFUL_TIMEOUT", "--graceful-timeout"),
+        ("server.openapi", "OPENAPI", "--openapi"),
         ("telemetry.profiles", "TELEMETRY_PROFILES", "--telemetry-profiles"),
         ("telemetry.profile_cpu", "TELEMETRY_PROFILE_CPU", "--telemetry-profile-cpu"),
         (
@@ -216,12 +215,22 @@ def test_the_boot_line_lists_transport_only_when_set() -> None:
     )
 
 
-def test_server_has_host_port_and_graceful_timeout_with_the_old_names(
+def test_server_has_host_port_graceful_timeout_and_openapi(
     tmp_path,
 ) -> None:
-    assert set(ServerSettings.model_fields) == {"host", "port", "graceful_timeout"}
+    assert set(ServerSettings.model_fields) == {
+        "host",
+        "port",
+        "graceful_timeout",
+        "openapi",
+    }
     s = ServerSettings()
-    assert (s.host, s.port, s.graceful_timeout) == ("127.0.0.1", 8000, 15)
+    assert (s.host, s.port, s.graceful_timeout, s.openapi) == (
+        "127.0.0.1",
+        8000,
+        15,
+        True,
+    )
     with pytest.raises(ConfigError):
         QuickMCP("t", environ={"GRACEFUL_TIMEOUT": "-1"})
     path = tmp_path / "c.yaml"
@@ -231,7 +240,7 @@ def test_server_has_host_port_and_graceful_timeout_with_the_old_names(
     assert mcp.config_sources["server.port"] == Source("file", str(path))
 
 
-@pytest.mark.parametrize("key", ["serving", "tasks"])
+@pytest.mark.parametrize("key", ["serving", "tasks", "openapi"])
 def test_a_0_9_files_serving_key_fails_the_load(tmp_path, key) -> None:
     path = tmp_path / "c.yaml"
     path.write_text(f"{key}: {{port: 9000}}\n")
@@ -1058,7 +1067,7 @@ def test_a_hooked_server_leaves_transport_to_the_sources(ran) -> None:
     with pytest.raises(ValueError) as caught:
         QuickMCP("t", hooks={"transport": lambda c: c}, environ={})
     assert (
-        "one of 'server', 'telemetry', 'delivery', 'logging', 'openapi', 'health', "
+        "one of 'server', 'telemetry', 'delivery', 'logging', 'health', "
         "'redis', 'store'; got 'transport'"
     ) in str(caught.value)
 
@@ -1187,7 +1196,7 @@ def test_a_hooks_result_is_validated_and_its_errors_name_the_hook() -> None:
         (
             {"recording": from_root},
             ValueError,
-            r"hooks= takes a built-in's key, one of 'server', 'telemetry', 'delivery', 'logging', 'openapi', 'health', 'redis', 'store'; got 'recording'",
+            r"hooks= takes a built-in's key, one of 'server', 'telemetry', 'delivery', 'logging', 'health', 'redis', 'store'; got 'recording'",
         ),
         ({"server": 1}, TypeError, r"hooks\['server'\] must be callable"),
         ([("server", from_root)], TypeError, r"hooks= takes a mapping"),
@@ -1297,7 +1306,7 @@ def test_a_root_validator_sees_the_hooked_values_on_the_second_validation() -> N
             ["recording"],
             ValueError,
             r"hooked= takes a built-in's key, one of 'server', 'telemetry', "
-            r"'delivery', 'logging', 'openapi', 'health', 'redis', 'store'; got 'recording'",
+            r"'delivery', 'logging', 'health', 'redis', 'store'; got 'recording'",
         ),
         ("server", TypeError, r"hooked= takes an iterable of built-in keys"),
     ],

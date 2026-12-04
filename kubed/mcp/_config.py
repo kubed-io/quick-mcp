@@ -1797,7 +1797,7 @@ def _load(
     validator that isn't idempotent runs twice on them.
 
     ``hooks`` maps a built-in's key, ``server``, ``telemetry``, ``delivery``,
-    ``logging``, ``openapi``, ``health``, ``redis`` or ``store``, to a callable that
+    ``logging``, ``health``, ``redis`` or ``store``, to a callable that
     supplies that section from the server's own config. ``transport`` is the config's
     own item, which no hook supplies. An env var the config no longer reads, which no
     item declares, is a load error naming what replaced it. A hooked key is left out of

@@ -121,12 +121,17 @@ def test_a_module_level_server_reads_none_of_the_commands_flags(tmp_path, monkey
 
 def test_config_names_the_file_the_server_loads(tmp_path, monkeypatch):
     monkeypatch.delenv("CONFIG_FILE", raising=False)
+    first = tmp_path / "first"
+    assert main(["generate_app:make", "--write", "--out", str(first)]) == 0
+    assert "/openapi.json" in yaml.safe_load((first / "openapi.yaml").read_text())["paths"]
     conf = tmp_path / "c.yaml"
-    conf.write_text(yaml.safe_dump({"openapi": {"title": "Filed"}}))
+    conf.write_text(yaml.safe_dump({"server": {"openapi": False}}))
     out = tmp_path / "generated"
     assert main(["generate_app:make", "--write", "--out", str(out),
                  "--config", str(conf)]) == 0
-    assert yaml.safe_load((out / "openapi.yaml").read_text())["info"]["title"] == "Filed"
+    paths = yaml.safe_load((out / "openapi.yaml").read_text())["paths"]
+    assert "/openapi.json" not in paths
+    assert "/started" in paths
     import os
 
     assert "CONFIG_FILE" not in os.environ

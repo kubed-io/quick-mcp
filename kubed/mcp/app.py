@@ -307,7 +307,7 @@ class QuickMCP:
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
     beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
-    ``openapi``, ``health``, ``redis`` and ``store`` sections every server has: a
+    ``health``, ``redis`` and ``store`` sections every server has: a
     subclass under one of their keys replaces it. ``transport`` is the config's own
     item, at its top, which no section supplies. ``components`` are
     ``Component`` instances: each one's ``section`` is composed with them, each
@@ -327,7 +327,7 @@ class QuickMCP:
 
     ``hooks`` supplies a built-in's section from the server's own config, in place of
     that section's file entries, env vars and flags, none of which is then read. It maps
-    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``, ``"openapi"``,
+    ``"server"``, ``"telemetry"``, ``"delivery"``, ``"logging"``,
     ``"health"``, ``"redis"`` or ``"store"`` to a callable: ``transport``, the config's
     own item, takes no hook. Once the config validates, with the
     hooked sections at their defaults (a hooked section's every field needs a default,

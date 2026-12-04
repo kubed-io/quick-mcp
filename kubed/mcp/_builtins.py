@@ -1,6 +1,6 @@
 """The sections every server has, ``server``, ``telemetry``, ``delivery``,
-``logging``, ``openapi``, ``health``, ``redis`` and ``store``, and the components that
-take them.
+``logging``, ``health``, ``redis`` and ``store``, and the components that take them,
+with the ``openapi`` component, which has none.
 
 ``_config`` composes ``BUILTINS`` first in every config, so each server reads them, and
 ``config_schema()`` shows them, with no ``QuickMCP``. A server changes one by
@@ -40,7 +40,8 @@ class ServerSettings(Config):
 
     A server changes a default by subclassing it, marked ``@config("server")``, and
     restates ``Field(default, env=..., arg=...)`` on each field it changes: a field
-    redefined without its names is refused.
+    redefined without its names is refused. A server that serves its own OpenAPI
+    document restates ``openapi = Field(False, env="OPENAPI", arg="--openapi")``.
     """
 
     host: str = Field(
@@ -65,6 +66,12 @@ class ServerSettings(Config):
         ),
         env="GRACEFUL_TIMEOUT",
         arg="--graceful-timeout",
+    )
+    openapi: bool = Field(
+        True,
+        doc="Whether the server serves its OpenAPI document and config schema.",
+        env="OPENAPI",
+        arg="--openapi",
     )
 
 
@@ -109,40 +116,6 @@ class DeliverySettings(Config):
         """A bool or float is kept as text, which ``max`` warns and ignores: lax mode
         would coerce it to an int it isn't (``true`` to 1)."""
         return str(value) if isinstance(value, bool | float) else value
-
-
-@config("openapi")
-class OpenAPISettings(Config):
-    """Whether the server serves its OpenAPI document and config schema, and what the
-    document says of the server.
-
-    With ``enabled`` false the document isn't served, and the routes still are.
-    """
-
-    enabled: bool = Field(
-        True,
-        doc="Whether the server serves its OpenAPI document and config schema.",
-        env="OPENAPI_ENABLED",
-        arg="--openapi-enabled",
-    )
-    title: str | None = Field(
-        None,
-        doc="The document's title; the server's name when unset.",
-        env="OPENAPI_TITLE",
-        arg="--openapi-title",
-    )
-    description: str | None = Field(
-        None,
-        doc="The document's description; the distribution's summary when unset.",
-        env="OPENAPI_DESCRIPTION",
-        arg="--openapi-description",
-    )
-    servers: list[dict[str, Any]] = Field(
-        default_factory=list,
-        doc="The document's servers, as OpenAPI writes them.",
-        env="OPENAPI_SERVERS",
-        arg="--openapi-servers",
-    )
 
 
 @config("health")
@@ -211,7 +184,6 @@ BUILTINS: tuple[type[BaseModel], ...] = (
     TelemetrySettings,
     DeliverySettings,
     LoggingSettings,
-    OpenAPISettings,
     HealthSettings,
     RedisSettings,
     StoreSettings,
@@ -307,17 +279,15 @@ class _LoggingComponent(Component):
 
 
 class _OpenAPIComponent(Component):
-    """Takes ``openapi``: the ``OpenAPI`` singleton, and with ``enabled`` the public
-    routes that serve the document and the config schema.
-
-    Starting warns, once per path, of a route served with ``custom_route`` that the
-    document leaves out (OAS-5). Off, it warns nothing.
+    """The ``OpenAPI`` singleton, and with ``server.openapi`` the public routes that
+    serve the document and the config schema. It has no section: ``register`` keeps the
+    switch for ``start``, which warns, once per path, of a route served with
+    ``custom_route`` that the document leaves out (OAS-5). Off, it warns nothing.
     """
-
-    section = OpenAPISettings
 
     def __init__(self) -> None:
         self._mcp: QuickMCP | None = None
+        self._on = False
         self._warned: set[str] = set()
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
@@ -325,7 +295,8 @@ class _OpenAPIComponent(Component):
 
         self._mcp = mcp
         mcp.singleton(OpenAPI, lambda: OpenAPI(mcp))
-        if not cast("OpenAPISettings", section).enabled:
+        self._on = cast(ServerSettings, mcp._provided[ServerSettings]).openapi
+        if not self._on:
             return
 
         from starlette.responses import JSONResponse, Response
@@ -377,7 +348,7 @@ class _OpenAPIComponent(Component):
         )
 
     async def start(self, section: BaseModel | None) -> None:
-        if self._mcp is None or not cast("OpenAPISettings", section).enabled:
+        if self._mcp is None or not self._on:
             return
         from .openapi import _unlisted
 

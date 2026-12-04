@@ -15,7 +15,7 @@ from kubed.mcp.openapi import Param, _ToolSchema, _unlisted, tool
 pytestmark = pytest.mark.unit
 
 # These tests count the routes a server declared, so the built-in routes are off.
-OFF = {"OPENAPI_ENABLED": "false"}
+OFF = {"OPENAPI": "false"}
 _PROBES = {"/started", "/health", "/ready"}
 
 
