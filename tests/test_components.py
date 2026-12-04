@@ -347,6 +347,22 @@ def test_a_server_section_keeping_transport_is_told_to_drop_it() -> None:
     )
 
 
+def test_a_hooked_server_section_keeping_transport_is_still_told_to_drop_it() -> None:
+    @config("server")
+    class Old(ServerSettings):
+        transport: Literal["stdio", "http", "sse", "streamable-http"] = Field(
+            "http", env="TRANSPORT", arg="--transport"
+        )
+
+    with pytest.raises(ValueError) as caught:
+        QuickMCP("t", sections=[Old], hooks={"server": lambda c: Old()}, environ={})
+    assert str(caught.value) == (
+        "The env var 'TRANSPORT' is declared by both transport and server.transport; "
+        "the top-level item transport takes no hook: drop server.transport's "
+        "env='TRANSPORT'"
+    )
+
+
 # -- server subclasses
 
 

@@ -679,18 +679,24 @@ def _check_names(
 ) -> None:
     """Refuse a malformed name, one of quick-mcp's own, or one declared twice.
 
-    The items under a hooked key are skipped: their names are never read. A name
-    declared twice where one side is under a built-in's key says to hook that
-    built-in, which takes its names out of the check. Where one side is the config's
-    own item, which no hook supplies, it says to drop the other's name instead.
+    The items under a hooked key are skipped, as their names are never read, but
+    for one check: the config's own items' names, composed first, are taken whatever
+    is hooked, so a hooked item declaring one is still refused. A name declared twice
+    where one side is under a built-in's key says to hook that built-in, which takes
+    its names out of the check. Where one side is the config's own item, which no
+    hook supplies, it says to drop the other's name instead.
     """
     builtins = _builtin_keys()
     declared: dict[tuple[str, str], _Item] = {}
     for item in items:
-        if _is_hooked(item, hooked):
-            continue
+        skipped = _is_hooked(item, hooked)
         for kind, name in (("env", item.env), ("arg", item.arg)):
             if name is None:
+                continue
+            if skipped:
+                taken = declared.get((kind, name)) if isinstance(name, str) else None
+                if taken is not None and _is_top(taken):
+                    _refuse_clash(kind, name, taken, item, builtins)
                 continue
             if kind == "arg" and not (isinstance(name, str) and _FLAG.fullmatch(name)):
                 raise TypeError(
@@ -711,27 +717,29 @@ def _check_names(
                 )
             first = declared.setdefault((kind, name), item)
             if first.path != item.path:
-                top = next((i for i in (first, item) if _is_top(i)), None)
-                built_in = next(
-                    (i.loc[0] for i in (first, item) if i.loc[0] in builtins), None
-                )
-                if top is not None:
-                    other = item if top is first else first
-                    hint = (
-                        f"; the top-level item {top.path} takes no hook: drop "
-                        f"{other.path}'s {kind}={name!r}"
-                    )
-                elif built_in is None:
-                    hint = ""
-                else:
-                    hint = (
-                        "; to keep your own, hook the built-in: "
-                        f"hooks={{{built_in!r}: ...}}"
-                    )
-                raise ValueError(
-                    f"The {_NAME_KIND[kind]} {name!r} is declared by both {first.path} "
-                    f"and {item.path}{hint}"
-                )
+                _refuse_clash(kind, name, first, item, builtins)
+
+
+def _refuse_clash(
+    kind: str, name: str, first: _Item, item: _Item, builtins: Sequence[str]
+) -> typing.NoReturn:
+    """Raise for a name declared by both items, with a hint at how to settle it."""
+    top = next((i for i in (first, item) if _is_top(i)), None)
+    built_in = next((i.loc[0] for i in (first, item) if i.loc[0] in builtins), None)
+    if top is not None:
+        other = item if top is first else first
+        hint = (
+            f"; the top-level item {top.path} takes no hook: drop "
+            f"{other.path}'s {kind}={name!r}"
+        )
+    elif built_in is None:
+        hint = ""
+    else:
+        hint = f"; to keep your own, hook the built-in: hooks={{{built_in!r}: ...}}"
+    raise ValueError(
+        f"The {_NAME_KIND[kind]} {name!r} is declared by both {first.path} "
+        f"and {item.path}{hint}"
+    )
 
 
 def _check_held(held_in: dict[type, str], direct: set[type]) -> None:
@@ -1257,8 +1265,12 @@ _REMOVED_ENV: dict[str, str] = {
 
 
 def _removed_env(items: Sequence[_Item], environ: Mapping[str, str]) -> list[str]:
-    """One line for each removed env var that is set, not blank, and that no item
-    declares: it names the variable and what replaced it, never the value."""
+    """One line for each removed env var that is set, not blank, and that no read
+    item declares: it names the variable and what replaced it, never the value.
+
+    ``items`` are the items whose names are read, so one under a hooked key, which
+    is never read, keeps no removed name.
+    """
     declared = {item.env for item in items}
     return [
         f"  the environment ({Source('env', name)}): no item reads it any more; "
@@ -1854,7 +1866,7 @@ def _load(
                 for index, raw in sorted(flags.items())
             ),
         )
-        lines += env_errors + _removed_env(items, environ) + arg_errors
+        lines += env_errors + _removed_env(read, environ) + arg_errors
         layers += [layer for layer in (env, arg) if layer.names]
 
     layers, shape_errors = _check_shapes(items, layers)

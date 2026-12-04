@@ -20,6 +20,7 @@ from kubed.mcp import (
     QuickMCP,
     ServerSettings,
     Source,
+    StoreSettings,
     config,
     load_config,
 )
@@ -370,6 +371,26 @@ def test_a_removed_name_a_server_still_declares_is_read() -> None:
 
     loaded = load_config(sections=[Legacy], environ={"TASKS_URL": "x"})
     assert loaded.config.legacy.url == "x"
+
+
+def test_a_removed_name_a_hooked_section_declares_is_still_refused() -> None:
+    @config("store")
+    class S(StoreSettings):
+        url: str | None = Field(None, env="STORE_URL")
+
+    with pytest.raises(ConfigError) as raised:
+        QuickMCP(
+            "t",
+            sections=[S],
+            hooks={"store": lambda c: S()},
+            environ={"STORE_URL": "redis://x"},
+        )
+    text = str(raised.value)
+    assert (
+        "  the environment (env STORE_URL): no item reads it any more; "
+        "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"
+    ) in text.splitlines()
+    assert "redis://x" not in text
 
 
 def test_a_config_in_code_checks_no_variable(monkeypatch: pytest.MonkeyPatch) -> None:
