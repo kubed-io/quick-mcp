@@ -53,11 +53,11 @@ tasks = [
 # OTEL_METRICS_EXPORTER=prometheus loads.
 telemetry = [
   "pyroscope-io>=1.2,<2",
-  "opentelemetry-distro>=0.66b2,<1",
-  "opentelemetry-sdk>=1.45.2,<2",
-  "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
-  "opentelemetry-exporter-prometheus>=0.66b2,<1",
-  "opentelemetry-instrumentation-logging>=0.66b2,<1",
+  "opentelemetry-distro>=0.67b1,<1",
+  "opentelemetry-sdk>=1.46.1,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.46.1,<2",
+  "opentelemetry-exporter-prometheus>=0.67b1,<1",
+  "opentelemetry-instrumentation-logging>=0.67b1,<1",
   "pyroscope-otel>=1.1,<2",
 ]
 build = [

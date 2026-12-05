@@ -226,6 +226,22 @@ def _start_profiles(name: str, settings: TelemetrySettings) -> ModuleType | None
     return pyroscope
 
 
+# The OpenTelemetry packages the ``telemetry`` extra installs, by the module each holds.
+# A missing module is the extra not installed only when it is one of these or holds one.
+_OTEL_PACKAGES = (
+    "opentelemetry.distro",
+    "opentelemetry.sdk",
+    "opentelemetry.exporter.otlp.proto.http",
+    "opentelemetry.exporter.prometheus",
+    "opentelemetry.instrumentation.logging",
+)
+
+
+def _is_extra_missing(name: str) -> bool:
+    """Whether the missing module ``name`` is the ``telemetry`` extra not installed."""
+    return any(p == name or p.startswith(name + ".") for p in _OTEL_PACKAGES)
+
+
 def _start_otel(
     name: str, settings: TelemetrySettings, profiles: ModuleType | None
 ) -> object | None:
@@ -235,11 +251,13 @@ def _start_otel(
             return None
         from . import _otel
     except ModuleNotFoundError as error:
-        if not (error.name or "").startswith("opentelemetry"):
-            # Some other module is missing: a failed start, not a missing package.
+        if not _is_extra_missing(error.name or ""):
+            # A module of an installed package is missing: a failed start, not a
+            # missing extra. A module's name is not secret; its error's text may be.
             log.error(
-                "OpenTelemetry did not start; serving without it: %s",
+                "OpenTelemetry did not start; serving without it: %s: no module %s",
                 type(error).__name__,
+                error.name,
             )
             return None
         log.warning(

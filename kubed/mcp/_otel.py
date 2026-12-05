@@ -24,18 +24,17 @@ from urllib.parse import quote
 # The distro and the SDK by name: without them a missing install is the one warning,
 # not a failed start, nor an initialize() that silently configures nothing.
 import opentelemetry.distro
-import opentelemetry.sdk._logs as _sdk_logs
 import opentelemetry.sdk.trace
-from opentelemetry import _logs, metrics, trace
-
-# The proxies a provider's global is until one is set. Only the tracer's is public.
-from opentelemetry._logs._internal import ProxyLoggerProvider
+from opentelemetry import logs, metrics, trace
 from opentelemetry.context import Context
 from opentelemetry.instrumentation.auto_instrumentation import initialize
 from opentelemetry.instrumentation.logging import LoggingInstrumentor
 from opentelemetry.instrumentation.logging.handler import (
     LoggingHandler as _InstrumentationHandler,
 )
+
+# The proxies a provider's global is until one is set. Only the tracer's is public.
+from opentelemetry.logs._internal import ProxyLoggerProvider
 from opentelemetry.metrics._internal import _ProxyMeterProvider
 
 from ._gc import _GcMonitor
@@ -61,12 +60,8 @@ _TRACEBACK_LOGGERS = (
     "opentelemetry.instrumentation.auto_instrumentation._load",
 )
 
-# What sends records over OTLP: the logging instrumentor's handler, or the SDK's own.
-# The SDK's is deprecated and goes in a later 1.x, so it's looked up, not imported.
-_SdkHandler = getattr(_sdk_logs, "LoggingHandler", None)
-_OTEL_HANDLERS = tuple(
-    handler for handler in (_InstrumentationHandler, _SdkHandler) if handler is not None
-)
+# What sends records over OTLP: the logging instrumentor's handler.
+_OTEL_HANDLERS = (_InstrumentationHandler,)
 
 
 def _resource_attributes(existing: str, tags: Mapping[str, str]) -> str:
@@ -130,7 +125,7 @@ def _providers_set() -> frozenset[str]:
     found = (
         ("tracer", trace.get_tracer_provider(), trace.ProxyTracerProvider),
         ("meter", metrics.get_meter_provider(), _ProxyMeterProvider),
-        ("logger", _logs.get_logger_provider(), ProxyLoggerProvider),
+        ("logger", logs.get_logger_provider(), ProxyLoggerProvider),
     )
     return frozenset(
         kind for kind, provider, proxy in found if not isinstance(provider, proxy)
@@ -485,7 +480,7 @@ class _Otel:
         for kind, provided in (
             ("tracer", trace.get_tracer_provider),
             ("meter", metrics.get_meter_provider),
-            ("logger", _logs.get_logger_provider),
+            ("logger", logs.get_logger_provider),
         ):
             if kind not in self._owned:
                 # Set before the start, by something else: it keeps running.

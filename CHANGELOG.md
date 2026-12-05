@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** with server.openapi on, a server's own route on /openapi.yaml, /openapi.json or /config.schema.json fails the start (set OPENAPI=false to serve your own), as one on /health, /started or /ready has since 0.9.0.
 
+### Fixed
+
+- **OpenTelemetry starts again with OpenTelemetry 1.46**, which the `telemetry` extra now requires.
+- A broken OpenTelemetry install is logged as an error naming the missing module, not as the `telemetry` extra not being installed.
+
 ## [0.10.0] - 2026-12-04
 
 ### Added
