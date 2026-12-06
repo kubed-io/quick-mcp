@@ -503,8 +503,67 @@ def test_the_mask_is_on_from_import_and_added_once() -> None:
         if isinstance(f, _MaskUserinfo)
     ]
     assert len(masks) == len(MASKED_LOGGERS)  # one on each
-    # The plugin layer's own lines name addresses with an "@": only its failures are.
-    assert [m.failures_only for m in masks] == [False, False, True]
+
+
+def _installed_mask(name: str):
+    from kubed.mcp.logs import _MaskUserinfo
+
+    Logs()
+    (mask,) = [
+        f for f in logging.getLogger(name).filters if isinstance(f, _MaskUserinfo)
+    ]
+    return mask
+
+
+def _aggregate_record(msg: str) -> logging.LogRecord:
+    return logging.LogRecord(
+        "fastmcp.server.providers.aggregate",
+        logging.WARNING,
+        __file__,
+        1,
+        msg,
+        None,
+        None,
+    )
+
+
+def test_a_duplicate_component_warning_keeps_its_key() -> None:
+    # FastMCP's component key ends in "@", which the full mask reads as userinfo.
+    msg = (
+        "Duplicate list_resources component 'resource:skill://lib/guide/SKILL.md@' "
+        "from provider P; using earlier provider's version"
+    )
+    record = _aggregate_record(msg)
+    assert _installed_mask("fastmcp.server.providers.aggregate").filter(record)
+    assert record.getMessage() == msg
+
+
+def test_a_provider_error_is_still_masked() -> None:
+    record = _aggregate_record(
+        "Error during get_resource('test://user%3Ahunter2%40host') "
+        "from provider P: boom"
+    )
+    assert _installed_mask("fastmcp.server.providers.aggregate").filter(record)
+    assert "hunter2" not in record.getMessage()
+    assert "'test://***@host'" in record.getMessage()
+
+
+def test_the_plugin_layer_masks_only_its_failures() -> None:
+    mask = _installed_mask("kubed.mcp.plugins")
+    plain = logging.LogRecord(
+        "kubed.mcp.plugins",
+        logging.WARNING,
+        __file__,
+        1,
+        "agent://t/review@beta.md shadows another",
+        None,
+        None,
+    )
+    assert mask.filter(plain)
+    assert plain.getMessage() == "agent://t/review@beta.md shadows another"
+    failed = _record_raising("test://u:hunter2@h")
+    assert mask.filter(failed)
+    assert "hunter2" not in failed.exc_text
 
 
 @pytest.mark.parametrize(
@@ -579,5 +638,38 @@ async def test_no_record_of_a_failed_pin_holds_the_password(
     assert any(
         record.name == "kubed.mcp.plugins"
         and record.getMessage().startswith("plugin pin failed")
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    "uri", ["test://user:hunter2@host/a", "test://user%3Ahunter2%40host/a"]
+)
+async def test_no_record_of_a_failed_provider_holds_the_password(caplog, uri) -> None:
+    from fastmcp import Client
+    from fastmcp.server.providers import Provider
+
+    from kubed.mcp.protocol import MCPError
+
+    class Broken(Provider):
+        async def get_resource(self, uri, version=None):
+            raise RuntimeError("lookup")
+
+    mcp = QuickMCP("masked-provider", config={})
+    mcp.add_provider(Broken())
+    caplog.set_level(logging.DEBUG)
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError):
+            await client.read_resource(uri)
+    # The test's own client logs, at debug, the address it was asked to read.
+    for record in caplog.records:
+        if record.name.startswith("fastmcp.client"):
+            continue
+        text = record.getMessage() + (record.exc_text or "")
+        assert "hunter2" not in text, (record.name, text)
+    # Fails if FastMCP rewords or moves the line the aggregate's mask picks out.
+    assert any(
+        record.name == "fastmcp.server.providers.aggregate"
+        and record.getMessage().startswith("Error during get_resource(")
         for record in caplog.records
     )

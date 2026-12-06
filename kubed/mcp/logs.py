@@ -47,10 +47,26 @@ MASKED_LOGGERS = (
     "fastmcp.server.providers.aggregate",
     "kubed.mcp.plugins",
 )
-# Of those, the loggers where only a record with a traceback is masked: the plugin
-# layer's other lines name its own addresses, whose ``@`` (``agent://t/review@beta.md``)
-# the mask would take for the end of userinfo, and only its pin failure has a traceback.
-_FAILURES_ONLY = frozenset({"kubed.mcp.plugins"})
+
+
+def _a_provider_error(record: logging.LogRecord) -> bool:
+    """FastMCP's provider error: a warning, with no traceback."""
+    return record.getMessage().startswith("Error during ")
+
+
+def _a_failure(record: logging.LogRecord) -> bool:
+    """The plugin layer's pin failure, its one record with a traceback."""
+    return bool(record.exc_info or record.exc_text)
+
+
+# Of those, the loggers whose other lines name addresses with an ``@`` the mask would
+# take for the end of userinfo, so only the record that can quote a sent URL is masked:
+# FastMCP keys a component ``resource:skill://lib/guide/SKILL.md@`` in its duplicate
+# warning, and the plugin layer names its own addresses (``agent://t/review@beta.md``).
+_MASKED_ONLY: dict[str, Callable[[logging.LogRecord], bool]] = {
+    "fastmcp.server.providers.aggregate": _a_provider_error,
+    "kubed.mcp.plugins": _a_failure,
+}
 
 
 @config("logging")
@@ -170,17 +186,17 @@ class _MaskUserinfo(logging.Filter):
     Only a record whose text held userinfo is rewritten: its message becomes the masked
     text with no arguments. A traceback that masking changed is kept as text only, in
     ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
-    With ``failures_only``, a record with no traceback goes on untouched.
+    With ``only``, a record it does not hold goes on untouched.
     """
 
-    def __init__(self, failures_only: bool = False) -> None:
+    def __init__(self, only: Callable[[logging.LogRecord], bool] | None = None) -> None:
         super().__init__()
-        self.failures_only = failures_only
+        self.only = only
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if self.failures_only and not (record.exc_info or record.exc_text):
-            return True
         try:
+            if self.only is not None and not self.only(record):
+                return True
             message = record.getMessage()
         except Exception:  # noqa: BLE001  # a broken record is the handler's to report
             return True
@@ -197,8 +213,7 @@ class _MaskUserinfo(logging.Filter):
         return True
 
 
-_MASK_USERINFO = _MaskUserinfo()
-_MASK_FAILURES = _MaskUserinfo(failures_only=True)
+_MASKS = {name: _MaskUserinfo(_MASKED_ONLY.get(name)) for name in MASKED_LOGGERS}
 
 
 def _number(level: str) -> int:
@@ -220,10 +235,8 @@ class Logs:
 
     def __init__(self) -> None:
         self._reset()
-        for name in MASKED_LOGGERS:
-            self.filter(
-                name, _MASK_FAILURES if name in _FAILURES_ONLY else _MASK_USERINFO
-            )
+        for name, mask in _MASKS.items():
+            self.filter(name, mask)
 
     def _reset(self) -> None:
         """Forget the settings, holds, traffic, touched loggers and handler."""
