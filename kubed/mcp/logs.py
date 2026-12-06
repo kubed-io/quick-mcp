@@ -38,9 +38,19 @@ HELD_LOGGERS = {
     "fastmcp.server.context.to_client": logging.INFO,  # every ctx.log message
 }
 # Loggers whose records can quote a URL a client sent, userinfo and all: FastMCP writes
-# ``Error reading resource '<uri>'`` on this one. A logger's filters see only its own
-# records, never a child's, so the mask goes on the logger that writes the line.
-MASKED_LOGGERS = ("fastmcp.server.server",)
+# ``Error reading resource '<uri>'`` on the first, a provider's failed lookup
+# ``Error during get_resource('<uri>')`` on the second, and the plugin layer's failed
+# pin carries the read's address in its traceback on the third. A logger's filters see
+# only its own records, never a child's, so the mask goes on the logger that writes it.
+MASKED_LOGGERS = (
+    "fastmcp.server.server",
+    "fastmcp.server.providers.aggregate",
+    "kubed.mcp.plugins",
+)
+# Of those, the loggers where only a record with a traceback is masked: the plugin
+# layer's other lines name its own addresses, whose ``@`` (``agent://t/review@beta.md``)
+# the mask would take for the end of userinfo, and only its pin failure has a traceback.
+_FAILURES_ONLY = frozenset({"kubed.mcp.plugins"})
 
 
 @config("logging")
@@ -160,9 +170,16 @@ class _MaskUserinfo(logging.Filter):
     Only a record whose text held userinfo is rewritten: its message becomes the masked
     text with no arguments. A traceback that masking changed is kept as text only, in
     ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
+    With ``failures_only``, a record with no traceback goes on untouched.
     """
 
+    def __init__(self, failures_only: bool = False) -> None:
+        super().__init__()
+        self.failures_only = failures_only
+
     def filter(self, record: logging.LogRecord) -> bool:
+        if self.failures_only and not (record.exc_info or record.exc_text):
+            return True
         try:
             message = record.getMessage()
         except Exception:  # noqa: BLE001  # a broken record is the handler's to report
@@ -181,6 +198,7 @@ class _MaskUserinfo(logging.Filter):
 
 
 _MASK_USERINFO = _MaskUserinfo()
+_MASK_FAILURES = _MaskUserinfo(failures_only=True)
 
 
 def _number(level: str) -> int:
@@ -203,7 +221,9 @@ class Logs:
     def __init__(self) -> None:
         self._reset()
         for name in MASKED_LOGGERS:
-            self.filter(name, _MASK_USERINFO)
+            self.filter(
+                name, _MASK_FAILURES if name in _FAILURES_ONLY else _MASK_USERINFO
+            )
 
     def _reset(self) -> None:
         """Forget the settings, holds, traffic, touched loggers and handler."""

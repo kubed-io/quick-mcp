@@ -52,7 +52,7 @@ _log = logging.getLogger("kubed.mcp.tasks")
 #   FastMCP's handlers read;
 # - Starlette's ``Request`` caching its headers in ``_headers`` over
 #   ``scope["headers"]`` (``_Carry`` edits the list, then drops that cache).
-_FASTMCP_CHECKED = "fastmcp 4.2.6, fastmcp-tasks 4.2.6, pydocket 0.33.2"
+_FASTMCP_CHECKED = "fastmcp 4.2.7, fastmcp-tasks 4.2.7, pydocket 0.33.2"
 
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
 

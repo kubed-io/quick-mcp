@@ -78,6 +78,8 @@ class _ReadScopes:
         call_token = _CALL.set(call)
         seam_token = _SEAM_CALL.set(call)
         try:
+            # The component _CallScope exits this stack inside the chain; this exit is
+            # for a read whose chain never ran, and finds it empty otherwise.
             async with call.stack:
                 resolved_token = None
                 current = _RESOLVED.get()
@@ -116,7 +118,7 @@ def _answered_as_sent(result: Any, passed: str, sent: str) -> Any:
 def _open_the_seam(server: FastMCP, scopes: _ReadScopes) -> None:
     """Put ``scopes`` right after FastMCP's seam in the server's middleware.
 
-    Never raises (TEL-6).
+    Never raises (APP-19).
     """
     try:
         from fastmcp.server.low_level import FastMCPServerMiddleware
@@ -134,7 +136,7 @@ def _open_the_seam(server: FastMCP, scopes: _ReadScopes) -> None:
             _warn("no FastMCPServerMiddleware")
             return
         middleware.insert(at + 1, scopes)
-    except Exception as error:  # noqa: BLE001  # TEL-6: logged by type only, never its text
+    except Exception as error:  # noqa: BLE001  # APP-19: logged by type only, never its text
         _warn(type(error).__name__)
 
 

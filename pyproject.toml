@@ -24,10 +24,9 @@ classifiers = [
 ]
 dependencies = [
   # quick-mcp owns the FastMCP pin, and its servers take FastMCP through it.
-  # The floor is the first release with Annotated injection and fastmcp.skills.
-  # Held below 4.2.7 until kubed-mcp adopts it (#168): 4.2.7 resolves a read's URI
-  # before the middleware runs, outside the plugin layer's per-request pin.
-  "fastmcp>=4.2,<4.2.7",
+  # The floor is the first release that looks a read's URI up before its middleware,
+  # which the plugin layer's read scopes (APP-19) are placed for.
+  "fastmcp>=4.2.7,<5",
   # The plugin layer reads command and agent frontmatter itself.
   "pyyaml>=6,<7",
   # The config's sections and its schema are pydantic models.
@@ -44,7 +43,7 @@ store = [
 ]
 # Background tasks (TaskConfig, TasksExtension), re-exported by kubed.mcp.protocol.
 tasks = [
-  "fastmcp[tasks]>=4.2,<4.2.7",
+  "fastmcp[tasks]>=4.2.7,<5",
   "kubed-mcp[store]",
 ]
 # Telemetry (the telemetry area of the spec), installed by servers' images only.

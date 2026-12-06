@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- FastMCP 4.2.7 or later is required.
+
+### Fixed
+
+- A URL's credentials stay out of FastMCP's resource error log, and out of the boot line and the telemetry start line when its `@` is written `%40`.
+
 ## [0.10.1] - 2026-12-06
 
 ### Changed

@@ -4,8 +4,10 @@ A gateway in front of this server rewrites the structured fields of what it rela
 (names, URIs), never the text of a skill or a prompt. So a skill that links to
 ``skill://lib/guide/SKILL.md`` would send the model to an address the gateway does
 not serve. A client names the gateway's prefix, and ``prefixed`` writes it into
-those addresses. ``unprefixed`` takes it off one address, and ``_TakeThePrefix`` does so
-for the addresses a client sends back, before any provider is asked.
+those addresses. ``unprefixed`` takes it off one address. For a client's own
+``resources/read`` the prefix is taken at FastMCP's low-level server, before FastMCP
+looks the address up (APP-19); ``_TakeThePrefix`` takes it for the extension methods
+and for a read made inside another request.
 """
 
 from __future__ import annotations

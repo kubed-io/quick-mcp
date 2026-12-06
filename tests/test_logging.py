@@ -490,14 +490,21 @@ def test_a_masked_traceback_is_rendered_and_its_exception_dropped() -> None:
 def test_the_mask_is_on_from_import_and_added_once() -> None:
     from kubed.mcp.logs import MASKED_LOGGERS, _MaskUserinfo
 
-    assert MASKED_LOGGERS == ("fastmcp.server.server",)
+    assert MASKED_LOGGERS == (
+        "fastmcp.server.server",
+        "fastmcp.server.providers.aggregate",
+        "kubed.mcp.plugins",
+    )
     Logs()
     masks = [
         f
-        for f in logging.getLogger("fastmcp.server.server").filters
+        for name in MASKED_LOGGERS
+        for f in logging.getLogger(name).filters
         if isinstance(f, _MaskUserinfo)
     ]
-    assert len(masks) == 1
+    assert len(masks) == len(MASKED_LOGGERS)  # one on each
+    # The plugin layer's own lines name addresses with an "@": only its failures are.
+    assert [m.failures_only for m in masks] == [False, False, True]
 
 
 @pytest.mark.parametrize(
@@ -528,5 +535,49 @@ async def test_no_record_of_a_failed_read_holds_the_password(caplog, uri) -> Non
     assert any(
         record.name == "fastmcp.server.server"
         and record.getMessage().startswith("Error reading resource")
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "test://user:hunter2@host/a",
+        "test://user%3Ahunter2%40host/a",
+        "skill://user:hunter2@lib/guide/SKILL.md",
+        "skill://user%3Ahunter2%40lib/guide/SKILL.md",
+    ],
+)
+async def test_no_record_of_a_failed_pin_holds_the_password(
+    caplog, tmp_path, uri
+) -> None:
+    from fastmcp import Client
+    from gateway_server import KIT_TREE
+    from plugin_server import write
+
+    from kubed.mcp.plugins import View
+    from kubed.mcp.protocol import MCPError
+
+    mcp = QuickMCP("masked-pin", config={})
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+
+    def broken() -> View:
+        raise RuntimeError("view")
+
+    mcp.plugin_view(broken)
+    caplog.set_level(logging.DEBUG)
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError):
+            await client.read_resource(uri)
+    # The test's own client logs, at debug, the address it was asked to read.
+    for record in caplog.records:
+        if record.name.startswith("fastmcp.client"):
+            continue
+        text = record.getMessage() + (record.exc_text or "")
+        assert "hunter2" not in text, (record.name, text)
+    # Fails if the pin's failure moves off the logger the mask is on.
+    assert any(
+        record.name == "kubed.mcp.plugins"
+        and record.getMessage().startswith("plugin pin failed")
         for record in caplog.records
     )

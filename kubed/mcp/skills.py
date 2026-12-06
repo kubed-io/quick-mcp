@@ -628,7 +628,7 @@ class EntryOnlySkillProvider(SkillCatalogProvider):
         load it (build it, for the plugins) for nothing, so it answers none.
         ``skills/get`` passes its URI and is unchanged.
 
-        Written against fastmcp 4.2.6; ``_skill_uris`` is a private method.
+        Written against fastmcp 4.2.7; ``_skill_uris`` is a private method.
         ``test_skills_list_reaches_the_uri_override`` fails if an upgrade renames it or
         stops calling it.
         """

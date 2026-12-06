@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import os
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
@@ -300,3 +301,59 @@ def silent():
             await asyncio.wait_for(anext(messages), seconds)
 
     return check
+
+
+# An SDK someone configured before the server started, as opentelemetry-instrument does.
+# A tracer provider is set once per process, so from the first test that asks for it,
+# it stays set for the rest of the session: tests of the initialize() path patch
+# _sdk_configured rather than rely on an unconfigured process.
+
+
+@pytest.fixture(scope="session")
+def traced() -> Iterator[tuple[object, object]]:
+    """A tracer provider set globally, and the exporter its spans go to."""
+    from opentelemetry import trace
+    from opentelemetry.instrumentation.logging import LoggingInstrumentor
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+    from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+
+    exporter = InMemorySpanExporter()
+    # Set up before _clean runs: the shell's OTEL_* (a sampler, OTEL_SDK_DISABLED) go.
+    with pytest.MonkeyPatch.context() as env:
+        for name in [n for n in os.environ if n.startswith("OTEL_")]:
+            env.delenv(name)
+        provider = TracerProvider(
+            sampler=ALWAYS_ON,
+            resource=Resource.create({"service.name": "preset"}),
+        )
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    trace.set_tracer_provider(provider)
+    # set_tracer_provider only warns when one was set before: it must be this one.
+    assert trace.get_tracer_provider() is provider
+    yield provider, exporter
+    if LoggingInstrumentor().is_instrumented_by_opentelemetry:
+        LoggingInstrumentor().uninstrument()
+
+
+@pytest.fixture(scope="session")
+def metered(traced) -> object:
+    """A meter provider set globally, with one in-memory reader: the call metrics' sink.
+
+    It needs ``traced``: _sdk_configured() reads the tracer provider, so the SDK counts as
+    configured and initialize() never runs.
+    """
+    from opentelemetry import metrics
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+    reader = InMemoryMetricReader()
+    provider = MeterProvider(metric_readers=[reader])
+    metrics.set_meter_provider(provider)
+    # set_meter_provider only warns when one was set before: it must be this one.
+    assert metrics.get_meter_provider() is provider
+    return reader

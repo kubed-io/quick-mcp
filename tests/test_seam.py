@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import logging
 import types
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client, Context, FastMCP
-from gateway_server import kit, over_http
+from gateway_server import KIT_TREE, kit, over_http
 from mcp_types import INTERNAL_ERROR, Implementation
+from plugin_server import write
 from skill_server import request
+from test_telemetry import duration_points
 
-from kubed.mcp import DeliverySettings
+from kubed.mcp import DeliverySettings, Inject, QuickMCP, TelemetrySettings
 from kubed.mcp._seam import _open_the_seam, _ReadScopes
 from kubed.mcp.container import _CALL
 from kubed.mcp.delivery import _RESOLVED
@@ -95,6 +98,7 @@ async def test_a_prefixed_miss_names_the_address_as_sent(tmp_path):
     message = caught.value.error.message
     assert "kb+prompt://lib/none.md" in message
     assert "'prompt://lib/none.md'" not in message
+    assert caught.value.error.data["uri"] == "kb+prompt://lib/none.md"
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
@@ -194,8 +198,13 @@ async def test_a_nested_read_opens_its_own_call(tmp_path, outer):
     assert calls[0] is not calls[1]
 
 
-async def test_a_failed_pin_fails_the_read_and_is_logged_once(tmp_path, caplog):
-    mcp = kit(tmp_path)
+async def test_a_failed_pin_fails_the_read_and_is_logged_once(
+    tmp_path, caplog, metered
+):
+    mcp = QuickMCP(
+        "seam-failed-pin", config={"telemetry": TelemetrySettings(otel=True)}
+    )
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
 
     def broken() -> View:
         raise RuntimeError("view")
@@ -207,8 +216,75 @@ async def test_a_failed_pin_fails_the_read_and_is_logged_once(tmp_path, caplog):
                 await request(client, "resources/read", uri=GUIDE)
     error = caught.value.error
     assert (error.code, error.message) == (INTERNAL_ERROR, "Internal server error")
-    logged = [r.getMessage() for r in caplog.records if r.name == "kubed.mcp.plugins"]
+    logged = [
+        # with otel on, a record's message ends in its trace and span ids
+        r.getMessage().partition(" trace_id=")[0]
+        for r in caplog.records
+        if r.name == "kubed.mcp.plugins"
+    ]
     assert logged == ["plugin pin failed: RuntimeError: view"]
+    (point,) = [
+        p
+        for p in duration_points(metered, "seam-failed-pin")
+        if p.attributes["mcp.method.name"] == "resources/read"
+    ]
+    assert (point.attributes["rpc.status_code"], point.attributes["error.type"]) == (
+        "-32603",
+        "-32603",
+    )
+
+
+class Held:
+    """A transient a read's handler asks for, torn down as its call ends."""
+
+
+def held_read(name: str, teardown, otel: bool = False) -> QuickMCP:
+    """A server ``name`` whose ``data://held/{x}`` asks for a ``Held``, whose context
+    manager runs ``teardown`` as it exits. With ``otel``, take ``metered`` first: a
+    server with otel on configures the SDK when nothing has."""
+    mcp = QuickMCP(name, config={"telemetry": TelemetrySettings(otel=otel)})
+
+    @asynccontextmanager
+    async def hold():
+        yield Held()
+        teardown()
+
+    mcp.transient(Held, hold)
+
+    @mcp.resource("data://held/{x}")
+    def read(x: str, held: Inject[Held]) -> str:
+        return x
+
+    return mcp
+
+
+async def test_a_reads_transients_are_torn_down_inside_its_context(tmp_path):
+    from fastmcp.server.dependencies import get_context
+
+    found: list = []
+    mcp = held_read("seam-held", lambda: found.append(get_context()))
+    async with Client(mcp.server) as client:
+        read = await client.read_resource("data://held/1")
+    assert read[0].text == "1"
+    assert len(found) == 1
+    assert isinstance(found[0], Context)
+
+
+async def test_a_reads_failed_teardown_is_counted_as_an_error(tmp_path, metered):
+    def teardown() -> None:
+        raise RuntimeError("teardown")
+
+    mcp = held_read("seam-failed-teardown", teardown, otel=True)
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError) as caught:
+            await request(client, "resources/read", uri="data://held/1")
+    assert caught.value.error.code == INTERNAL_ERROR
+    (point,) = [
+        p
+        for p in duration_points(metered, "seam-failed-teardown")
+        if p.attributes["mcp.method.name"] == "resources/read"
+    ]
+    assert point.attributes["error.type"] == "RuntimeError"
 
 
 async def test_a_server_without_the_seam_warns_once_and_still_serves(tmp_path, caplog):

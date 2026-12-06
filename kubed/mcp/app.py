@@ -97,7 +97,9 @@ class _CallScope(Middleware):
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
         # A resources/read's slot was opened at the seam (APP-19): it is shared, and
-        # nothing nested in it shares it again.
+        # nothing nested in it shares it again. Its transients are torn down here,
+        # inside FastMCP's Context and the call metrics, as every other call's are; the
+        # seam's own exit then finds the stack empty.
         opened = _CALL.get()
         if (
             opened is not None
@@ -106,7 +108,8 @@ class _CallScope(Middleware):
         ):
             token = _SEAM_CALL.set(None)
             try:
-                return await call_next(context)
+                async with opened.stack:
+                    return await call_next(context)
             finally:
                 _SEAM_CALL.reset(token)
         call = _Call(self.container)

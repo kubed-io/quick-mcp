@@ -432,7 +432,7 @@ async def test_a_skills_list_that_lists_no_plugin_skill_pins_nothing(
 @pytest.mark.parametrize("mode", MODES)
 async def test_skills_list_reaches_the_uri_override(monkeypatch, mode):
     # skills.EntryOnlySkillProvider._skill_uris overrides a private FastMCP method,
-    # written against fastmcp 4.2.6. Through the real skills/list handler, a failing
+    # written against fastmcp 4.2.7. Through the real skills/list handler, a failing
     # view under mcp still lists nothing, and the handler's duplicate check still
     # asks the override: an upgrade that renames the method fails the first, one that
     # stops calling it the second.
