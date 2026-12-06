@@ -2350,6 +2350,24 @@ async def test_a_static_read_a_template_also_matches_is_labelled_by_it(
     assert reads(duration_points(metered, "shadowed")) == [("data://items/{id}", 1)]
 
 
+async def test_a_respelled_read_is_labelled_by_what_it_resolved_to(metered) -> None:
+    mcp = resourced("respelled")
+
+    @mcp.resource("data://{name}")
+    def named(name: str) -> str:
+        return f"named {name}"
+
+    async with Client(mcp.server) as client:
+        # FastMCP resolves another spelling of a URI to the one it names: %74 is "t".
+        (content,) = await client.read_resource("data://abou%74")
+    # The static resource answered, so the read was resolved before the label.
+    assert content.text == "about"
+    points = duration_points(metered, "respelled")
+    assert labelled(points) == [(("data://{name}", None, None), 1)]
+    for point in points:
+        assert not any("abou%74" in str(v) for v in point.attributes.values())
+
+
 async def test_a_plugin_skill_read_under_a_prefix_is_labelled_without_it(
     metered, tmp_path
 ) -> None:
@@ -2830,13 +2848,15 @@ async def test_a_read_answered_without_a_provider_never_pins_for_a_label(
     from fastmcp.resources import ResourceResult
     from fastmcp.server.middleware import Middleware
 
+    from kubed.mcp.plugins import View
+
     mcp = QuickMCP("answered", config={"telemetry": TelemetrySettings(otel=True)})
     mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
     views: list[None] = []
 
-    def view():
+    def view() -> View:
         views.append(None)
-        raise RuntimeError("view")
+        return View(None, lambda plugin: True)
 
     mcp.plugin_view(view)
 
@@ -2849,7 +2869,8 @@ async def test_a_read_answered_without_a_provider_never_pins_for_a_label(
     async with Client(mcp.server) as client:
         (content,) = await client.read_resource("data://about")
     assert content.text == "about"
-    assert views == []
+    # FastMCP's own lookup pins once, under the seam's slot; the label lookup adds none.
+    assert len(views) == 1
     assert labelled(duration_points(metered, "answered")) == [
         (("data://about", None, None), 1)
     ]
