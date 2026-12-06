@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-06
+
 ### Changed
 
 - **BREAKING:** with server.openapi on, a server's own route on /openapi.yaml, /openapi.json or /config.schema.json fails the start (set OPENAPI=false to serve your own), as one on /health, /started or /ready has since 0.9.0.
