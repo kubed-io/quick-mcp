@@ -39,6 +39,7 @@ from ._builtins import (
 )
 from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
+from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
 from ._shutdown import _listen_ender, _stop_hook
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
@@ -95,6 +96,19 @@ class _CallScope(Middleware):
         self.container = container
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
+        # A resources/read's slot was opened at the seam (APP-19): it is shared, and
+        # nothing nested in it shares it again.
+        opened = _CALL.get()
+        if (
+            opened is not None
+            and opened is _SEAM_CALL.get()
+            and opened.container is self.container
+        ):
+            token = _SEAM_CALL.set(None)
+            try:
+                return await call_next(context)
+            finally:
+                _SEAM_CALL.reset(token)
         call = _Call(self.container)
         token = _CALL.set(call)
         try:
@@ -490,6 +504,11 @@ class QuickMCP:
         # Inside the pin, so the prefix it takes off is the one the pinned build
         # writes; outside NameTheIndex and every provider, so none sees a prefix.
         self.server.middleware.insert(3, _TakeThePrefix())
+        # The same four, for a resources/read alone, before FastMCP looks its address
+        # up: the component scopes above share what they find open (APP-19).
+        _open_the_seam(
+            self.server, _ReadScopes(self._container, self._resolver, self._plugins)
+        )
         # Inside the resolution, so the handshake echoes and is written for this
         # request's; appended, as no other middleware needs to see it first.
         self._instructions: Instructions | None = None
