@@ -5,6 +5,7 @@ not in pytest's. The tests read what this writes: spans on stdout, log lines on 
 
 - ``console``: a traced server, then a second one with ``otel`` on after the first stopped.
 - ``off``: servers with telemetry off, then the modules they loaded.
+- ``started``: a server with ``otel`` on, and whether OpenTelemetry started in it.
 - ``bare``: a traced server in a process that configured no logging, and root as it saw it.
 - ``bare-configured``: the same, with an SDK already configured, as opentelemetry-instrument does.
 - ``prometheus``: the call metrics and a server's own counter, scraped from the exporter's port.
@@ -100,6 +101,21 @@ async def off() -> None:
         if any(name == heavy or name.startswith(heavy + ".") for heavy in HEAVY)
     )
     print(json.dumps(loaded))
+
+
+async def started() -> None:
+    import kubed.mcp.telemetry
+
+    mcp = server("started", TelemetrySettings(otel=True))
+
+    @mcp.tool
+    def held() -> bool:
+        running = kubed.mcp.telemetry._running
+        return running is not None and running._otel is not None
+
+    answers = await serve(mcp, "ping", "held")
+    sys.stdout.write(json.dumps(answers) + "\n")
+    sys.stdout.flush()
 
 
 async def bare() -> None:
@@ -207,5 +223,6 @@ if __name__ == "__main__":
         "bare-configured": bare_configured,
         "prometheus": prometheus,
         "own_meter": own_meter,
+        "started": started,
     }
     asyncio.run(modes[mode]())

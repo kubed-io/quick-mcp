@@ -824,7 +824,17 @@ async def test_a_failed_configure_logs_no_traceback_from_any_logger(
 async def test_otel_missing_is_one_warning_and_the_server_serves(
     monkeypatch, caplog
 ) -> None:
-    monkeypatch.setitem(sys.modules, "opentelemetry.sdk.trace", None)
+    class Uninstalled:
+        """What an uninstalled SDK does: no finder has opentelemetry.sdk, the parent."""
+
+        @staticmethod
+        def find_spec(name, path=None, target=None):
+            if name == "opentelemetry.sdk":
+                raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    monkeypatch.delitem(sys.modules, "opentelemetry.sdk")
+    monkeypatch.delitem(sys.modules, "opentelemetry.sdk.trace")
+    monkeypatch.setattr(sys, "meta_path", [Uninstalled, *sys.meta_path])
     monkeypatch.delitem(sys.modules, "kubed.mcp._otel", raising=False)
     monkeypatch.delattr(kubed.mcp, "_otel", raising=False)
     async with Client(served("bare", TelemetrySettings(otel=True)).server) as client:
@@ -853,16 +863,77 @@ async def test_distro_missing_is_one_warning_and_the_server_serves(
     assert calls == []
 
 
-def test_the_sdk_handler_gone_still_imports(monkeypatch) -> None:
-    import opentelemetry.sdk._logs
+def test_the_handler_that_sends_records_is_the_instrumentors() -> None:
     from opentelemetry.instrumentation.logging.handler import LoggingHandler
 
-    # Deprecated in the SDK, and the extra allows any opentelemetry-sdk<2.
-    monkeypatch.delattr(opentelemetry.sdk._logs, "LoggingHandler")
+    assert (LoggingHandler,) == kubed.mcp._otel._OTEL_HANDLERS
+
+
+def test_importing_otel_raises_none_of_our_own_deprecation_warnings(
+    monkeypatch,
+) -> None:
+    import warnings
+
+    import opentelemetry
+    import opentelemetry.sdk
+
+    # The aliases warn once, on first import: forget them so a re-import warns again.
+    monkeypatch.delitem(sys.modules, "opentelemetry._logs", raising=False)
+    monkeypatch.delitem(sys.modules, "opentelemetry.sdk._logs", raising=False)
+    # A from-import takes the parent's attribute first, without importing.
+    monkeypatch.delattr(opentelemetry, "_logs", raising=False)
+    monkeypatch.delattr(opentelemetry.sdk, "_logs", raising=False)
     monkeypatch.delitem(sys.modules, "kubed.mcp._otel", raising=False)
     monkeypatch.delattr(kubed.mcp, "_otel", raising=False)
-    otel = importlib.import_module("kubed.mcp._otel")
-    assert (LoggingHandler,) == otel._OTEL_HANDLERS
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        importlib.import_module("kubed.mcp._otel")
+    ours = [
+        w
+        for w in caught
+        if issubclass(w.category, DeprecationWarning)
+        and Path(w.filename).name == "_otel.py"
+    ]
+    assert ours == []
+
+
+def test_otel_on_starts_opentelemetry_and_the_server_serves() -> None:
+    # A process of its own: initialize() sets the providers once, for good.
+    out = _child("started", OTEL_TRACES_EXPORTER="none", OTEL_METRICS_EXPORTER="none")
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == ["pong", True]
+
+
+async def test_a_broken_opentelemetry_install_is_one_error_not_a_missing_extra(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setitem(sys.modules, "opentelemetry.logs._internal", None)
+    monkeypatch.delitem(sys.modules, "kubed.mcp._otel", raising=False)
+    monkeypatch.delattr(kubed.mcp, "_otel", raising=False)
+    async with Client(served("broken", TelemetrySettings(otel=True)).server) as client:
+        assert (await client.call_tool("ping", {})).data == "pong"
+    records = [r for r in caplog.records if r.name.startswith("kubed.mcp")]
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert "opentelemetry.logs._internal" in records[0].getMessage()
+    assert "kubed-mcp[telemetry]" not in records[0].getMessage()
+
+
+@pytest.mark.parametrize(
+    ("missing", "not_installed"),
+    [
+        ("opentelemetry", True),
+        ("opentelemetry.sdk", True),
+        ("opentelemetry.distro", True),
+        ("opentelemetry.instrumentation", True),
+        ("opentelemetry.exporter.otlp.proto.http", True),
+        ("opentelemetry.logs._internal", False),
+        ("opentelemetry._logs._internal", False),
+        ("opentelemetry.sdk._logs", False),
+        ("opentelemetry.sdk.trace", False),
+        ("pyroscope", False),
+    ],
+)
+def test_only_a_missing_extra_package_is_not_installed(missing, not_installed) -> None:
+    assert kubed.mcp.telemetry._is_extra_missing(missing) is not_installed
 
 
 async def test_otel_after_the_owner_stopped_is_one_warning(monkeypatch, caplog) -> None:
@@ -877,7 +948,7 @@ async def test_otel_after_the_owner_stopped_is_one_warning(monkeypatch, caplog) 
 
 
 def test_a_provider_that_hangs_on_shutdown_is_left_behind(monkeypatch, caplog) -> None:
-    from opentelemetry import _logs, metrics, trace
+    from opentelemetry import logs, metrics, trace
 
     import kubed.mcp._otel
     from kubed.mcp._otel import _Otel
@@ -900,7 +971,7 @@ def test_a_provider_that_hangs_on_shutdown_is_left_behind(monkeypatch, caplog) -
     monkeypatch.setattr(kubed.mcp._otel, "_SHUTDOWN_SECONDS", 0.1)
     monkeypatch.setattr(trace, "get_tracer_provider", Hanging)
     monkeypatch.setattr(metrics, "get_meter_provider", Meter)
-    monkeypatch.setattr(_logs, "get_logger_provider", Logger)
+    monkeypatch.setattr(logs, "get_logger_provider", Logger)
     began = time.monotonic()
     try:
         _Otel(owned=EVERY_KIND, logging_instrumented=False).stop()
@@ -916,7 +987,7 @@ def test_a_provider_that_hangs_on_shutdown_is_left_behind(monkeypatch, caplog) -
 
 
 def test_a_provider_that_fails_to_stop_is_logged_by_type(monkeypatch, caplog) -> None:
-    from opentelemetry import _logs, metrics, trace
+    from opentelemetry import logs, metrics, trace
 
     import kubed.mcp._otel
     from kubed.mcp._otel import _Otel
@@ -928,7 +999,7 @@ def test_a_provider_that_fails_to_stop_is_logged_by_type(monkeypatch, caplog) ->
     for module, getter in (
         (trace, "get_tracer_provider"),
         (metrics, "get_meter_provider"),
-        (_logs, "get_logger_provider"),
+        (logs, "get_logger_provider"),
     ):
         monkeypatch.setattr(module, getter, Failing)
     _Otel(owned=EVERY_KIND, logging_instrumented=False).stop()
@@ -988,7 +1059,7 @@ def test_prometheus_serves_the_call_metrics_on_a_port_of_its_own() -> None:
 
 def _fake_providers(monkeypatch) -> list[str]:
     """Fake global tracer, meter and logger providers; the list of those shut down."""
-    from opentelemetry import _logs, metrics, trace
+    from opentelemetry import logs, metrics, trace
 
     stopped: list[str] = []
 
@@ -1001,7 +1072,7 @@ def _fake_providers(monkeypatch) -> list[str]:
     for module, getter, kind in (
         (trace, "get_tracer_provider", "tracer"),
         (metrics, "get_meter_provider", "meter"),
-        (_logs, "get_logger_provider", "logger"),
+        (logs, "get_logger_provider", "logger"),
     ):
         monkeypatch.setattr(module, getter, lambda kind=kind: provider(kind))
     return stopped
@@ -1016,8 +1087,8 @@ def _stand_in_providers(
     until the function returned is called, as initialize() sets them. The list is the
     kinds shut down, in order.
     """
-    from opentelemetry import _logs, metrics, trace
-    from opentelemetry._logs._internal import ProxyLoggerProvider
+    from opentelemetry import logs, metrics, trace
+    from opentelemetry.logs._internal import ProxyLoggerProvider
     from opentelemetry.metrics._internal import _ProxyMeterProvider
 
     stopped: list[str] = []
@@ -1046,7 +1117,7 @@ def _stand_in_providers(
     for module, getter, kind in (
         (trace, "get_tracer_provider", "tracer"),
         (metrics, "get_meter_provider", "meter"),
-        (_logs, "get_logger_provider", "logger"),
+        (logs, "get_logger_provider", "logger"),
     ):
         monkeypatch.setattr(module, getter, lambda kind=kind: current[kind])
     return stopped, install
