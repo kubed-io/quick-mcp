@@ -3254,6 +3254,9 @@ def test_an_endpoint_with_no_host_says_so(monkeypatch, endpoint) -> None:
         # A Docker Compose service name.
         ("pyro_scope:4040", "pyro_scope:4040"),
         ("http://user:s3cret@pyro_scope:4040", "pyro_scope:4040"),
+        # An "@" spelt "%40" ends userinfo too, and is as ambiguous after a "?".
+        ("http://user%3As3cret%40pyro:4040", "pyro:4040"),
+        ("http://pyro:4040/?a=s3cret%40c", "an address with no host"),
     ],
 )
 def test_the_start_line_never_shows_a_credential(address, shown) -> None:
@@ -3538,6 +3541,24 @@ def test_a_userinfo_with_a_slash_is_never_probed(
     ((_, line),) = probe_lines(caplog)
     assert line.endswith("unreachable: invalid address")
     assert_safe(caplog.records, "u:p")
+
+
+def test_a_userinfo_ended_by_an_encoded_at_is_never_probed(
+    monkeypatch, no_proxies, caplog
+) -> None:
+    # Its credentials could only be guessed, so none are sent anywhere.
+    address = "http://user%3As3cret%40pyro:4040"
+    with pytest.raises(ValueError, match="ambiguous userinfo"):
+        kubed.mcp.telemetry._ready(address)
+    opened: list[object] = []
+    monkeypatch.setattr(
+        urllib.request.OpenerDirector, "open", lambda *a, **kw: opened.append(a)
+    )
+    _Probe(address, timeout=1).check()
+    assert opened == []
+    ((_, line),) = probe_lines(caplog)
+    assert line == "profiles: pyroscope at pyro:4040 unreachable: invalid address"
+    assert_safe(caplog.records, "s3cret")
 
 
 def test_an_empty_userinfo_sends_no_authorization(stub, no_proxies, caplog) -> None:

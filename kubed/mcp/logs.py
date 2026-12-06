@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import field_validator
 
-from ._config import Config, Field, config
+from ._config import Config, Field, _userinfo_masked, config
 
 __all__ = ["LoggingSettings", "Logs"]
 
@@ -37,6 +37,10 @@ HELD_LOGGERS = {
     "mcp.server.sse": logging.INFO,  # each JSON-RPC body
     "fastmcp.server.context.to_client": logging.INFO,  # every ctx.log message
 }
+# Loggers whose records can quote a URL a client sent, userinfo and all: FastMCP writes
+# ``Error reading resource '<uri>'`` on this one. A logger's filters see only its own
+# records, never a child's, so the mask goes on the logger that writes the line.
+MASKED_LOGGERS = ("fastmcp.server.server",)
 
 
 @config("logging")
@@ -149,6 +153,36 @@ class _CallableFilter(logging.Filter):
         return bool(self.fn(record))
 
 
+class _MaskUserinfo(logging.Filter):
+    """Each URL's userinfo in a record's message and traceback written ``***``, as the
+    boot line masks it. It never drops a record.
+
+    Only a record whose text held userinfo is rewritten: its message becomes the masked
+    text with no arguments. A traceback that masking changed is kept as text only, in
+    ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001  # a broken record is the handler's to report
+            return True
+        masked = _userinfo_masked(message)
+        if masked != message:
+            record.msg, record.args = masked, None
+        if record.exc_info or record.exc_text:
+            text = record.exc_text or logging.Formatter().formatException(
+                record.exc_info  # type: ignore[arg-type]
+            )
+            masked = _userinfo_masked(text)
+            if masked != text:
+                record.exc_text, record.exc_info = masked, None
+        return True
+
+
+_MASK_USERINFO = _MaskUserinfo()
+
+
 def _number(level: str) -> int:
     return logging.getLevelNamesMapping()[level]
 
@@ -168,6 +202,8 @@ class Logs:
 
     def __init__(self) -> None:
         self._reset()
+        for name in MASKED_LOGGERS:
+            self.filter(name, _MASK_USERINFO)
 
     def _reset(self) -> None:
         """Forget the settings, holds, traffic, touched loggers and handler."""
