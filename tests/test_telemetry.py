@@ -1665,6 +1665,7 @@ async def test_profiles_and_otel_link_each_root_span(
     pyroscope, span_profiles, traced, spans, monkeypatch
 ) -> None:
     from opentelemetry.context import Context
+    from opentelemetry.trace import SpanKind
 
     provider, _ = traced
     profiles = sys.modules["pyroscope"]
@@ -1681,11 +1682,19 @@ async def test_profiles_and_otel_link_each_root_span(
     settings = TelemetrySettings(profiles=ADDRESS, otel=True)
     async with Client(served("linked", settings).server) as client:
         assert (await client.call_tool("ping", {})).data == "pong"
-    # In-process the root is the client's tools/call span, the server's is its child:
-    # behind a real transport the server's span has a remote parent and is the root.
+    # FastMCP takes a valid _meta trace context as the server span's parent and keeps an
+    # ambient span only as a link, so in-process too the server's span has a remote
+    # parent and is a root, as it is behind a real transport. The client's tools/call
+    # span is a root of its own.
+    (server,) = [
+        s
+        for s in spans.get_finished_spans()
+        if s.kind == SpanKind.SERVER and s.name == "tools/call ping"
+    ]
+    assert server.parent is not None and server.parent.is_remote
     assert ("start", "tools/call ping") in EVENTS
     assert ("end", "tools/call ping") in EVENTS
-    assert ("start", "tools/call") not in EVENTS
+    assert ("start", "tools/call") in EVENTS
     assert "profiles stopped" in EVENTS
     assert "profiles stopping" in [s.name for s in spans.get_finished_spans()]
     assert not [
