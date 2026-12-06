@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, NoReturn, Protocol, runtime_checkable
+from typing import Any, NoReturn, Protocol, TypeVar, cast, runtime_checkable
 from urllib.parse import quote, unquote, urlparse
 
 import anyio
@@ -109,6 +109,7 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 # A proxy until a tracer provider is set: what a build's span is made with (TEL-24).
 _TRACER = trace.get_tracer("kubed.mcp")
 
@@ -1253,24 +1254,7 @@ class _PinScope(Middleware):
         self._plugins = plugins
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
-        pins = _PINS.get() or {}
-        slot = pins.get(self._plugins)
-        token = None
-        if slot is None:
-            slot = _Slot()
-            token = _PINS.set({**pins, self._plugins: slot})
-        try:
-            result = await call_next(context)
-        except Exception:
-            if slot.error is None:
-                raise
-            result = None  # the pin's failure is what the request fails with
-        finally:
-            if token is not None:
-                _PINS.reset(token)
-        if slot.error is not None:
-            self._fail(slot.error, token is not None)
-        return result
+        return await _pinned_around(self._plugins, lambda: call_next(context))
 
     @staticmethod
     def _fail(error: Exception, owner: bool) -> NoReturn:
@@ -1285,6 +1269,29 @@ class _PinScope(Middleware):
                 "plugin pin failed: %s: %s", type(error).__name__, error, exc_info=error
             )
         raise MCPError(code=INTERNAL_ERROR, message="Internal server error") from error
+
+
+async def _pinned_around(plugins: Plugins, call: Callable[[], Awaitable[_T]]) -> _T:
+    """``call()`` inside the pin slot of ``plugins``: the open one, else one opened
+    for it. It fails for the pin's error as ``_PinScope`` says, logged by the opener."""
+    pins = _PINS.get() or {}
+    slot = pins.get(plugins)
+    token = None
+    if slot is None:
+        slot = _Slot()
+        token = _PINS.set({**pins, plugins: slot})
+    try:
+        result = await call()
+    except Exception:
+        if slot.error is None:
+            raise
+        result = None  # the pin's failure is what the request fails with
+    finally:
+        if token is not None:
+            _PINS.reset(token)
+    if slot.error is not None:
+        _PinScope._fail(slot.error, token is not None)
+    return cast(_T, result)
 
 
 @dataclass

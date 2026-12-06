@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import SecretStr
 
-from ._config import Config, Field, config
+from ._config import _SEPARATOR, Config, Field, _last_separator, config
 
 if TYPE_CHECKING:
     from ._metrics import _CallMetrics
@@ -296,17 +296,17 @@ def _call_metrics(settings: TelemetrySettings | None) -> _CallMetrics | None:
 def _split_userinfo(rest: str) -> tuple[str | None, str] | None:
     """Split an address without its scheme into userinfo and the rest, or ``None``.
 
-    Userinfo ends at the last ``@``. An ``@`` after a ``?`` or ``#`` makes the split
-    ambiguous, since the text before it may be a password holding an unencoded ``?``:
-    that returns ``None``.
+    Userinfo ends at the last ``@`` or ``%40``, matched as text with no escape decoded.
+    An ``@`` or ``%40`` after a ``?`` or ``#`` makes the split ambiguous, since the
+    text before it may be a password holding an unencoded ``?``: that returns ``None``.
     """
-    if "@" not in rest:
+    last = _last_separator(rest)
+    if last is None:
         return None, rest
     query = min((i for i in (rest.find("?"), rest.find("#")) if i >= 0), default=-1)
-    if query >= 0 and "@" in rest[query:]:
+    if query >= 0 and _SEPARATOR.search(rest, query):
         return None
-    userinfo, _, host = rest.rpartition("@")
-    return userinfo, host
+    return rest[: last.start()], rest[last.end() :]
 
 
 def _where(address: str) -> str:
@@ -315,14 +315,14 @@ def _where(address: str) -> str:
     It serves the profiles address and the OTLP endpoints.
 
     An address without ``://`` is read as ``//<address>``. Userinfo ends at the last
-    ``@``, so a password with an unencoded ``/`` is never shown. An ``@`` after a ``?``
-    or ``#`` shows nothing: the text before it may be a password holding an unencoded
-    ``?``, and the text after it is the query's. A host is shown only when it is an IP
-    address or looks like a hostname (letters, digits, dots, hyphens and underscores,
-    starting and ending with a letter, digit or underscore) and the address gave a
-    scheme, a valid port, or a host with a dot. Otherwise a bare token, or ``user:pw``
-    with no ``@``, could print a credential, so it shows ``an address with no host``.
-    Never raises.
+    ``@`` or ``%40``, so a password with an unencoded ``/`` is never shown. An ``@`` or
+    ``%40`` after a ``?`` or ``#`` shows nothing: the text before it may be a password
+    holding an unencoded ``?``, and the text after it is the query's. A host is shown
+    only when it is an IP address or looks like a hostname (letters, digits, dots,
+    hyphens and underscores, starting and ending with a letter, digit or underscore)
+    and the address gave a scheme, a valid port, or a host with a dot. Otherwise a bare
+    token, or ``user:pw`` with no ``@``, could print a credential, so it shows ``an
+    address with no host``. Never raises.
     """
     nothing = "an address with no host"
     schemed = "://" in address
@@ -392,18 +392,23 @@ def _ready(address: str) -> tuple[str, str | None]:
     it and sent as Basic auth; an empty one sends none. An address that can't be split
     that way raises ``ValueError``, so nothing is probed. So does a userinfo holding a
     ``/`` or ``\\``: the agent ends an http host at the first of either, so it would
-    send the credentials to the host after the last ``@``. The URL is the host and port,
+    send the credentials to the host after the last ``@``. So does a userinfo ended by
+    ``%40``, whose credentials could only be guessed. The URL is the host and port,
     the path without trailing slashes, then ``/ready``: the query and fragment are
     dropped.
     """
-    scheme, _, rest = (
+    scheme, _, address_rest = (
         address.partition("://") if "://" in address else ("http", "", address)
     )
-    split = _split_userinfo(rest)
+    split = _split_userinfo(address_rest)
     if split is None:
         raise ValueError("ambiguous userinfo")
     userinfo, rest = split
-    if userinfo is not None and ("/" in userinfo or "\\" in userinfo):
+    if userinfo is not None and (
+        "/" in userinfo
+        or "\\" in userinfo
+        or address_rest.startswith("%40", len(userinfo))
+    ):
         raise ValueError("ambiguous userinfo")
     rest = re.split(r"[?#]", rest, maxsplit=1)[0]
     authority, slash, path = rest.partition("/")

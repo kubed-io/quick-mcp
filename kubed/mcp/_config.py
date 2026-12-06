@@ -1516,9 +1516,13 @@ _MASK = "**********"
 # A URL inside a string: its scheme and what follows to whitespace or the next scheme.
 # Everything from "://" to the segment's last "@" is userinfo, so a "/", "?" or "#" in a
 # password can't end it early, and an "@" in a path masks the host too: over-masked is
-# safe, leaked is not. The scan walks the "://" marks with str.find, so it is linear in
-# the string; a regex over a long run of scheme characters is quadratic.
+# safe, leaked is not. The "@" may be spelt "%40", matched as text and never decoded,
+# so a password holding "%2540" is cut whole at the real separator after it. The scan
+# walks the "://" marks with str.find, so it is linear in the string; a regex over a
+# long run of scheme characters is quadratic.
 _SCHEME_CHARS = frozenset(string.ascii_letters + string.digits + "+.-")
+# Where userinfo may end: an "@", however it is spelt.
+_SEPARATOR = re.compile(r"@|%40")
 _SPACE = re.compile(r"\s")
 # A query value named username, token, or ending in password: the store's rule.
 _SECRET_QUERY = re.compile(r"(?i)([?&](?:[^&=#]*password|token|username)=)[^&#]*")
@@ -1539,13 +1543,20 @@ def _schemes(text: str) -> list[tuple[int, int]]:
     return found
 
 
+def _last_separator(text: str) -> re.Match[str] | None:
+    """Where userinfo in ``text`` would end: its last ``@`` or ``%40``, or ``None``."""
+    found = list(_SEPARATOR.finditer(text))
+    return found[-1] if found else None
+
+
 def _userinfo_masked(text: str) -> str:
     """``text`` with each URL's userinfo, and its secret query values (``username``,
     ``token`` and any name ending in ``password``), written as ``***``, and nothing
     else changed.
 
     Each string is searched on its own: a URL may sit anywhere in it, as in
-    ``--proxy-server=http://u:p@proxy:3128``.
+    ``--proxy-server=http://u:p@proxy:3128``. Userinfo ends at the last ``@`` or
+    ``%40``, matched as text with no escape decoded, and is written ``***@``.
     """
     schemes = _schemes(text)
     out, at = [], 0
@@ -1554,8 +1565,9 @@ def _userinfo_masked(text: str) -> str:
         space = _SPACE.search(text, sep + 3, limit)
         end = space.start() if space else limit
         rest = text[sep + 3 : end]
-        if "@" in rest:
-            rest = "***@" + rest.rpartition("@")[2]
+        last = _last_separator(rest)
+        if last is not None:
+            rest = "***@" + rest[last.end() :]
         out += [
             text[at:start],
             text[start : sep + 3],

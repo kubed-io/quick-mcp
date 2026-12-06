@@ -1234,43 +1234,6 @@ def test_an_initialize_that_sets_no_provider_owns_nothing(monkeypatch) -> None:
     assert kubed.mcp._otel._stopped is False
 
 
-# An SDK someone configured before the server started, as opentelemetry-instrument does.
-# A tracer provider is set once per process, so from the first test that asks for it,
-# it stays set for the rest of the session: tests of the initialize() path patch
-# _sdk_configured rather than rely on an unconfigured process.
-
-
-@pytest.fixture(scope="session")
-def traced() -> Iterator[tuple[object, object]]:
-    """A tracer provider set globally, and the exporter its spans go to."""
-    from opentelemetry import trace
-    from opentelemetry.instrumentation.logging import LoggingInstrumentor
-    from opentelemetry.sdk.resources import Resource
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
-        InMemorySpanExporter,
-    )
-    from opentelemetry.sdk.trace.sampling import ALWAYS_ON
-
-    exporter = InMemorySpanExporter()
-    # Set up before _clean runs: the shell's OTEL_* (a sampler, OTEL_SDK_DISABLED) go.
-    with pytest.MonkeyPatch.context() as env:
-        for name in [n for n in os.environ if n.startswith("OTEL_")]:
-            env.delenv(name)
-        provider = TracerProvider(
-            sampler=ALWAYS_ON,
-            resource=Resource.create({"service.name": "preset"}),
-        )
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    trace.set_tracer_provider(provider)
-    # set_tracer_provider only warns when one was set before: it must be this one.
-    assert trace.get_tracer_provider() is provider
-    yield provider, exporter
-    if LoggingInstrumentor().is_instrumented_by_opentelemetry:
-        LoggingInstrumentor().uninstrument()
-
-
 @pytest.fixture
 def spans(traced) -> object:
     """The session's exporter, emptied of the spans earlier tests left in it."""
@@ -1630,7 +1593,8 @@ def span_profiles(pyroscope, monkeypatch) -> types.ModuleType:
 
     class PyroscopeSpanProcessor(SpanProcessor):
         # The real one's test: only a root span tags the thread. Recording every span
-        # would hide that in-process the root is the client's span, not the server's.
+        # would hide which spans are roots: in-process both the client's span and the
+        # server's are, the server's by its remote parent from the request's _meta.
         @staticmethod
         def _root(span) -> bool:
             return span.parent is None or span.parent.is_remote
@@ -1665,6 +1629,7 @@ async def test_profiles_and_otel_link_each_root_span(
     pyroscope, span_profiles, traced, spans, monkeypatch
 ) -> None:
     from opentelemetry.context import Context
+    from opentelemetry.trace import SpanKind
 
     provider, _ = traced
     profiles = sys.modules["pyroscope"]
@@ -1681,11 +1646,19 @@ async def test_profiles_and_otel_link_each_root_span(
     settings = TelemetrySettings(profiles=ADDRESS, otel=True)
     async with Client(served("linked", settings).server) as client:
         assert (await client.call_tool("ping", {})).data == "pong"
-    # In-process the root is the client's tools/call span, the server's is its child:
-    # behind a real transport the server's span has a remote parent and is the root.
+    # FastMCP takes a valid _meta trace context as the server span's parent and keeps an
+    # ambient span only as a link, so in-process too the server's span has a remote
+    # parent and is a root, as it is behind a real transport. The client's tools/call
+    # span is a root of its own.
+    (server,) = [
+        s
+        for s in spans.get_finished_spans()
+        if s.kind == SpanKind.SERVER and s.name == "tools/call ping"
+    ]
+    assert server.parent is not None and server.parent.is_remote
     assert ("start", "tools/call ping") in EVENTS
     assert ("end", "tools/call ping") in EVENTS
-    assert ("start", "tools/call") not in EVENTS
+    assert ("start", "tools/call") in EVENTS
     assert "profiles stopped" in EVENTS
     assert "profiles stopping" in [s.name for s in spans.get_finished_spans()]
     assert not [
@@ -1867,25 +1840,6 @@ def test_a_renamed_span_leaves_no_tag_behind(pyroscope_tags) -> None:
 
 
 # -- call metrics -------------------------------------------------------------
-
-
-@pytest.fixture(scope="session")
-def metered(traced) -> object:
-    """A meter provider set globally, with one in-memory reader: the call metrics' sink.
-
-    It needs ``traced``: _sdk_configured() reads the tracer provider, so the SDK counts as
-    configured and initialize() never runs.
-    """
-    from opentelemetry import metrics
-    from opentelemetry.sdk.metrics import MeterProvider
-    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
-
-    reader = InMemoryMetricReader()
-    provider = MeterProvider(metric_readers=[reader])
-    metrics.set_meter_provider(provider)
-    # set_meter_provider only warns when one was set before: it must be this one.
-    assert metrics.get_meter_provider() is provider
-    return reader
 
 
 def _middleware(mcp: QuickMCP) -> list[type]:
@@ -2348,6 +2302,24 @@ async def test_a_static_read_a_template_also_matches_is_labelled_by_it(
     # The static resource answered, and the template labels it.
     assert content.text == "fixed"
     assert reads(duration_points(metered, "shadowed")) == [("data://items/{id}", 1)]
+
+
+async def test_a_respelled_read_is_labelled_by_what_it_resolved_to(metered) -> None:
+    mcp = resourced("respelled")
+
+    @mcp.resource("data://{name}")
+    def named(name: str) -> str:
+        return f"named {name}"
+
+    async with Client(mcp.server) as client:
+        # FastMCP resolves another spelling of a URI to the one it names: %74 is "t".
+        (content,) = await client.read_resource("data://abou%74")
+    # The static resource answered, so the read was resolved before the label.
+    assert content.text == "about"
+    points = duration_points(metered, "respelled")
+    assert labelled(points) == [(("data://{name}", None, None), 1)]
+    for point in points:
+        assert not any("abou%74" in str(v) for v in point.attributes.values())
 
 
 async def test_a_plugin_skill_read_under_a_prefix_is_labelled_without_it(
@@ -2830,13 +2802,15 @@ async def test_a_read_answered_without_a_provider_never_pins_for_a_label(
     from fastmcp.resources import ResourceResult
     from fastmcp.server.middleware import Middleware
 
+    from kubed.mcp.plugins import View
+
     mcp = QuickMCP("answered", config={"telemetry": TelemetrySettings(otel=True)})
     mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
     views: list[None] = []
 
-    def view():
+    def view() -> View:
         views.append(None)
-        raise RuntimeError("view")
+        return View(None, lambda plugin: True)
 
     mcp.plugin_view(view)
 
@@ -2849,7 +2823,8 @@ async def test_a_read_answered_without_a_provider_never_pins_for_a_label(
     async with Client(mcp.server) as client:
         (content,) = await client.read_resource("data://about")
     assert content.text == "about"
-    assert views == []
+    # FastMCP's own lookup pins once, under the seam's slot; the label lookup adds none.
+    assert len(views) == 1
     assert labelled(duration_points(metered, "answered")) == [
         (("data://about", None, None), 1)
     ]
@@ -3224,6 +3199,9 @@ def test_an_endpoint_with_no_host_says_so(monkeypatch, endpoint) -> None:
         # A Docker Compose service name.
         ("pyro_scope:4040", "pyro_scope:4040"),
         ("http://user:s3cret@pyro_scope:4040", "pyro_scope:4040"),
+        # An "@" spelt "%40" ends userinfo too, and is as ambiguous after a "?".
+        ("http://user%3As3cret%40pyro:4040", "pyro:4040"),
+        ("http://pyro:4040/?a=s3cret%40c", "an address with no host"),
     ],
 )
 def test_the_start_line_never_shows_a_credential(address, shown) -> None:
@@ -3508,6 +3486,24 @@ def test_a_userinfo_with_a_slash_is_never_probed(
     ((_, line),) = probe_lines(caplog)
     assert line.endswith("unreachable: invalid address")
     assert_safe(caplog.records, "u:p")
+
+
+def test_a_userinfo_ended_by_an_encoded_at_is_never_probed(
+    monkeypatch, no_proxies, caplog
+) -> None:
+    # Its credentials could only be guessed, so none are sent anywhere.
+    address = "http://user%3As3cret%40pyro:4040"
+    with pytest.raises(ValueError, match="ambiguous userinfo"):
+        kubed.mcp.telemetry._ready(address)
+    opened: list[object] = []
+    monkeypatch.setattr(
+        urllib.request.OpenerDirector, "open", lambda *a, **kw: opened.append(a)
+    )
+    _Probe(address, timeout=1).check()
+    assert opened == []
+    ((_, line),) = probe_lines(caplog)
+    assert line == "profiles: pyroscope at pyro:4040 unreachable: invalid address"
+    assert_safe(caplog.records, "s3cret")
 
 
 def test_an_empty_userinfo_sends_no_authorization(stub, no_proxies, caplog) -> None:

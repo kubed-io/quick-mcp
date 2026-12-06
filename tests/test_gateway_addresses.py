@@ -192,7 +192,9 @@ async def test_the_providers_are_asked_the_plain_address(
 ):
     """FastMCP hands an extension method's raw params to ``on_request`` as a dict and
     a read's as a model; either way, inside the strip only the plain address is seen,
-    and with nothing to take off the message is the very one that arrived."""
+    and with nothing to take off the message is the very one that arrived. A read's
+    address is taken at the seam, before FastMCP looks it up (APP-19), so its whole
+    chain sees the plain one and the component strip finds nothing to take."""
     mcp = kit(tmp_path)
     outside, inside = _Seen(), _Seen()
     taker = next(
@@ -204,11 +206,12 @@ async def test_the_providers_are_asked_the_plain_address(
         await request(client, method, uri=sent)
     (before,), (after,) = outside.messages, inside.messages
     if method == "resources/read":
-        assert (str(before.uri), str(after.uri)) == (sent, asked)
+        assert (str(before.uri), str(after.uri)) == (asked, asked)
+        assert after is before
     else:
         assert type(before) is dict and type(after) is dict
         assert (before["uri"], after["uri"]) == (sent, asked)
-    assert (after is before) == (sent == asked)
+        assert (after is before) == (sent == asked)
 
 
 RULE_TREE = {

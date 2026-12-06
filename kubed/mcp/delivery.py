@@ -675,6 +675,34 @@ class _ResolveScope(Middleware):
             _RESOLVED.reset(token)
 
 
+def _resolve_at_the_seam(resolver: _Resolver, ctx: Any) -> Resolved:
+    """What ``resolver`` resolves the request of the low-level context ``ctx`` to, as
+    ``_ResolveScope`` resolves it (APP-19).
+
+    The clientInfo is its ``_meta``'s, then its session's (DLV-14), and the extensions
+    its session's ``client_capabilities`` (DLV-11). A lookup that fails counts as none.
+    Never ``initialize``, so it warns.
+    """
+
+    def meta() -> object:
+        found = ctx.params.get("_meta")
+        return found.get(_CLIENT_INFO) if isinstance(found, Mapping) else None
+
+    client: Implementation | None = None
+    for lookup in (meta, lambda: ctx.session.client_params.client_info):
+        try:
+            client = _valid_client(lookup())
+        except Exception:  # noqa: BLE001 - a lookup that fails counts as none (DLV-14)
+            continue
+        if client is not None:
+            break
+    try:
+        extensions = _extension_ids(ctx.session.client_capabilities)
+    except Exception:  # noqa: BLE001 - a lookup that fails is none (DLV-11)
+        extensions = None
+    return resolver.resolve(request_values(), client, extensions, warn=True)
+
+
 def _resolved() -> Resolved:
     """The current request's resolution.
 

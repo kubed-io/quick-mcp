@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import field_validator
 
-from ._config import Config, Field, config
+from ._config import Config, Field, _userinfo_masked, config
 
 __all__ = ["LoggingSettings", "Logs"]
 
@@ -36,6 +36,36 @@ HELD_LOGGERS = {
     "fastmcp.server.mixins.mcp_operations": logging.INFO,  # a call's arguments
     "mcp.server.sse": logging.INFO,  # each JSON-RPC body
     "fastmcp.server.context.to_client": logging.INFO,  # every ctx.log message
+}
+# Loggers whose records can quote a URL a client sent, userinfo and all: FastMCP writes
+# ``Error reading resource '<uri>'`` on the first, a provider's failed lookup
+# ``Error during get_resource('<uri>')`` on the second, and the plugin layer's failed
+# pin carries the read's address in its traceback on the third. A logger's filters see
+# only its own records, never a child's, so the mask goes on the logger that writes it.
+MASKED_LOGGERS = (
+    "fastmcp.server.server",
+    "fastmcp.server.providers.aggregate",
+    "kubed.mcp.plugins",
+)
+
+
+def _a_provider_error(record: logging.LogRecord) -> bool:
+    """FastMCP's provider error: a warning, with no traceback."""
+    return record.getMessage().startswith("Error during ")
+
+
+def _a_failure(record: logging.LogRecord) -> bool:
+    """The plugin layer's pin failure, its one record with a traceback."""
+    return bool(record.exc_info or record.exc_text)
+
+
+# Of those, the loggers whose other lines name addresses with an ``@`` the mask would
+# take for the end of userinfo, so only the record that can quote a sent URL is masked:
+# FastMCP keys a component ``resource:skill://lib/guide/SKILL.md@`` in its duplicate
+# warning, and the plugin layer names its own addresses (``agent://t/review@beta.md``).
+_MASKED_ONLY: dict[str, Callable[[logging.LogRecord], bool]] = {
+    "fastmcp.server.providers.aggregate": _a_provider_error,
+    "kubed.mcp.plugins": _a_failure,
 }
 
 
@@ -149,6 +179,43 @@ class _CallableFilter(logging.Filter):
         return bool(self.fn(record))
 
 
+class _MaskUserinfo(logging.Filter):
+    """Each URL's userinfo in a record's message and traceback written ``***``, as the
+    boot line masks it. It never drops a record.
+
+    Only a record whose text held userinfo is rewritten: its message becomes the masked
+    text with no arguments. A traceback that masking changed is kept as text only, in
+    ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
+    With ``only``, a record it does not hold goes on untouched.
+    """
+
+    def __init__(self, only: Callable[[logging.LogRecord], bool] | None = None) -> None:
+        super().__init__()
+        self.only = only
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if self.only is not None and not self.only(record):
+                return True
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001  # a broken record is the handler's to report
+            return True
+        masked = _userinfo_masked(message)
+        if masked != message:
+            record.msg, record.args = masked, None
+        if record.exc_info or record.exc_text:
+            text = record.exc_text or logging.Formatter().formatException(
+                record.exc_info  # type: ignore[arg-type]
+            )
+            masked = _userinfo_masked(text)
+            if masked != text:
+                record.exc_text, record.exc_info = masked, None
+        return True
+
+
+_MASKS = {name: _MaskUserinfo(_MASKED_ONLY.get(name)) for name in MASKED_LOGGERS}
+
+
 def _number(level: str) -> int:
     return logging.getLevelNamesMapping()[level]
 
@@ -168,6 +235,8 @@ class Logs:
 
     def __init__(self) -> None:
         self._reset()
+        for name, mask in _MASKS.items():
+            self.filter(name, mask)
 
     def _reset(self) -> None:
         """Forget the settings, holds, traffic, touched loggers and handler."""

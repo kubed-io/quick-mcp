@@ -1418,6 +1418,25 @@ def test_masking_a_long_string_is_linear(text) -> None:
     assert time.perf_counter() - started < 1.0
 
 
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("test://user:hunter2@host", "test://***@host"),
+        ("test://user%3Ahunter2%40host", "test://***@host"),
+        ("'test://user%3Ahunter2%40host'", "'test://***@host'"),
+        # A password holding an encoded "%40" is cut whole at the real separator.
+        ("http://u:p%2540ss@host/x", "http://***@host/x"),
+        # A "%40" in a path over-masks, and never leaks.
+        ("http://host/a%40b", "http://***@b"),
+        ("redis://h:6379/0", "redis://h:6379/0"),
+    ],
+)
+def test_userinfo_ends_at_either_spelling(text, masked) -> None:
+    from kubed.mcp._config import _userinfo_masked
+
+    assert _userinfo_masked(text) == masked
+
+
 def test_a_url_at_any_depth_is_masked() -> None:
     environ = {
         "URLS_DEEP": '{"a": ["https://t@example.com"]}',

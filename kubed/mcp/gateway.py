@@ -4,15 +4,17 @@ A gateway in front of this server rewrites the structured fields of what it rela
 (names, URIs), never the text of a skill or a prompt. So a skill that links to
 ``skill://lib/guide/SKILL.md`` would send the model to an address the gateway does
 not serve. A client names the gateway's prefix, and ``prefixed`` writes it into
-those addresses. ``unprefixed`` takes it off one address, and ``_TakeThePrefix`` does so
-for the addresses a client sends back, before any provider is asked.
+those addresses. ``unprefixed`` takes it off one address. For a client's own
+``resources/read`` the prefix is taken at FastMCP's low-level server, before FastMCP
+looks the address up (APP-19); ``_TakeThePrefix`` takes it for the extension methods
+and for a read made inside another request.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Awaitable, Callable, Mapping
+from typing import Any, TypeVar
 
 from fastmcp.exceptions import NotFoundError
 from fastmcp.server.middleware import Middleware
@@ -20,6 +22,8 @@ from fastmcp.server.middleware import Middleware
 from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
 from kubed.mcp.skills import FolderNotFound
 from mcp.shared.exceptions import MCPError
+
+_T = TypeVar("_T")
 
 SCHEMES = ("skill", "prompt", "agent", "rule")
 _SCHEME_ALTS = "|".join(map(re.escape, SCHEMES))
@@ -167,16 +171,20 @@ class _TakeThePrefix(Middleware):
     It sits inside ``_PinScope``, so the prefix it takes off is the one the pinned
     build writes, and outside ``NameTheIndex`` and every provider, so none of them
     sees a prefix. A miss names the address as sent. A message with nothing to take
-    off goes on as it came.
+    off goes on as it came. A client's ``resources/read`` was taken at the seam
+    already (APP-19), so here it has nothing to take off: a nested read still has.
     """
 
     async def on_read_resource(self, context: Any, call_next: Any) -> Any:
         sent = str(context.message.uri)
-        passed = _plain(sent, prefix())
-        if passed == sent:
-            return await call_next(context)
-        message = context.message.model_copy(update={"uri": passed})
-        return await self._ask(context.copy(message=message), call_next, passed, sent)
+
+        def ask(passed: str) -> Awaitable[Any]:
+            if passed == sent:
+                return call_next(context)
+            message = context.message.model_copy(update={"uri": passed})
+            return call_next(context.copy(message=message))
+
+        return await _taken(sent, ask)
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
         if context.method not in _EXTENSION_METHODS:
@@ -187,18 +195,25 @@ class _TakeThePrefix(Middleware):
         sent = message.get("uri") if isinstance(message, Mapping) else None
         if not isinstance(sent, str):
             return await call_next(context)
-        passed = _plain(sent, prefix())
-        if passed == sent:
-            return await call_next(context)
-        message = {**message, "uri": passed}
-        return await self._ask(context.copy(message=message), call_next, passed, sent)
 
-    @staticmethod
-    async def _ask(context: Any, call_next: Any, passed: str, sent: str) -> Any:
-        try:
-            return await call_next(context)
-        except Exception as exc:
-            renamed = _as_sent(exc, passed, sent)
-            if renamed is None:
-                raise
-            raise renamed from None
+        def ask(passed: str) -> Awaitable[Any]:
+            if passed == sent:
+                return call_next(context)
+            return call_next(context.copy(message={**message, "uri": passed}))
+
+        return await _taken(sent, ask)
+
+
+async def _taken(sent: str, ask: Callable[[str], Awaitable[_T]]) -> _T:
+    """``ask`` for the plain address of ``sent`` (GW-4): ``sent`` itself when it has
+    nothing to take off, and otherwise a miss names the address as sent."""
+    passed = _plain(sent, prefix())
+    if passed == sent:
+        return await ask(sent)
+    try:
+        return await ask(passed)
+    except Exception as exc:
+        renamed = _as_sent(exc, passed, sent)
+        if renamed is None:
+            raise
+        raise renamed from None
