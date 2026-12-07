@@ -110,10 +110,59 @@ async def test_a_delete_after_a_take_removes_the_group_too(inbox):
     assert [m for _, m in await inbox.take("a", reader="r")] == [2]
 
 
-async def test_a_take_on_a_box_never_sent_to_is_empty(inbox):
+async def test_a_take_on_a_box_never_sent_to_is_empty_and_makes_nothing(inbox, engine):
     assert await inbox.take("nobody", reader="r") == []
+    client = await engine.client()
+    assert await client.exists(inbox._key("nobody")) == 0
     await inbox.send("nobody", 1)
     assert [m for _, m in await inbox.take("nobody", reader="r")] == [1]
+
+
+async def _ttl(engine, inbox, box):
+    """The box's remaining TTL in whole seconds (burner-redis floors, Redis rounds), -1
+    without one."""
+    return await (await engine.client()).ttl(inbox._key(box))
+
+
+async def test_a_send_with_a_ttl_expires_the_box_and_every_send_refreshes_it(inbox, engine):
+    await inbox.send("a", 1, ttl=2)
+    assert 0 <= await _ttl(engine, inbox, "a") <= 2
+    await asyncio.sleep(1.1)
+    assert 0 <= await _ttl(engine, inbox, "a") <= 1
+    await inbox.send("a", 2, ttl=3)
+    assert 2 <= await _ttl(engine, inbox, "a") <= 3
+
+
+async def test_a_send_without_a_ttl_leaves_the_ttl_in_place(inbox, engine):
+    await inbox.send("a", 1, ttl=100)
+    await inbox.send("a", 2)
+    assert 90 < await _ttl(engine, inbox, "a") <= 100
+    await inbox.send("b", 1)
+    assert await _ttl(engine, inbox, "b") == -1
+
+
+async def test_a_ttl_is_rounded_up_to_whole_seconds_and_at_least_one(inbox, engine):
+    await inbox.send("a", 1, ttl=0.2)
+    assert 0 <= await _ttl(engine, inbox, "a") <= 1
+    assert await (await engine.client()).exists(inbox._key("a")) == 1
+    await inbox.send("b", 1, ttl=2.5)
+    assert 2 <= await _ttl(engine, inbox, "b") <= 3
+
+
+async def test_a_box_is_gone_after_its_ttl(inbox, engine):
+    await inbox.send("a", 1, ttl=1)
+    await asyncio.sleep(2.5)
+    assert await inbox.size("a") == 0
+    assert await inbox.take("a", reader="r") == []
+    assert await (await engine.client()).exists(inbox._key("a")) == 0
+
+
+@pytest.mark.parametrize(
+    "ttl", [0, -1, True, False, float("nan"), float("inf"), 10**400, 2**53 + 1, "1", 0.0]
+)
+async def test_a_bad_ttl_is_a_value_error_before_any_call(ttl):
+    with pytest.raises(ValueError, match="ttl"):
+        await Inbox(_Never(), prefix="p").send("a", 1, ttl=ttl)
 
 
 class _Never(MemoryEngine):
@@ -301,6 +350,8 @@ async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engin
     spy = _Spy(engine)
     inbox = Inbox(spy, prefix=f"t{uuid4().hex[:12]}")
     try:
+        # a box that is not there is waited for without blocking; an empty one blocks
+        await inbox.ack("a", [await inbox.send("a", 0)])
         waiting = [
             asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
         ]
@@ -373,8 +424,11 @@ def _racy(engine):
 
 @pytest.mark.parametrize("wait", [0, 0.3])
 async def test_a_box_deleted_right_after_its_group_is_made_is_empty(engine, wait):
-    assert await _racy(engine).take("a", reader="r", wait=wait) == []
-    assert await _racy(engine).retake("a", reader="r", idle=0) == []
+    racy = _racy(engine)
+    await racy.send("a", 1)
+    assert await racy.take("a", reader="r", wait=wait) == []
+    await racy.send("a", 1)
+    assert await racy.retake("a", reader="r", idle=0) == []
 
 
 @pytest.mark.parametrize("bad", ["x", "1", "1-", "-1", "a-b", "1-2-3", " 1-2", "1-2\n", "\u0661-\u0662", f"{2**64}-0", "0-" + str(2**64)])
@@ -433,12 +487,22 @@ async def test_size_checks_its_box_before_any_call():
         await Inbox(_Never(), prefix="p").size("a b")
 
 
-async def test_a_wait_on_a_box_never_sent_to_makes_it_and_still_waits(inbox, engine, bounded):
+async def test_a_wait_on_a_box_never_sent_to_waits_and_makes_nothing(inbox, engine, bounded):
     started = time.monotonic()
     assert await bounded(inbox.take("a", reader="y", wait=0.3)) == []
     assert time.monotonic() - started >= 0.29
     client = await engine.client()
-    assert await client.exists(inbox._key("a")) == 1
+    assert await client.exists(inbox._key("a")) == 0
+
+
+async def test_a_wait_on_a_box_never_sent_to_gives_the_message_sent_meanwhile(inbox, bounded):
+    async def later():
+        await asyncio.sleep(0.3)
+        return await inbox.send("a", "m")
+
+    sender = asyncio.create_task(later())
+    got = await bounded(inbox.take("a", reader="y", wait=3))
+    assert got == [(await sender, "m")]
 
 
 @pytest.mark.parametrize("value", [10**400, -(10**400)])
@@ -477,8 +541,11 @@ async def test_retake_skips_what_max_len_pushed_out_and_never_raises(inbox):
     assert first not in [i for i, _ in await inbox.retake("a", reader="b", idle=0)]
 
 
-async def test_retake_on_a_box_never_sent_to_is_empty_and_count_caps_it(inbox):
+async def test_retake_on_a_box_never_sent_to_is_empty_makes_nothing_and_count_caps_it(
+    inbox, engine
+):
     assert await inbox.retake("nobody", reader="r", idle=0) == []
+    assert await (await engine.client()).exists(inbox._key("nobody")) == 0
     ids = [await inbox.send("a", n) for n in range(4)]
     await inbox.take("a", reader="a")
     assert await inbox.retake("a", reader="b", idle=0, count=3) == [

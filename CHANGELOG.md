@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `kubed.mcp.queue.Inbox`: messages for one named reader, kept until acknowledged, on the store's engine, with `size()` to count them.
+- `kubed.mcp.queue.Inbox`: messages for one named reader, kept until acknowledged, on the store's engine, with `size()` to count them; boxes expire with a ttl.
 
 ### Fixed
 

@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from .entrypoints import Implementations
-from .store import Engine, _check_engine, _dump, _guarded
+from .store import Engine, _check_engine, _dump, _ex, _guarded
 
 __all__ = ["Inbox"]
 
@@ -32,6 +32,10 @@ _MAX_ID = 2**64 - 1
 _MAX_MS = 2**53  # an idle this long is as good as any longer one
 _MEMORY_POLL = 0.05  # between the reads of a wait on an engine that is not redis-py
 _POLL = 1.0  # the longest one blocking read, as the bus's
+
+
+class _Gone(Exception):
+    """The box this call had read from was deleted under it."""
 
 
 def _name(noun: str, value: Any) -> str:
@@ -115,19 +119,30 @@ class Inbox:
     def _key(self, box: str) -> str:
         return f"{self._prefix}:{_SUFFIX}:{box}"
 
-    async def send(self, box: str, message: Any, *, max_len: int = 10_000) -> str:
+    async def send(
+        self,
+        box: str,
+        message: Any,
+        *,
+        max_len: int = 10_000,
+        ttl: float | None = None,
+    ) -> str:
         """Put ``message`` in ``box``; its id. Past ``max_len`` messages the oldest go,
-        given out or not. A message that JSON doesn't read back equal, or None, is a
-        ``TypeError``."""
+        given out or not. With a ``ttl`` the box expires that many seconds (rounded up)
+        after this send; without one the box keeps the expiry it has. A message that
+        JSON doesn't read back equal, or None, is a ``TypeError``."""
         key = self._key(_name("box", box))
         limit = _count("max_len", max_len)
+        seconds = _ex(ttl)
         data = _dump(box, message, "message")
         async with _guarded(self._engine, "inbox"):
             client = await self._engine.client()
             async with client.pipeline() as pipe:
                 pipe.xadd(key, {"m": data})
                 pipe.xtrim(key, maxlen=limit, approximate=False)
-                added, _ = await pipe.execute()
+                if seconds is not None:
+                    pipe.expire(key, seconds)
+                added = (await pipe.execute())[0]
         return _text(added)
 
     async def take(
@@ -144,18 +159,21 @@ class Inbox:
         async with _guarded(self._engine, "inbox"):
             if seconds == 0:
                 client = await self._engine.client()
-                return await self._give(client, box, key, who, limit, None)
+                try:
+                    return await self._give(client, box, key, who, limit, None) or []
+                except _Gone:
+                    return []
             # a blocking read holds its connection, so it gets the subscriber's
             client = await self._engine.subscriber()
             # burner-redis keeps a cancelled blocking read's waiter, which then claims
             # the next message; so an engine that is not redis-py polls, not blocks
             remote = self._engine.remote
-            first = True
+            seen = False  # this call has read the box
             while True:
                 slice_ = min(max(deadline - loop.time(), 0.0), _POLL)
                 try:
-                    # the first read does not block: it makes the group, so that a
-                    # NOGROUP after it can only mean the box was deleted
+                    # a box that is not there is waited for, not made: until this
+                    # call has read it, its reads do not block
                     messages = await self._give(
                         client,
                         box,
@@ -163,18 +181,25 @@ class Inbox:
                         who,
                         limit,
                         None
-                        if first or not remote
+                        if not seen or not remote
                         else max(1, math.ceil(slice_ * 1000)),
-                        create=first,
                     )
+                except _Gone:
+                    return []
                 except Exception as error:
-                    if not first and (_is(error, "NOGROUP") or _is(error, "UNBLOCKED")):
+                    if seen and (_is(error, "NOGROUP") or _is(error, "UNBLOCKED")):
                         return []  # the box is gone, and stays gone
                     raise
-                first = False
-                if messages or loop.time() >= deadline:
+                if messages is None:
+                    if seen:
+                        return []  # it was there, and is gone
+                elif messages:
                     return messages
-                if not remote:
+                else:
+                    seen = True
+                if loop.time() >= deadline:
+                    return []
+                if messages is None or not remote:
                     await asyncio.sleep(
                         min(_MEMORY_POLL, max(deadline - loop.time(), 0.0))
                     )
@@ -187,12 +212,14 @@ class Inbox:
         reader: str,
         count: int,
         block: int | None,
-        create: bool = True,
-    ) -> list[tuple[str, Any]]:
-        """One read, decoded; the entries that hold no message are removed, and it
-        reads again while that is all it found (each read removes some, so it ends)."""
+    ) -> list[tuple[str, Any]] | None:
+        """One read, decoded; None when the box is not there. The entries that hold no
+        message are removed, and it reads again while that is all it found (each read
+        removes some, so it ends)."""
         while True:
-            entries = await self._read(client, key, reader, count, block, create)
+            entries = await self._read(client, key, reader, count, block)
+            if entries is None:
+                return None
             messages, bad = self._decode(box, entries)
             if not bad:
                 return messages
@@ -233,7 +260,8 @@ class Inbox:
                     if created:  # made a moment ago: the box was deleted since
                         return []
                     created = True
-                    await self._group(client, key)
+                    if not await self._group(client, key):
+                        return []  # a box never sent to is empty; nothing is made
                     continue
                 cursor = _text(reply[0])
                 found, bad = self._decode(box, [(i, f) for i, f in reply[1] if f])
@@ -244,13 +272,20 @@ class Inbox:
                     break
         return messages[:limit]
 
-    async def _group(self, client: Any, key: str) -> None:
-        """Make the group; one that is already there is fine."""
+    async def _group(self, client: Any, key: str) -> bool:
+        """Make the group on a box that exists; False when there is no box, which a
+        take or retake never makes. A group that is already there is fine."""
+        if not await client.exists(key):
+            return False
         try:
-            await client.xgroup_create(key, _GROUP, id="0", mkstream=True)
+            await client.xgroup_create(key, _GROUP, id="0")
         except Exception as error:
-            if not _is(error, "BUSYGROUP"):
+            if _is(error, "BUSYGROUP"):
+                return True
+            if await client.exists(key):
                 raise
+            return False  # deleted since the check
+        return True
 
     async def _read(
         self,
@@ -259,21 +294,21 @@ class Inbox:
         reader: str,
         count: int,
         block: int | None,
-        create: bool = True,
     ) -> Any:
-        """One read, blocking ``block`` ms when given; the group is made the first
-        time it is missing."""
+        """One read, blocking ``block`` ms when given; None when the box is not there.
+        The group is made the first time it is missing."""
         for attempt in (0, 1):
             try:
                 reply = await client.xreadgroup(
                     _GROUP, reader, streams={key: ">"}, count=count, block=block
                 )
             except Exception as error:
-                if not create or not _is(error, "NOGROUP"):
+                if not _is(error, "NOGROUP"):
                     raise
                 if attempt:  # made a moment ago: the box was deleted since
-                    return []
-                await self._group(await self._engine.client(), key)
+                    raise _Gone from error
+                if not await self._group(await self._engine.client(), key):
+                    return None
                 continue
             return reply[0][1] if reply else []
         return []  # pragma: no cover
