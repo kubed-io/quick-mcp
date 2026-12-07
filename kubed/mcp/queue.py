@@ -9,8 +9,10 @@ built, and needs ``kubed-mcp[store]``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import unicodedata
 from collections.abc import Iterable
 from typing import Any
@@ -24,6 +26,7 @@ _log = logging.getLogger("kubed.mcp.queue")
 
 _GROUP = "readers"
 _SUFFIX = "inbox"
+_POLL = 1.0  # the longest one blocking read, as the bus's
 
 
 def _name(noun: str, value: Any) -> str:
@@ -45,6 +48,19 @@ def _count(noun: str, value: Any) -> int:
     if value < 1:
         raise ValueError(f"inbox {noun} must be >= 1; got {value!r}")
     return value
+
+
+def _seconds(noun: str, value: Any) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError(
+            f"inbox {noun} must be a number of seconds >= 0; got {value!r}"
+        )
+    return float(value)
 
 
 def _text(value: Any) -> str:
@@ -101,31 +117,101 @@ class Inbox:
         key = self._key(_name("box", box))
         who = _name("reader", reader)
         limit = _count("count", count)
-        if wait != 0:
-            raise NotImplementedError("Task 2")
+        seconds = _seconds("wait", wait)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + seconds
         async with _guarded(self._engine, "inbox"):
-            client = await self._engine.client()
-            entries = await self._read(client, key, who, limit)
-            messages, bad = self._decode(box, entries)
-            if bad:
-                await self._remove(client, key, bad)
+            if seconds == 0:
+                client = await self._engine.client()
+                return await self._give(client, box, key, who, limit, None)
+            # a blocking read holds its connection, so it gets the subscriber's
+            client = await self._engine.subscriber()
+            while True:
+                slice_ = min(max(deadline - loop.time(), 0.0), _POLL)
+                messages = await self._give(
+                    client, box, key, who, limit, max(1, math.ceil(slice_ * 1000))
+                )
+                if messages or loop.time() >= deadline:
+                    return messages
+
+    async def _give(
+        self,
+        client: Any,
+        box: str,
+        key: str,
+        reader: str,
+        count: int,
+        block: int | None,
+    ) -> list[tuple[str, Any]]:
+        """One read, decoded; the entries that hold no message are removed."""
+        entries = await self._read(client, key, reader, count, block)
+        messages, bad = self._decode(box, entries)
+        if bad:
+            await self._remove(await self._engine.client(), key, bad)
         return messages
 
-    async def _read(self, client: Any, key: str, reader: str, count: int) -> Any:
-        """One non-blocking read; the group is made the first time it is missing."""
+    async def retake(
+        self, box: str, *, reader: str, idle: float, count: int = 10
+    ) -> list[tuple[str, Any]]:
+        """Up to ``count`` messages of ``box`` given to a reader and not acknowledged
+        for ``idle`` seconds, oldest first, now given to ``reader``. A message that
+        ``max_len`` pushed out meanwhile is not among them."""
+        key = self._key(_name("box", box))
+        who = _name("reader", reader)
+        limit = _count("count", count)
+        millis = math.ceil(_seconds("idle", idle) * 1000)
+        messages: list[tuple[str, Any]] = []
+        async with _guarded(self._engine, "inbox"):
+            client = await self._engine.client()
+            cursor = "0-0"
+            created = False
+            while len(messages) < limit:
+                try:
+                    reply = await client.xautoclaim(
+                        key,
+                        _GROUP,
+                        who,
+                        millis,
+                        start_id=cursor,
+                        count=limit - len(messages),
+                    )
+                except Exception as error:
+                    if created or not _is(error, "NOGROUP"):
+                        raise
+                    created = True
+                    await self._group(client, key)
+                    continue
+                cursor = _text(reply[0])
+                found, bad = self._decode(box, [(i, f) for i, f in reply[1] if f])
+                messages += found
+                if bad:
+                    await self._remove(client, key, bad)
+                if cursor == "0-0":
+                    break
+        return messages[:limit]
+
+    async def _group(self, client: Any, key: str) -> None:
+        """Make the group; one that is already there is fine."""
+        try:
+            await client.xgroup_create(key, _GROUP, id="0", mkstream=True)
+        except Exception as error:
+            if not _is(error, "BUSYGROUP"):
+                raise
+
+    async def _read(
+        self, client: Any, key: str, reader: str, count: int, block: int | None
+    ) -> Any:
+        """One read, blocking ``block`` ms when given; the group is made the first
+        time it is missing."""
         for attempt in (0, 1):
             try:
                 reply = await client.xreadgroup(
-                    _GROUP, reader, streams={key: ">"}, count=count
+                    _GROUP, reader, streams={key: ">"}, count=count, block=block
                 )
             except Exception as error:
                 if attempt or not _is(error, "NOGROUP"):
                     raise
-                try:
-                    await client.xgroup_create(key, _GROUP, id="0", mkstream=True)
-                except Exception as created:
-                    if not _is(created, "BUSYGROUP"):
-                        raise
+                await self._group(await self._engine.client(), key)
                 continue
             return reply[0][1] if reply else []
         return []  # pragma: no cover

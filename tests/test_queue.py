@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
+import math
+import time
 from uuid import uuid4
 
 import pytest
 
 from kubed.mcp.queue import Inbox
 from kubed.mcp.redis import Redis, RedisSettings
-from kubed.mcp.store import MemoryEngine, RedisEngine, StoreUnavailable
+from kubed.mcp.store import MemoryEngine, RedisEngine, Store, StoreUnavailable
 
 pytestmark = pytest.mark.unit
 
@@ -190,6 +193,144 @@ async def test_an_entry_without_a_message_is_dropped_and_logged_once_per_box(inb
     assert await inbox.take("a", reader="r") == []
     assert [r for r in caplog.records if r.name == "kubed.mcp.queue"] == []
     assert await client.xlen(key) == 1
+
+
+async def test_a_bad_entry_that_is_not_json_is_removed_and_logged_once_per_box(inbox, engine, caplog):
+    client = await engine.client()
+    key = inbox._key("a")
+    await client.xadd(key, {"m": b"{"})
+    good = await inbox.send("a", "ok")
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.queue"):
+        assert await inbox.take("a", reader="r") == [(good, "ok")]
+    records = [r for r in caplog.records if r.name == "kubed.mcp.queue"]
+    assert len(records) == 1 and "'a'" in records[0].getMessage()
+    assert await client.xlen(key) == 1
+    caplog.clear()
+    await client.xadd(key, {"m": b"{"})
+    assert await inbox.take("a", reader="r") == []
+    assert [r for r in caplog.records if r.name == "kubed.mcp.queue"] == []
+    assert await client.xlen(key) == 1
+
+
+async def test_retake_removes_a_bad_entry_and_logs_once_per_box(inbox, engine, caplog):
+    client = await engine.client()
+    key = inbox._key("a")
+    good = await inbox.send("a", "ok")
+    await client.xadd(key, {"m": b"{"})
+    await client.xadd(key, {"x": b"1"})
+    # a reader that took them raw and died: all three are pending
+    await client.xgroup_create(key, "readers", id="0")
+    await client.xreadgroup("readers", "dead", streams={key: ">"}, count=10)
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.queue"):
+        assert await inbox.retake("a", reader="b", idle=0) == [(good, "ok")]
+    records = [r for r in caplog.records if r.name == "kubed.mcp.queue"]
+    assert len(records) == 1 and "'a'" in records[0].getMessage()
+    assert await client.xlen(key) == 1
+
+
+async def test_a_take_waits_and_wakes_on_a_send(inbox, bounded):
+    async def later():
+        await asyncio.sleep(0.2)
+        return await inbox.send("a", "hi")
+
+    started = time.monotonic()
+    sender = asyncio.create_task(later())
+    got = await bounded(inbox.take("a", reader="r", wait=2))
+    assert time.monotonic() - started < 1.5
+    assert got == [(await sender, "hi")]
+
+
+async def test_a_take_with_nothing_to_give_returns_empty_at_its_deadline(inbox, bounded):
+    started = time.monotonic()
+    assert await bounded(inbox.take("a", reader="r", wait=0.3)) == []
+    assert 0.29 <= time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize("wait", [-1, -0.1, math.nan, math.inf, True])
+async def test_a_wait_that_is_not_a_finite_number_of_seconds_is_refused(wait):
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(ValueError, match="inbox wait"):
+        await inbox.take("a", reader="r", wait=wait)
+
+
+@pytest.mark.parametrize("idle", [-1, math.nan, math.inf, True])
+async def test_an_idle_that_is_not_a_finite_number_of_seconds_is_refused(idle):
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(ValueError, match="inbox idle"):
+        await inbox.retake("a", reader="r", idle=idle)
+
+
+async def test_a_waiting_take_holds_no_client_connection(inbox, engine, bounded):
+    async with Store(engine, prefix=f"t{inbox._prefix[1:]}") as store:
+        waiting = [
+            asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
+        ]
+        try:
+            await asyncio.sleep(0.2)
+            await bounded(store.put("k", 1), 1.0)
+            assert await bounded(store.get("k"), 1.0) == 1
+        finally:
+            await bounded(asyncio.gather(*waiting), 3.0)
+            await store.delete("k")
+
+
+async def test_a_cancelled_wait_raises_only_cancelled_and_loses_nothing(inbox, bounded):
+    waiting = asyncio.create_task(inbox.take("a", reader="x", wait=1))
+    await asyncio.sleep(0.2)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await bounded(waiting, 2.0)
+    sent = await inbox.send("a", "m")
+    got = await bounded(inbox.take("a", reader="y"))
+    got = got or await bounded(inbox.retake("a", reader="z", idle=0))
+    assert got == [(sent, "m")]
+
+
+async def test_retake_gives_what_an_unacknowledged_reader_held_oldest_first(inbox):
+    ids = [await inbox.send("a", n) for n in range(2)]
+    assert len(await inbox.take("a", reader="a")) == 2
+    assert await inbox.retake("a", reader="c", idle=60) == []
+    assert await inbox.retake("a", reader="b", idle=0) == [(ids[0], 0), (ids[1], 1)]
+    assert await inbox.ack("a", [ids[0]]) == 1
+    assert await inbox.retake("a", reader="c", idle=0) == [(ids[1], 1)]
+
+
+async def test_retake_skips_what_max_len_pushed_out_and_never_raises(inbox):
+    first = await inbox.send("a", 1)
+    await inbox.take("a", reader="a")
+    for n in (2, 3):
+        await inbox.send("a", n, max_len=1)
+    assert await inbox.retake("a", reader="b", idle=0) == []
+    assert first not in [i for i, _ in await inbox.retake("a", reader="b", idle=0)]
+
+
+async def test_retake_on_a_box_never_sent_to_is_empty_and_count_caps_it(inbox):
+    assert await inbox.retake("nobody", reader="r", idle=0) == []
+    ids = [await inbox.send("a", n) for n in range(4)]
+    await inbox.take("a", reader="a")
+    assert await inbox.retake("a", reader="b", idle=0, count=3) == [
+        (ids[0], 0),
+        (ids[1], 1),
+        (ids[2], 2),
+    ]
+
+
+@pytest.mark.parametrize("idle", [-1, True])
+async def test_retake_refuses_a_bad_idle(inbox, idle):
+    with pytest.raises(ValueError, match="inbox idle"):
+        await inbox.retake("a", reader="r", idle=idle)
+
+
+async def test_at_least_once_a_dead_readers_mail_comes_back(inbox):
+    first = [await inbox.send("a", n) for n in range(3)]
+    assert len(await inbox.take("a", reader="a")) == 3  # dies, no ack
+    back = await inbox.retake("a", reader="b", idle=0)
+    assert [i for i, _ in back] == first
+    assert await inbox.ack("a", first) == 3
+    more = [await inbox.send("a", n) for n in (3, 4)]
+    assert [i for i, _ in await inbox.take("a", reader="b")] == more
+    assert await inbox.take("a", reader="b") == []
+    assert await inbox.retake("a", reader="c", idle=0) == [(i, n) for i, n in zip(more, (3, 4), strict=True)]
 
 
 async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
