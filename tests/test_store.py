@@ -63,7 +63,7 @@ async def test_put_refuses_what_json_does_not_read_back_equal(store, value):
 
 
 @pytest.mark.parametrize(
-    "ttl", [0, -1, float("inf"), float("nan"), True, "5", 1e308, 2**80]
+    "ttl", [0, -1, float("inf"), float("nan"), True, "5", 1e308, 2**80, 10**400, -(10**400)]
 )
 async def test_a_ttl_that_is_not_seconds_above_zero_is_refused(store, ttl):
     message = "ttl must be a number of seconds > 0, or None"

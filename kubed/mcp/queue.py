@@ -13,6 +13,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 import unicodedata
 from collections.abc import Iterable
 from typing import Any
@@ -26,6 +27,8 @@ _log = logging.getLogger("kubed.mcp.queue")
 
 _GROUP = "readers"
 _SUFFIX = "inbox"
+_ID = re.compile(r"(\d+)-(\d+)", re.ASCII)
+_MAX_ID = 2**64 - 1
 _MAX_MS = 2**53  # an idle this long is as good as any longer one
 _POLL = 1.0  # the longest one blocking read, as the bus's
 
@@ -66,6 +69,18 @@ def _seconds(noun: str, value: Any) -> float:
             f"inbox {noun} must be a number of seconds >= 0; got {value!r}"
         )
     return float(value)
+
+
+def _id(value: Any) -> str:
+    """A message id as ``send`` returns it, checked before the server sees it."""
+    if not isinstance(value, str):
+        raise TypeError(f"inbox id must be a str; got {value!r}")
+    found = _ID.fullmatch(value)
+    if not found or any(int(part) > _MAX_ID for part in found.groups()):
+        raise ValueError(
+            f"inbox id {value!r} is not a message id, as 'send' returns it"
+        )
+    return value
 
 
 def _text(value: Any) -> str:
@@ -164,12 +179,17 @@ class Inbox:
         block: int | None,
         create: bool = True,
     ) -> list[tuple[str, Any]]:
-        """One read, decoded; the entries that hold no message are removed."""
-        entries = await self._read(client, key, reader, count, block, create)
-        messages, bad = self._decode(box, entries)
-        if bad:
+        """One read, decoded; the entries that hold no message are removed, and it
+        reads again while that is all it found (each read removes some, so it ends)."""
+        while True:
+            entries = await self._read(client, key, reader, count, block, create)
+            messages, bad = self._decode(box, entries)
+            if not bad:
+                return messages
             await self._remove(await self._engine.client(), key, bad)
-        return messages
+            if messages:
+                return messages
+            block = None  # what is left is read now, not waited for
 
     async def retake(
         self, box: str, *, reader: str, idle: float, count: int = 10
@@ -180,7 +200,8 @@ class Inbox:
         key = self._key(_name("box", box))
         who = _name("reader", reader)
         limit = _count("count", count)
-        millis = min(math.ceil(_seconds("idle", idle) * 1000), _MAX_MS)
+        seconds = _seconds("idle", idle)
+        millis = _MAX_MS if seconds >= _MAX_MS / 1000 else math.ceil(seconds * 1000)
         messages: list[tuple[str, Any]] = []
         async with _guarded(self._engine, "inbox"):
             client = await self._engine.client()
@@ -197,8 +218,10 @@ class Inbox:
                         count=limit - len(messages),
                     )
                 except Exception as error:
-                    if created or not _is(error, "NOGROUP"):
+                    if not _is(error, "NOGROUP"):
                         raise
+                    if created:  # made a moment ago: the box was deleted since
+                        return []
                     created = True
                     await self._group(client, key)
                     continue
@@ -236,8 +259,10 @@ class Inbox:
                     _GROUP, reader, streams={key: ">"}, count=count, block=block
                 )
             except Exception as error:
-                if attempt or not create or not _is(error, "NOGROUP"):
+                if not create or not _is(error, "NOGROUP"):
                     raise
+                if attempt:  # made a moment ago: the box was deleted since
+                    return []
                 await self._group(await self._engine.client(), key)
                 continue
             return reply[0][1] if reply else []
@@ -255,9 +280,10 @@ class Inbox:
             ident = _text(entry_id)
             data = (fields or {}).get(b"m", (fields or {}).get("m"))
             try:
-                if data is None:
+                value = None if data is None else json.loads(data)
+                if value is None:
                     raise ValueError
-                messages.append((ident, json.loads(data)))
+                messages.append((ident, value))
             except ValueError:
                 bad.append(ident)
                 if box not in self._reported:
@@ -282,14 +308,18 @@ class Inbox:
         key = self._key(_name("box", box))
         if isinstance(ids, str | bytes):
             raise TypeError(f"inbox ids must be an iterable of str; got {ids!r}")
-        wanted = list(ids)
-        for one in wanted:
-            if not isinstance(one, str):
-                raise TypeError(f"inbox id must be a str; got {one!r}")
+        wanted = [_id(one) for one in ids]
         if not wanted:
             return 0
         async with _guarded(self._engine, "inbox"):
             return await self._remove(await self._engine.client(), key, wanted)
+
+    async def size(self, box: str) -> int:
+        """How many messages ``box`` holds that are not acknowledged, taken or not;
+        0 for a box that doesn't exist. It makes nothing."""
+        key = self._key(_name("box", box))
+        async with _guarded(self._engine, "inbox"):
+            return int(await (await self._engine.client()).xlen(key))
 
     async def delete(self, box: str) -> bool:
         """Remove ``box`` and its messages; True when it existed."""

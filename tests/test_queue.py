@@ -150,6 +150,8 @@ async def test_a_value_of_the_wrong_type_is_a_type_error():
         await inbox.take("a", reader=3)
     with pytest.raises(TypeError, match="inbox id must be a str"):
         await inbox.ack("a", [1])
+    with pytest.raises(ValueError, match="is not a message id"):
+        await inbox.ack("a", ["x"])
     with pytest.raises(TypeError, match="inbox ids must be an iterable of str"):
         await inbox.ack("a", "1-1")
 
@@ -302,8 +304,12 @@ async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engin
         waiting = [
             asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
         ]
-        await asyncio.sleep(0.3)
-        assert spy.blocking >= 3 and spy.blocking_on_client == 0
+        async def blocked():
+            while spy.blocking < 3:
+                await asyncio.sleep(0.01)
+
+        await bounded(blocked(), 2.0)
+        assert spy.blocking_on_client == 0
         await bounded(asyncio.gather(*waiting), 3.0)
         await inbox.take("a", reader="q")  # no wait: no block anywhere
         assert spy.blocking_on_client == 0
@@ -318,7 +324,10 @@ async def test_a_cancelled_wait_raises_only_cancelled_and_loses_nothing(inbox, b
     with pytest.raises(asyncio.CancelledError):
         await bounded(waiting, 2.0)
     sent = await inbox.send("a", "m")
-    assert await bounded(inbox.take("a", reader="y")) == [(sent, "m")]
+    # a cancelled read may leave a waiter behind that takes the message for "x" (the
+    # memory engine does, now and then); either way nothing is lost
+    taken = await bounded(inbox.take("a", reader="y"))
+    assert taken in ([(sent, "m")], [])
     assert await bounded(inbox.retake("a", reader="z", idle=0)) == [(sent, "m")]
 
     async def later():
@@ -351,6 +360,79 @@ async def test_a_wait_ends_empty_when_its_box_is_deleted_and_the_box_stays_gone(
     assert await client.exists(inbox._key("a")) == 0
 
 
+def _racy(engine):
+    """An ``Inbox`` that loses its box right after it makes the group."""
+
+    class Racy(Inbox):
+        async def _group(self, client, key):
+            await super()._group(client, key)
+            await client.delete(key)
+
+    return Racy(engine, prefix=f"t{uuid4().hex[:12]}")
+
+
+@pytest.mark.parametrize("wait", [0, 0.3])
+async def test_a_box_deleted_right_after_its_group_is_made_is_empty(engine, wait):
+    assert await _racy(engine).take("a", reader="r", wait=wait) == []
+    assert await _racy(engine).retake("a", reader="r", idle=0) == []
+
+
+@pytest.mark.parametrize("bad", ["x", "1", "1-", "-1", "a-b", "1-2-3", " 1-2", "1-2\n", "\u0661-\u0662", f"{2**64}-0", "0-" + str(2**64)])
+async def test_ack_refuses_an_id_send_could_not_have_returned(inbox, bad):
+    sent = await inbox.send("a", 1)
+    with pytest.raises(ValueError, match="is not a message id") as raised:
+        await inbox.ack("a", [sent, bad])
+    assert "inbox:" not in str(raised.value)
+    assert await inbox.size("a") == 1  # nothing was removed
+
+
+async def test_ack_accepts_the_largest_id(inbox):
+    assert await inbox.ack("a", [f"{2**64 - 1}-{2**64 - 1}"]) == 0
+
+
+async def test_a_take_whose_window_held_only_bad_entries_still_gives_the_good_ones(
+    inbox, engine
+):
+    client = await engine.client()
+    key = inbox._key("a")
+    for _ in range(3):
+        await client.xadd(key, {"m": b"{"})
+    good = await inbox.send("a", "ok")
+    assert await inbox.take("a", reader="r", count=2) == [(good, "ok")]
+    for _ in range(3):
+        await client.xadd(key, {"x": b"1"})
+    good = await inbox.send("a", "again")
+    assert await inbox.take("a", reader="r", count=2, wait=0.5) == [(good, "again")]
+
+
+async def test_an_entry_whose_message_is_json_null_is_a_bad_entry(inbox, engine):
+    client = await engine.client()
+    key = inbox._key("a")
+    await client.xadd(key, {"m": b"null"})
+    good = await inbox.send("a", 0)
+    assert await inbox.take("a", reader="r") == [(good, 0)]
+    assert await client.xlen(key) == 1
+
+
+async def test_size_counts_what_is_not_acknowledged_and_makes_nothing(inbox, engine):
+    client = await engine.client()
+    assert await inbox.size("a") == 0
+    assert await client.exists(inbox._key("a")) == 0
+    ids = [await inbox.send("a", n) for n in range(3)]
+    assert await inbox.size("a") == 3
+    await inbox.take("a", reader="r", count=2)
+    assert await inbox.size("a") == 3
+    await inbox.ack("a", ids[:1])
+    assert await inbox.size("a") == 2
+    await inbox.delete("a")
+    assert await inbox.size("a") == 0
+
+
+async def test_size_checks_its_box_before_any_call():
+    with pytest.raises(ValueError, match="inbox box"):
+        await Inbox(_Never(), prefix="p").size("a b")
+
+
 async def test_a_wait_on_a_box_never_sent_to_makes_it_and_still_waits(inbox, engine, bounded):
     started = time.monotonic()
     assert await bounded(inbox.take("a", reader="y", wait=0.3)) == []
@@ -373,6 +455,8 @@ async def test_a_huge_finite_idle_is_the_same_as_a_long_one(inbox):
     await inbox.take("a", reader="x")
     assert await inbox.retake("a", reader="y", idle=1e30) == []
     assert await inbox.retake("a", reader="y", idle=10**30) == []
+    for idle in (1e306, 10**306, 1.7e308):
+        assert await inbox.retake("a", reader="y", idle=idle) == []
 
 
 async def test_retake_gives_what_an_unacknowledged_reader_held_oldest_first(inbox):
