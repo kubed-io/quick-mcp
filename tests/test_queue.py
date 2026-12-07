@@ -304,13 +304,16 @@ async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engin
         waiting = [
             asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
         ]
-        async def blocked():
-            while spy.blocking < 3:
-                await asyncio.sleep(0.01)
+        if engine.remote:  # redis blocks, on the subscriber's connection
+            async def blocked():
+                while spy.blocking < 3:
+                    await asyncio.sleep(0.01)
 
-        await bounded(blocked(), 2.0)
-        assert spy.blocking_on_client == 0
+            await bounded(blocked(), 2.0)
         await bounded(asyncio.gather(*waiting), 3.0)
+        assert spy.blocking_on_client == 0
+        if not engine.remote:  # memory polls: a cancelled blocking read would claim mail
+            assert spy.blocking == 0
         await inbox.take("a", reader="q")  # no wait: no block anywhere
         assert spy.blocking_on_client == 0
     finally:
@@ -324,10 +327,7 @@ async def test_a_cancelled_wait_raises_only_cancelled_and_loses_nothing(inbox, b
     with pytest.raises(asyncio.CancelledError):
         await bounded(waiting, 2.0)
     sent = await inbox.send("a", "m")
-    # a cancelled read may leave a waiter behind that takes the message for "x" (the
-    # memory engine does, now and then); either way nothing is lost
-    taken = await bounded(inbox.take("a", reader="y"))
-    assert taken in ([(sent, "m")], [])
+    assert await bounded(inbox.take("a", reader="y")) == [(sent, "m")]
     assert await bounded(inbox.retake("a", reader="z", idle=0)) == [(sent, "m")]
 
     async def later():

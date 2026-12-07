@@ -30,6 +30,7 @@ _SUFFIX = "inbox"
 _ID = re.compile(r"(\d+)-(\d+)", re.ASCII)
 _MAX_ID = 2**64 - 1
 _MAX_MS = 2**53  # an idle this long is as good as any longer one
+_MEMORY_POLL = 0.05  # between the reads of a wait on an engine that is not redis-py
 _POLL = 1.0  # the longest one blocking read, as the bus's
 
 
@@ -146,6 +147,9 @@ class Inbox:
                 return await self._give(client, box, key, who, limit, None)
             # a blocking read holds its connection, so it gets the subscriber's
             client = await self._engine.subscriber()
+            # burner-redis keeps a cancelled blocking read's waiter, which then claims
+            # the next message; so an engine that is not redis-py polls, not blocks
+            remote = self._engine.remote
             first = True
             while True:
                 slice_ = min(max(deadline - loop.time(), 0.0), _POLL)
@@ -158,7 +162,9 @@ class Inbox:
                         key,
                         who,
                         limit,
-                        None if first else max(1, math.ceil(slice_ * 1000)),
+                        None
+                        if first or not remote
+                        else max(1, math.ceil(slice_ * 1000)),
                         create=first,
                     )
                 except Exception as error:
@@ -168,6 +174,10 @@ class Inbox:
                 first = False
                 if messages or loop.time() >= deadline:
                     return messages
+                if not remote:
+                    await asyncio.sleep(
+                        min(_MEMORY_POLL, max(deadline - loop.time(), 0.0))
+                    )
 
     async def _give(
         self,
