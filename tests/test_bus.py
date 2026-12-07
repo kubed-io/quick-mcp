@@ -615,6 +615,11 @@ async def test_wait_for_refuses_a_timeout_that_is_not_a_bounded_number(bus, seco
     assert calls == []  # refused before it listened or checked
 
 
+async def test_a_timeout_too_big_for_a_float_is_a_value_error(bus):
+    with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
+        await bus.wait_for("t", lambda: None, timeout=10**400)
+
+
 async def test_a_listen_or_wait_for_on_a_closed_bus_opens_nothing(engine):
     from kubed.mcp.bus import Bus
 

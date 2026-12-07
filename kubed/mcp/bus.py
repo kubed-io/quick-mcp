@@ -53,12 +53,16 @@ def _topic(topic: Any) -> str:
 
 
 def _seconds(timeout: Any) -> float:
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, int | float)
-        or not math.isfinite(timeout)
-        or timeout < 0
-    ):
+    try:
+        ok = (
+            not isinstance(timeout, bool)
+            and isinstance(timeout, int | float)
+            and math.isfinite(timeout)
+            and timeout >= 0
+        )
+    except OverflowError:  # an int too large for a float
+        ok = False
+    if not ok:
         raise ValueError(f"timeout must be a number of seconds >= 0; got {timeout!r}")
     return float(timeout)
 

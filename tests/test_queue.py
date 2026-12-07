@@ -13,7 +13,7 @@ import pytest
 
 from kubed.mcp.queue import Inbox
 from kubed.mcp.redis import Redis, RedisSettings
-from kubed.mcp.store import MemoryEngine, RedisEngine, Store, StoreUnavailable
+from kubed.mcp.store import MemoryEngine, RedisEngine, StoreUnavailable
 
 pytestmark = pytest.mark.unit
 
@@ -260,18 +260,55 @@ async def test_an_idle_that_is_not_a_finite_number_of_seconds_is_refused(idle):
         await inbox.retake("a", reader="r", idle=idle)
 
 
-async def test_a_waiting_take_holds_no_client_connection(inbox, engine, bounded):
-    async with Store(engine, prefix=f"t{inbox._prefix[1:]}") as store:
+class _Spy(MemoryEngine):
+    """Wraps an engine and counts the blocking reads made on each of its clients."""
+
+    def __init__(self, engine):
+        self._engine = engine
+        self.remote = engine.remote
+        self.blocking = 0  # on subscriber()
+        self.blocking_on_client = 0
+
+    @property
+    def where(self):
+        return self._engine.where
+
+    async def client(self):
+        return _Watched(await self._engine.client(), self, "blocking_on_client")
+
+    async def subscriber(self):
+        return _Watched(await self._engine.subscriber(), self, "blocking")
+
+
+class _Watched:
+    def __init__(self, client, spy, counter):
+        self._client = client
+        self._spy = spy
+        self._counter = counter
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    async def xreadgroup(self, *args, block=None, **kwargs):
+        if block is not None:
+            setattr(self._spy, self._counter, getattr(self._spy, self._counter) + 1)
+        return await self._client.xreadgroup(*args, block=block, **kwargs)
+
+
+async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engine, bounded):
+    spy = _Spy(engine)
+    inbox = Inbox(spy, prefix=f"t{uuid4().hex[:12]}")
+    try:
         waiting = [
             asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
         ]
-        try:
-            await asyncio.sleep(0.2)
-            await bounded(store.put("k", 1), 1.0)
-            assert await bounded(store.get("k"), 1.0) == 1
-        finally:
-            await bounded(asyncio.gather(*waiting), 3.0)
-            await store.delete("k")
+        await asyncio.sleep(0.3)
+        assert spy.blocking >= 3 and spy.blocking_on_client == 0
+        await bounded(asyncio.gather(*waiting), 3.0)
+        await inbox.take("a", reader="q")  # no wait: no block anywhere
+        assert spy.blocking_on_client == 0
+    finally:
+        await inbox.delete("a")
 
 
 async def test_a_cancelled_wait_raises_only_cancelled_and_loses_nothing(inbox, bounded):
@@ -281,9 +318,61 @@ async def test_a_cancelled_wait_raises_only_cancelled_and_loses_nothing(inbox, b
     with pytest.raises(asyncio.CancelledError):
         await bounded(waiting, 2.0)
     sent = await inbox.send("a", "m")
-    got = await bounded(inbox.take("a", reader="y"))
-    got = got or await bounded(inbox.retake("a", reader="z", idle=0))
-    assert got == [(sent, "m")]
+    assert await bounded(inbox.take("a", reader="y")) == [(sent, "m")]
+    assert await bounded(inbox.retake("a", reader="z", idle=0)) == [(sent, "m")]
+
+    async def later():
+        await asyncio.sleep(0.2)
+        return await inbox.send("a", "n")
+
+    # the connection the cancelled read used still works, and a wait still wakes
+    sender = asyncio.create_task(later())
+    got = await bounded(inbox.take("a", reader="w", wait=2))
+    assert got == [(await sender, "n")]
+
+
+async def test_a_wait_ends_empty_when_its_box_is_deleted_and_the_box_stays_gone(
+    inbox, engine, bounded
+):
+    await inbox.send("a", 1)
+    await inbox.take("a", reader="x")
+
+    async def drop():
+        await asyncio.sleep(0.2)
+        return await inbox.delete("a")
+
+    dropper = asyncio.create_task(drop())
+    started = time.monotonic()
+    assert await bounded(inbox.take("a", reader="y", wait=2)) == []
+    # redis wakes the wait at the delete; memory notices at its next slice (<= 1 s)
+    assert time.monotonic() - started < 1.5
+    assert await dropper is True
+    client = await engine.client()
+    assert await client.exists(inbox._key("a")) == 0
+
+
+async def test_a_wait_on_a_box_never_sent_to_makes_it_and_still_waits(inbox, engine, bounded):
+    started = time.monotonic()
+    assert await bounded(inbox.take("a", reader="y", wait=0.3)) == []
+    assert time.monotonic() - started >= 0.29
+    client = await engine.client()
+    assert await client.exists(inbox._key("a")) == 1
+
+
+@pytest.mark.parametrize("value", [10**400, -(10**400)])
+async def test_a_number_too_big_for_a_float_is_a_value_error(value):
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(ValueError, match="inbox wait"):
+        await inbox.take("a", reader="r", wait=value)
+    with pytest.raises(ValueError, match="inbox idle"):
+        await inbox.retake("a", reader="r", idle=value)
+
+
+async def test_a_huge_finite_idle_is_the_same_as_a_long_one(inbox):
+    await inbox.send("a", 1)
+    await inbox.take("a", reader="x")
+    assert await inbox.retake("a", reader="y", idle=1e30) == []
+    assert await inbox.retake("a", reader="y", idle=10**30) == []
 
 
 async def test_retake_gives_what_an_unacknowledged_reader_held_oldest_first(inbox):

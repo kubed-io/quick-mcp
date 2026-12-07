@@ -26,6 +26,7 @@ _log = logging.getLogger("kubed.mcp.queue")
 
 _GROUP = "readers"
 _SUFFIX = "inbox"
+_MAX_MS = 2**53  # an idle this long is as good as any longer one
 _POLL = 1.0  # the longest one blocking read, as the bus's
 
 
@@ -51,12 +52,16 @@ def _count(noun: str, value: Any) -> int:
 
 
 def _seconds(noun: str, value: Any) -> float:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int | float)
-        or not math.isfinite(value)
-        or value < 0
-    ):
+    try:
+        ok = (
+            not isinstance(value, bool)
+            and isinstance(value, int | float)
+            and math.isfinite(value)
+            and value >= 0
+        )
+    except OverflowError:  # an int too large for a float
+        ok = False
+    if not ok:
         raise ValueError(
             f"inbox {noun} must be a number of seconds >= 0; got {value!r}"
         )
@@ -126,11 +131,26 @@ class Inbox:
                 return await self._give(client, box, key, who, limit, None)
             # a blocking read holds its connection, so it gets the subscriber's
             client = await self._engine.subscriber()
+            first = True
             while True:
                 slice_ = min(max(deadline - loop.time(), 0.0), _POLL)
-                messages = await self._give(
-                    client, box, key, who, limit, max(1, math.ceil(slice_ * 1000))
-                )
+                try:
+                    # the first read does not block: it makes the group, so that a
+                    # NOGROUP after it can only mean the box was deleted
+                    messages = await self._give(
+                        client,
+                        box,
+                        key,
+                        who,
+                        limit,
+                        None if first else max(1, math.ceil(slice_ * 1000)),
+                        create=first,
+                    )
+                except Exception as error:
+                    if not first and (_is(error, "NOGROUP") or _is(error, "UNBLOCKED")):
+                        return []  # the box is gone, and stays gone
+                    raise
+                first = False
                 if messages or loop.time() >= deadline:
                     return messages
 
@@ -142,9 +162,10 @@ class Inbox:
         reader: str,
         count: int,
         block: int | None,
+        create: bool = True,
     ) -> list[tuple[str, Any]]:
         """One read, decoded; the entries that hold no message are removed."""
-        entries = await self._read(client, key, reader, count, block)
+        entries = await self._read(client, key, reader, count, block, create)
         messages, bad = self._decode(box, entries)
         if bad:
             await self._remove(await self._engine.client(), key, bad)
@@ -159,7 +180,7 @@ class Inbox:
         key = self._key(_name("box", box))
         who = _name("reader", reader)
         limit = _count("count", count)
-        millis = math.ceil(_seconds("idle", idle) * 1000)
+        millis = min(math.ceil(_seconds("idle", idle) * 1000), _MAX_MS)
         messages: list[tuple[str, Any]] = []
         async with _guarded(self._engine, "inbox"):
             client = await self._engine.client()
@@ -199,7 +220,13 @@ class Inbox:
                 raise
 
     async def _read(
-        self, client: Any, key: str, reader: str, count: int, block: int | None
+        self,
+        client: Any,
+        key: str,
+        reader: str,
+        count: int,
+        block: int | None,
+        create: bool = True,
     ) -> Any:
         """One read, blocking ``block`` ms when given; the group is made the first
         time it is missing."""
@@ -209,7 +236,7 @@ class Inbox:
                     _GROUP, reader, streams={key: ">"}, count=count, block=block
                 )
             except Exception as error:
-                if attempt or not _is(error, "NOGROUP"):
+                if attempt or not create or not _is(error, "NOGROUP"):
                     raise
                 await self._group(await self._engine.client(), key)
                 continue
