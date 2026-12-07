@@ -20,6 +20,7 @@ from kubed.mcp._builtins import StoreSettings, _StoreComponent
 from kubed.mcp.bus import Bus
 from kubed.mcp.entrypoints import Implementations
 from kubed.mcp.health import HealthComponent
+from kubed.mcp.queue import Inbox
 from kubed.mcp.redis import Redis
 from kubed.mcp.store import (
     STORES,
@@ -458,6 +459,34 @@ async def test_a_tool_waits_for_a_change_another_tool_makes(store_environ, bound
         second = (await client.call_tool("channel", {})).data
     assert first["id"] == second["id"]  # one Bus per server
     assert first["channel"] == f"{name}:bus:t"
+
+
+async def test_one_inbox_per_server_on_the_store_prefix(store_environ):  # QUE-11
+    name = f"t{uuid4().hex[:12]}"
+    mcp = QuickMCP(name, environ=store_environ)
+
+    @mcp.tool
+    async def send(inbox: Inject[Inbox]) -> dict:
+        return {"id": id(inbox), "sent": await inbox.send("a", {"n": 1})}
+
+    @mcp.tool
+    async def take(inbox: Inject[Inbox]) -> dict:
+        got = await inbox.take("a", reader="r")
+        return {"id": id(inbox), "got": [m for _, m in got], "key": inbox._key("a")}
+
+    @mcp.tool
+    async def clean(inbox: Inject[Inbox]) -> bool:
+        return await inbox.delete("a")
+
+    async with Client(mcp.server) as client:
+        try:
+            first = (await client.call_tool("send", {})).data
+            second = (await client.call_tool("take", {})).data
+        finally:
+            await client.call_tool("clean", {})
+    assert first["id"] == second["id"]  # one Inbox per server
+    assert second["got"] == [{"n": 1}]
+    assert second["key"] == f"{name}:inbox:a"
 
 
 async def test_the_bus_and_the_store_share_one_engine():  # BUS-8

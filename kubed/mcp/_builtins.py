@@ -377,12 +377,12 @@ class StoreHealth(BaseModel):
 
 
 class _StoreComponent(Component):
-    """Takes ``store``: registers the ``Store`` and ``Bus`` singletons.
+    """Takes ``store``: registers the ``Store``, ``Bus`` and ``Inbox`` singletons.
 
-    Both take the section's engine and ``mcp.store_prefix``. The ``Store`` is built at
-    start on a remote engine, which pings it; the ``Bus`` is built on first use. Nothing
-    is built for ``memory`` until a tool asks. The engine's module is imported when
-    either is built, inside the factory. It reports its engine and prefix on
+    All take the section's engine and ``mcp.store_prefix``. The ``Store`` is built at
+    start on a remote engine, which pings it; the ``Bus`` and ``Inbox`` are built on
+    first use. Nothing is built for ``memory`` until a tool asks. The engine's module is
+    imported when one is built, inside the factory. It reports its engine and prefix on
     ``/health``, and on a remote engine ``/ready`` pings the store.
     """
 
@@ -396,6 +396,7 @@ class _StoreComponent(Component):
 
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from .bus import Bus, _make_bus
+        from .queue import Inbox, _make_inbox
         from .store import STORES, Store, _make_store
 
         settings = cast("StoreSettings", section)
@@ -412,6 +413,12 @@ class _StoreComponent(Component):
         mcp.singleton(
             Bus,
             functools.partial(_make_bus, engine=settings.engine, prefix=self._prefix),
+        )
+        mcp.singleton(
+            Inbox,
+            functools.partial(
+                _make_inbox, engine=settings.engine, prefix=self._prefix
+            ),
         )
 
     async def start(self, section: BaseModel | None) -> None:

@@ -1,0 +1,209 @@
+"""The Inbox: send, take, ack and delete, on both engines (QUE-4 to QUE-6, QUE-11)."""
+
+from __future__ import annotations
+
+import inspect
+import logging
+from uuid import uuid4
+
+import pytest
+
+from kubed.mcp.queue import Inbox
+from kubed.mcp.redis import Redis, RedisSettings
+from kubed.mcp.store import MemoryEngine, RedisEngine, StoreUnavailable
+
+pytestmark = pytest.mark.unit
+
+VALUES = [0, 1, -3, "text", "", "é ✓", True, False, [], [1, "a", None], {}, {"a": {"b": [1, 2]}}, 1.5]
+
+
+async def test_send_returns_a_str_id_and_take_returns_it_with_the_message(inbox):
+    sent = await inbox.send("a", {"n": 1})
+    assert isinstance(sent, str)
+    assert await inbox.take("a", reader="r") == [(sent, {"n": 1})]
+
+
+@pytest.mark.parametrize("value", VALUES)
+async def test_every_json_value_arrives_as_sent(inbox, value):
+    await inbox.send("a", value)
+    ((_, got),) = await inbox.take("a", reader="r")
+    assert got == value and type(got) is type(value)
+
+
+@pytest.mark.parametrize("value", [None, {1}, float("nan"), b"x", (1, 2), {"a": object()}])
+async def test_send_refuses_what_json_does_not_read_back_equal(inbox, value):
+    with pytest.raises(TypeError, match="the message for 'a' is not a JSON value"):
+        await inbox.send("a", value)
+    assert await inbox.take("a", reader="r") == []
+
+
+async def test_messages_come_oldest_first_and_each_is_given_once(inbox):
+    ids = [await inbox.send("a", n) for n in range(5)]
+    first = await inbox.take("a", reader="r", count=2)
+    assert first == [(ids[0], 0), (ids[1], 1)]
+    second = await inbox.take("a", reader="other", count=10)
+    assert second == [(ids[2], 2), (ids[3], 3), (ids[4], 4)]
+    assert await inbox.take("a", reader="r") == []
+    assert await inbox.take("a", reader="other") == []
+
+
+async def test_boxes_and_inboxes_on_other_prefixes_are_apart(inbox, engine):
+    other = Inbox(engine, prefix=f"t{uuid4().hex[:12]}")
+    try:
+        await inbox.send("a", 1)
+        await other.send("a", "other")
+        await inbox.send("b", 2)
+        assert [m for _, m in await inbox.take("a", reader="r")] == [1]
+        assert [m for _, m in await other.take("a", reader="r")] == ["other"]
+        assert [m for _, m in await inbox.take("b", reader="r")] == [2]
+    finally:
+        await other.delete("a")
+
+
+async def test_ack_removes_what_it_counts_and_the_message_is_not_given_again(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    await inbox.take("a", reader="r", count=2)
+    assert await inbox.ack("a", ids[:2]) == 2
+    assert await inbox.ack("a", ids[:2]) == 0
+    assert [m for _, m in await inbox.take("a", reader="r")] == [2]
+
+
+async def test_a_message_acknowledged_before_any_take_is_never_given(inbox):
+    first = await inbox.send("a", 1)
+    await inbox.send("a", 2)
+    assert await inbox.ack("a", [first]) == 1
+    assert [m for _, m in await inbox.take("a", reader="r")] == [2]
+
+
+async def test_ack_of_an_unknown_id_or_nothing_is_zero(inbox):
+    await inbox.send("a", 1)
+    assert await inbox.ack("a", ["1-1"]) == 0
+    assert await inbox.ack("a", []) == 0
+    assert await inbox.ack("never", ["1-1"]) == 0
+    assert len(await inbox.take("a", reader="r")) == 1
+
+
+async def test_max_len_keeps_the_newest(inbox):
+    for n in range(5):
+        await inbox.send("a", n, max_len=3)
+    assert [m for _, m in await inbox.take("a", reader="r")] == [2, 3, 4]
+    assert inspect.signature(Inbox.send).parameters["max_len"].default == 10_000
+
+
+async def test_delete_removes_the_box_and_a_send_after_it_works(inbox):
+    await inbox.send("a", 1)
+    assert await inbox.delete("a") is True
+    assert await inbox.delete("a") is False
+    assert await inbox.take("a", reader="r") == []
+    await inbox.send("a", 2)
+    assert [m for _, m in await inbox.take("a", reader="r")] == [2]
+
+
+async def test_a_delete_after_a_take_removes_the_group_too(inbox):
+    await inbox.send("a", 1)
+    await inbox.take("a", reader="r")
+    assert await inbox.delete("a") is True
+    await inbox.send("a", 2)
+    assert [m for _, m in await inbox.take("a", reader="r")] == [2]
+
+
+async def test_a_take_on_a_box_never_sent_to_is_empty(inbox):
+    assert await inbox.take("nobody", reader="r") == []
+    await inbox.send("nobody", 1)
+    assert [m for _, m in await inbox.take("nobody", reader="r")] == [1]
+
+
+class _Never(MemoryEngine):
+    async def client(self):
+        raise AssertionError("a client call")
+
+    async def subscriber(self):
+        raise AssertionError("a client call")
+
+
+@pytest.mark.parametrize("box", ["", " a", "a b", "a\nb", "a\x00b"])
+async def test_a_box_or_reader_with_whitespace_or_a_control_character_is_refused(box):
+    inbox = Inbox(_Never(), prefix="p")
+    text = "inbox (box|reader) .* is empty or holds whitespace or a control character"
+    with pytest.raises(ValueError, match=text):
+        await inbox.send(box, 1)
+    with pytest.raises(ValueError, match=text):
+        await inbox.take(box, reader="r")
+    with pytest.raises(ValueError, match=text):
+        await inbox.take("a", reader=box)
+    with pytest.raises(ValueError, match=text):
+        await inbox.ack(box, ["1-1"])
+    with pytest.raises(ValueError, match=text):
+        await inbox.delete(box)
+
+
+async def test_a_value_of_the_wrong_type_is_a_type_error():
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(TypeError, match=r"^inbox box must be a str; got 3$"):
+        await inbox.send(3, 1)
+    with pytest.raises(TypeError, match=r"^inbox box must be a str; got None$"):
+        await inbox.delete(None)
+    with pytest.raises(TypeError, match=r"^inbox reader must be a str; got 3$"):
+        await inbox.take("a", reader=3)
+    with pytest.raises(TypeError, match="inbox id must be a str"):
+        await inbox.ack("a", [1])
+    with pytest.raises(TypeError, match="inbox ids must be an iterable of str"):
+        await inbox.ack("a", "1-1")
+
+
+@pytest.mark.parametrize("count", [0, -1, True, 1.5, "2"])
+async def test_a_count_that_is_not_an_int_above_zero_is_refused(count):
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises((TypeError, ValueError), match="inbox count"):
+        await inbox.take("a", reader="r", count=count)
+
+
+@pytest.mark.parametrize("max_len", [0, -1, True, 2.5, "2"])
+async def test_a_max_len_that_is_not_an_int_above_zero_is_refused(max_len):
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises((TypeError, ValueError), match="inbox max_len"):
+        await inbox.send("a", 1, max_len=max_len)
+
+
+async def test_the_checks_make_no_client_call():
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(ValueError):
+        await inbox.send("", 1)
+    with pytest.raises(TypeError):
+        await inbox.send("a", None)
+    assert await inbox.ack("a", []) == 0  # nothing to remove, no call
+
+
+async def test_an_entry_without_a_message_is_dropped_and_logged_once_per_box(inbox, engine, caplog):
+    client = await engine.client()
+    key = inbox._key("a")
+    await client.xadd(key, {"x": b"1"})
+    await client.xadd(key, {"x": b"2"})
+    good = await inbox.send("a", "ok")
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.queue"):
+        assert await inbox.take("a", reader="r") == [(good, "ok")]
+    records = [r for r in caplog.records if r.name == "kubed.mcp.queue"]
+    assert len(records) == 1 and "'a'" in records[0].getMessage()
+    assert await client.xlen(key) == 1  # the bad entries are gone
+    caplog.clear()
+    await client.xadd(key, {"x": b"3"})
+    assert await inbox.take("a", reader="r") == []
+    assert [r for r in caplog.records if r.name == "kubed.mcp.queue"] == []
+    assert await client.xlen(key) == 1
+
+
+async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
+    if not engine.remote:
+        pytest.skip("only redis has a connection to lose")
+    redis = Redis(RedisSettings(host="127.0.0.1", port=1, password="s3cret"))
+    try:
+        inbox = Inbox(RedisEngine(redis), prefix="p")
+        for call in (
+            inbox.send("a", 1),
+            inbox.take("a", reader="r"),
+        ):
+            with pytest.raises(StoreUnavailable, match=r"^the inbox at .* can't be reached") as raised:
+                await call
+            assert "s3cret" not in str(raised.value)
+    finally:
+        await redis.aclose()
