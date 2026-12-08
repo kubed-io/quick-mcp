@@ -219,6 +219,11 @@ def _as_sent(exc: Exception, passed: str, sent: str) -> Exception | None:
     return None
 
 
+def _server_of(context: Any) -> FastMCP | None:
+    """The server of a middleware context; None when it has no FastMCP context."""
+    return getattr(getattr(context, "fastmcp_context", None), "fastmcp", None)
+
+
 class _TakeThePrefix(Middleware):
     """Asks every provider for the plain address of what a client sent (GW-4).
 
@@ -238,7 +243,7 @@ class _TakeThePrefix(Middleware):
             message = context.message.model_copy(update={"uri": passed})
             return call_next(context.copy(message=message))
 
-        return await _taken(sent, ask)
+        return await _taken(sent, ask, _schemes_of(_server_of(context)))
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
         if context.method not in _EXTENSION_METHODS:
@@ -255,7 +260,7 @@ class _TakeThePrefix(Middleware):
                 return call_next(context)
             return call_next(context.copy(message={**message, "uri": passed}))
 
-        return await _taken(sent, ask)
+        return await _taken(sent, ask, _schemes_of(_server_of(context)))
 
 
 async def _taken(

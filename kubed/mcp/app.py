@@ -516,7 +516,8 @@ class QuickMCP:
         # The same four, for a resources/read alone, before FastMCP looks its address
         # up: the component scopes above share what they find open (APP-19).
         _open_the_seam(
-            self.server, _ReadScopes(self._container, self._resolver, self._plugins)
+            self.server,
+            _ReadScopes(self._container, self._resolver, self._plugins, self.server),
         )
         # Inside the resolution, so the handshake echoes and is written for this
         # request's; appended, as no other middleware needs to see it first.
