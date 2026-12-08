@@ -134,9 +134,9 @@ def test_a_refused_library_can_be_added_once_the_cause_is_gone():
         mcp.add_library(Notes())
     assert mcp.libraries == ()
     assert _LIBRARIES[mcp.server].schemes == frozenset()
-    mcp2 = QuickMCP("t")
-    mcp2.add_library(Notes())
-    assert mcp2.libraries == (Notes,)
+    mcp.server.local_provider.remove_resource("notes://x")
+    mcp.add_library(Notes())
+    assert mcp.libraries == (Notes,)
 
 
 def test_two_libraries_on_one_scheme_name_both():

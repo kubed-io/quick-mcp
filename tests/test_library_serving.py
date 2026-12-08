@@ -9,14 +9,14 @@ import pytest
 from fastmcp import Client
 from fastmcp.server.middleware import Middleware
 from gateway_server import over_http
-from library_server import Notes, served
 from mcp.shared.exceptions import MCPError
 from plugin_server import ENTRY, copy
 from skill_server import BOTH, request
 
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
-from kubed.mcp.resources import Entry, Library, collection, item, special
+from kubed.mcp.resources import Entry, Library, NotFound, collection, item, special
+from tests.library_server import Notes, served
 
 pytestmark = pytest.mark.unit
 
@@ -118,6 +118,31 @@ async def test_the_special_wins_whichever_was_declared_first(lib, uri):
     async with Client(served(lib()).server) as client:
         assert (await read(client, f"{uri}://a/_x")).text == "special"
         assert (await read(client, f"{uri}://a/y")).text == "item y"
+
+
+class Inbox(Library):
+    scheme = "x"
+
+    def __init__(self):
+        self.items: list[tuple[str, str]] = []
+
+    @item("inbox/{box}/{message_id}")
+    def message(self, caller, box, message_id):
+        self.items.append((box, message_id))
+        return f"message {message_id}"
+
+    @special("inbox/{box}/_next")
+    def next(self, caller, box):
+        return f"next of {box}"
+
+
+async def test_a_templated_special_beats_an_item_declared_before_it():
+    inbox = Inbox()
+    async with Client(served(inbox).server) as client:
+        assert (await read(client, "x://inbox/a/_next")).text == "next of a"
+        assert inbox.items == []
+        assert (await read(client, "x://inbox/a/m1")).text == "message m1"
+    assert inbox.items == [("a", "m1")]
 
 
 class Once(Library):
@@ -245,6 +270,24 @@ async def test_entries_is_the_hooks_list_and_is_not_cached():
     tasks.bad = True
     with pytest.raises(TypeError, match="Entry"):
         await libraries.entries("tasks://tasks")
+
+
+class Quiet(Library):
+    scheme = "quiet"
+
+    @collection("none")
+    def none(self, caller):
+        return None
+
+    @collection("gone")
+    def gone(self, caller):
+        raise NotFound("gone")
+
+
+@pytest.mark.parametrize("uri", ["quiet://none", "quiet://gone"])
+async def test_a_collection_hook_with_nothing_there_reads_as_not_found(uri):
+    mcp = served(Quiet())
+    assert await _LIBRARIES[mcp.server].entries(uri) is None
 
 
 async def test_a_collection_template_gets_its_variables():

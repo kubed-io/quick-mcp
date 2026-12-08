@@ -2037,8 +2037,8 @@ class Plugins:
         self._server.add_provider(self._tools)
 
     def check_own_tool(self, name: str | None) -> None:
-        """Refuses ``name`` for the server's own tool once it has a plugin, when the
-        plugin layer serves a tool by that name itself (DLV-7)."""
+        """Refuses ``name`` for the server's own tool once it has a plugin or a library,
+        when the plugin layer serves a tool by that name itself (DLV-7)."""
         if self._tools is not None and name in TOOL_NAMES:
             raise ValueError(
                 f"{name}: {_serves_itself(name)}, so the server's own is refused "

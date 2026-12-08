@@ -41,7 +41,9 @@ if TYPE_CHECKING:
     from .entrypoints import Group
     from .plugins import Plugins
 
-# The seam #179 reads: a server's libraries, gone with the server.
+# The seam #179 reads: a server's libraries, keyed by the server. The key is weak, but
+# its value holds the container, which reaches the server, so today the entry lives as
+# long as the server does. Nothing outside tests reads it until #179.
 _LIBRARIES: weakref.WeakKeyDictionary[FastMCP, Libraries] = weakref.WeakKeyDictionary()
 
 _ADDED = "add_library"
@@ -263,12 +265,18 @@ class Libraries:
 
     async def entries(self, uri: str) -> list[Entry] | None:
         """The collection at ``uri``, listed by its hook for this request, or None
-        when no collection is there. Nothing is cached; #178 renders folders from it."""
+        when no collection is there (the hook returns None or raises ``NotFound``,
+        RES-3). Nothing is cached; #178 renders folders from it."""
         at = self._node(uri, ("collection",))
         if at is None:
             return None
         cls, node, variables = at
-        listed = await self._invoke(cls, node, variables, _caller())
+        try:
+            listed = await self._invoke(cls, node, variables, _caller())
+        except NotFound:
+            return None
+        if listed is None:
+            return None
         out = list(listed)
         for each in out:
             if not isinstance(each, Entry):

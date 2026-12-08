@@ -700,9 +700,9 @@ class QuickMCP:
     @_signed_as(FastMCP.tool)
     def tool(self, name_or_fn: Any = None, *args: Any, **kwargs: Any) -> Any:
         """FastMCP's ``tool``, with its signature, given what it is given (APP-4),
-        except that once the server has a plugin a tool named ``list_resources`` or
-        ``read_resource`` is refused with a ``ValueError``: the plugin layer serves
-        both itself (DLV-7). FastMCP's own documentation follows."""
+        except that once the server has a plugin or a library a tool named
+        ``list_resources`` or ``read_resource`` is refused with a ``ValueError``: the
+        plugin layer serves both itself (DLV-7). FastMCP's own documentation follows."""
         name = kwargs.get("name")
         if name is None:
             if isinstance(name_or_fn, str):
