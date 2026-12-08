@@ -65,6 +65,23 @@ class Entry:
     description: str | None = None
     mime_type: str | None = None
 
+    def __post_init__(self) -> None:
+        path = self.path
+        if not path:
+            reason = "a path is not empty"
+        elif (
+            "://" in path or path.startswith("/") or path.endswith("/") or "//" in path
+        ):
+            reason = (
+                "a path is relative to the scheme: no scheme, no leading or "
+                "trailing slash, no empty segment"
+            )
+        elif (last := path.rsplit("/", 1)[-1]) in _KUBED_NAMES:
+            reason = f"{last!r} is kubed-mcp's own name (RES-8)"
+        else:
+            return
+        raise ValueError(f"Entry path {path!r}: {reason}")
+
 
 def _empty() -> Mapping[str, tuple[str, ...]]:
     return MappingProxyType({})
@@ -98,6 +115,7 @@ class _Spec:
     mime_type: str | None
     variables: tuple[str, ...]
     order: int
+    listed: bool = True
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,7 @@ class Node:
     mime_type: str | None
     variables: tuple[str, ...]
     order: int
+    listed: bool = True
 
 
 @dataclass(frozen=True)
@@ -172,9 +191,12 @@ def _decorator(
     name: str | None,
     description: str | None,
     mime_type: str | None,
+    listed: bool = True,
 ) -> Callable[[Callable], Callable]:
     variables = _variables(kind, path)
-    spec = _Spec(kind, path, name, description, mime_type, variables, next(_ORDER))
+    spec = _Spec(
+        kind, path, name, description, mime_type, variables, next(_ORDER), listed
+    )
 
     def mark(fn: Callable) -> Callable:
         fn.__kubed_node__ = spec  # type: ignore[attr-defined]
@@ -207,9 +229,13 @@ def special(
     name: str | None = None,
     description: str | None = None,
     mime_type: str | None = None,
+    listed: bool = True,
 ) -> Callable[[Callable], Callable]:
-    """The method reads a ``_``-named resource at ``path``: ``(self, caller, ...)``."""
-    return _decorator("special", path, name, description, mime_type)
+    """The method reads a ``_``-named resource at ``path``: ``(self, caller, ...)``.
+
+    ``listed=False``: no index lists it; it reads by its exact address (RES-10).
+    """
+    return _decorator("special", path, name, description, mime_type, listed)
 
 
 class Library:
@@ -298,6 +324,7 @@ def describe(cls: type[Library]) -> Shape:
                 spec.mime_type,
                 spec.variables,
                 spec.order,
+                spec.listed,
             )
         )
     result = Shape(scheme, tuple(nodes))

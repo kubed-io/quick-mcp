@@ -59,6 +59,65 @@ def test_a_library_declares_its_tree_in_the_order_written() -> None:
     assert [n.attr for n in shape.nodes] == ["tasks", "task", "next_message"]
 
 
+def test_a_special_is_listed_unless_it_says_not() -> None:
+    class Inbox(Library):
+        scheme = "inbox"
+
+        @collection("inbox")
+        def mail(self, caller):
+            return []
+
+        @item("inbox/{message_id}")
+        def message(self, caller, message_id):
+            return None
+
+        @special("inbox/_next", listed=False)
+        def next_message(self, caller):
+            return None
+
+        @special("inbox/_last")
+        def last_message(self, caller):
+            return None
+
+    listed = {n.path: n.listed for n in describe(Inbox).nodes}
+    assert listed == {
+        "inbox": True,
+        "inbox/{message_id}": True,
+        "inbox/_next": False,
+        "inbox/_last": True,
+    }
+
+
+def test_only_a_special_takes_listed() -> None:
+    with pytest.raises(TypeError):
+        item("x", listed=False)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        collection("x", listed=False)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "",
+        "a2a://x",
+        "/x",
+        "x/",
+        "x//y",
+        "inbox/_index.md",
+        "inbox/_index.json",
+        "_manifest",
+    ],
+)
+def test_an_entry_is_a_path_under_the_scheme(path: str) -> None:
+    with pytest.raises(ValueError, match=r"^Entry path '"):
+        Entry(path)
+
+
+@pytest.mark.parametrize("path", ["tasks/a", "inbox/_next", "a.b-c_d"])
+def test_an_entry_path_that_is_one_constructs(path: str) -> None:
+    assert Entry(path).path == path
+
+
 def test_a_subclass_inherits_nodes_and_may_replace_one() -> None:
     class Base(Library):
         scheme = "notes"
