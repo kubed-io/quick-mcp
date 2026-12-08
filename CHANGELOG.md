@@ -25,6 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `kubed.mcp.client.current()` and `Inject[Client]` name the calling client (`claude`, `codex`,
+  `gemini`, `antigravity`, `vscode`, `cursor`) from an explicit `X-MCP-Client`, its `clientInfo`
+  or its `User-Agent`.
+- The request's span carries `mcp.client.name`.
+- `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
+
+### Changed
+
+- A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
+  tools.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added
