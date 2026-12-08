@@ -10,8 +10,10 @@ import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from gateway_server import over_http
+from plugin_server import write
 from skill_server import request
 
+import kubed.mcp.plugins
 from kubed.mcp import QuickMCP
 from kubed.mcp.gateway import SCHEMES, _schemes_of, prefixed, unprefixed
 from kubed.mcp.protocol import MCPError
@@ -261,3 +263,78 @@ async def test_a_hooks_json_is_written_and_its_bytes_are_not():
 async def test_a_hooks_skill_address_takes_the_skills_form():
     got = await _texts("kb+", "kb+mail://inbox/skill")
     assert got[0]["text"] == "see skill://kb/lib/guide/SKILL.md"
+
+
+# ---- the plugin build (RES-13, GW-6, GW-7) -------------------------------------------
+
+KIT = {
+    "skills/guide/SKILL.md": (
+        "---\nname: guide\ndescription: Start at mail://inbox/_index.md.\n---\n\n"
+        "Read mail://inbox/a and skill://lib/guide/SKILL.md.\n"
+    ),
+    "commands/ask.md": (
+        "---\ndescription: Ask.\narguments:\n- name: topic\n  description: What.\n"
+        "  required: true\n---\nAsk about {{ topic }}.\n"
+    ),
+}
+GUIDE = "skill://lib/guide/SKILL.md"
+
+
+def kitted(tmp_path, *libraries: Library) -> QuickMCP:
+    mcp = QuickMCP("t", config={})
+    for library in libraries:
+        mcp.add_library(library)
+    mcp.add_plugin(write(tmp_path / "kit", KIT), namespace="lib")
+    return mcp
+
+
+async def test_a_skill_names_a_library_address_in_the_gateways_form(tmp_path):
+    mcp = kitted(tmp_path, Mail())
+    async with over_http(mcp, header="kb+") as client:
+        got = await request(client, "resources/read", uri="kb+" + GUIDE)
+    assert got["contents"][0]["text"] == (
+        "---\nname: guide\ndescription: Start at kb+mail://inbox/_index.md.\n---\n\n"
+        "Read kb+mail://inbox/a and skill://kb/lib/guide/SKILL.md.\n"
+    )
+    async with over_http(mcp) as client:
+        got = await request(client, "resources/read", uri=GUIDE)
+    assert got["contents"][0]["text"] == KIT["skills/guide/SKILL.md"]
+
+
+@pytest.mark.parametrize("given", ["mail://inbox/a", "kb+mail://inbox/a"])
+async def test_a_commands_argument_naming_a_library_address_is_prefixed(
+    tmp_path, given
+):  # GW-7
+    async with over_http(kitted(tmp_path, Mail()), header="kb+") as client:
+        got = await client.get_prompt("lib_ask", {"topic": given})
+    assert got.messages[0].content.text == "Ask about kb+mail://inbox/a.\n"
+
+
+async def test_a_library_added_after_a_prefixed_build_is_written_into_the_next(
+    tmp_path,
+):
+    mcp = kitted(tmp_path)
+    async with over_http(mcp, header="kb+") as client:
+        before = await request(client, "resources/read", uri="kb+" + GUIDE)
+    async with over_http(mcp) as client:
+        plain = await request(client, "resources/read", uri=GUIDE)
+    assert "Read mail://inbox/a" in before["contents"][0]["text"]
+    plain_build = next(b for k, b in mcp._plugins._memo.builds.items() if len(k) == 3)
+    mcp.add_library(Mail())
+    async with over_http(mcp, header="kb+") as client:
+        after = await request(client, "resources/read", uri="kb+" + GUIDE)
+    async with over_http(mcp) as client:
+        again = await request(client, "resources/read", uri=GUIDE)
+    assert "Read kb+mail://inbox/a" in after["contents"][0]["text"]
+    assert again == plain
+    assert plain_build in mcp._plugins._memo.builds.values()
+
+
+async def test_a_prefixed_key_holds_the_library_schemes(tmp_path):
+    mcp = kitted(tmp_path, Mail())
+    plugins = mcp._plugins
+    every = kubed.mcp.plugins._EVERY
+    key = plugins._key(plugins._state, every, "kb+")
+    assert key[3] == (*SCHEMES, "mail")
+    assert len(plugins._key(plugins._state, every, None)) == 3
+    assert plugins._schemes_in((0, None, "kb+")) == SCHEMES

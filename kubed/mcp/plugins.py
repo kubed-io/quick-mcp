@@ -1558,6 +1558,7 @@ class _Prefixed(Prompt):
 
     inner: Prompt
     prefix: str
+    schemes: tuple[str, ...] = gateway.SCHEMES
 
     async def _render(self, arguments: dict[str, Any] | None = None) -> PromptResult:
         # FastMCP serves a prompt by its _render, so the inner prompt's own _render and
@@ -1573,7 +1574,7 @@ class _Prefixed(Prompt):
         content = message.content
         if not isinstance(content, TextContent):
             return message
-        text = gateway.prefixed(content.text, self.prefix)
+        text = gateway._write(content.text, self.prefix, self.schemes)
         return message.model_copy(
             update={"content": content.model_copy(update={"text": text})}
         )
@@ -2103,9 +2104,10 @@ class Plugins:
         prefix = self._prefix_of(key)
         if prefix is None:
             return self._rewriters
+        schemes = self._schemes_in(key)
 
         def write(site: Site, text: str) -> str:
-            return gateway.prefixed(text, prefix)
+            return gateway._write(text, prefix, schemes)
 
         write.__name__ = write.__qualname__ = "gateway prefix (GW-5)"  # PLUG-59's log
         return (*self._rewriters, write)
@@ -2113,8 +2115,24 @@ class Plugins:
     def _key(self, state: _State, view: View, prefix: str | None) -> _Key:
         """The build key of ``view`` over ``state`` and the request's ``prefix``: the
         one place a key is made. No prefix is None, so a server behind no gateway
-        keeps the one build it always had (GW-6)."""
-        return (state.generation, view.key, prefix)
+        keeps the one build it always had (GW-6). A prefixed key of a server with
+        libraries holds the schemes it serves as a fourth part, so a library added
+        later is written into the next build; with none the key is as it always was,
+        and a plain build is never touched."""
+        schemes = gateway._schemes_of(self._server)
+        if prefix is None or schemes == gateway.SCHEMES:
+            return (state.generation, view.key, prefix)
+        return (state.generation, view.key, prefix, schemes)
+
+    @staticmethod
+    def _schemes_in(key: _Key) -> tuple[str, ...]:
+        """The schemes part of a key ``_key`` made; a key of three parts, a prefixed
+        one built by hand, has the plugins' alone."""
+        if len(key) < 4:
+            return gateway.SCHEMES
+        schemes = key[3]
+        assert isinstance(schemes, tuple)
+        return schemes
 
     @staticmethod
     def _prefix_of(key: _Key) -> str | None:
@@ -2373,6 +2391,7 @@ class Plugins:
                         **{f: getattr(prompt, f) for f in Prompt.model_fields},
                         inner=prompt,
                         prefix=prefix,
+                        schemes=self._schemes_in(key),
                     )
                 )
                 materials.append(
