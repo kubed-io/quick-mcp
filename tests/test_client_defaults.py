@@ -106,22 +106,58 @@ async def test_a_servers_setting_beats_the_row(beats):
         assert (await seen(client))["resources"] == "on"
 
 
-async def test_the_longest_prefix_wins(monkeypatch):
+async def test_the_table_is_keyed_by_the_short_name(monkeypatch):
     monkeypatch.setattr(
-        delivery,
-        "_KNOWN_CLIENTS",
-        {
-            "Visual": _Partial(resources="off"),
-            "Visual Studio Code": _Partial(resources="on"),
-        },
+        delivery, "_KNOWN_CLIENTS", {"claude": _Partial(resources="off")}
     )
     mcp = server()
-    async with over_http(mcp, mode="legacy", client_info=VSC) as client:
-        assert (await seen(client))["resources"] == "on"
     async with over_http(
-        mcp, mode="legacy", client_info=named("Visual Basic")
+        mcp, mode="legacy", client_info=named("claude-code")
     ) as client:
         assert (await seen(client))["resources"] == "off"
+    async with over_http(mcp, mode="legacy", client_info=VSC) as client:
+        assert (await seen(client))["resources"] == "on"
+
+
+@pytest.mark.parametrize("how", ["params", "header"])
+async def test_an_explicit_client_gets_its_row(how):
+    where = {
+        "params": {"params": {"client": "vscode"}},
+        "header": {"headers": {"X-MCP-Client": "vscode"}},
+    }[how]
+    async with over_http(server(), mode="legacy", **where) as client:
+        assert (await seen(client))["resources"] == "off"
+
+
+async def test_a_setting_still_beats_an_explicit_clients_row():
+    headers = {"X-MCP-Client": "vscode", "X-MCP-Resources": "on"}
+    async with over_http(server(), mode="legacy", headers=headers) as client:
+        assert (await seen(client))["resources"] == "on"
+
+
+async def test_a_user_agent_named_client_gets_its_row(monkeypatch):
+    monkeypatch.setattr(
+        delivery, "_KNOWN_CLIENTS", {"claude": _Partial(resources="off")}
+    )
+    headers = {"User-Agent": "claude-code/2"}
+    async with over_http(server(), mode="legacy", headers=headers) as client:
+        assert (await seen(client))["resources"] == "off"
+
+
+async def test_delivery_default_still_gets_the_clientinfo_as_sent():
+    mcp = server()
+    got: list = []
+
+    @mcp.delivery_default
+    def fn(info):
+        got.append(info)
+
+    async with over_http(
+        mcp, mode="legacy", client_info=named("agentgateway")
+    ) as client:
+        await seen(client)
+    assert got and all(i.name == "agentgateway" for i in got)
+    assert mcp._resolver.resolve(None, client=named("agentgateway")).client.name is None
 
 
 async def test_delivery_default_gets_the_client_once_per_request():

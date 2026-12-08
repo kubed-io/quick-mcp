@@ -74,11 +74,13 @@ Found = tuple[str, str]  # (raw value, source)
 @dataclass(frozen=True)
 class _Asked:
     """What a level reads: the request's (query, headers), its client, and what
-    ``delivery_default`` answered for it, asked once per resolution."""
+    ``delivery_default`` answered for it, asked once per resolution. ``named`` is the
+    resolved client (CLT-1), which the known-clients table reads."""
 
     values: tuple[Values, Values] | None
     client: Implementation | None = None
     answer: object | None = None
+    named: Client = field(default_factory=Client)
 
 
 Level = Callable[[_Asked], Found | None]
@@ -115,10 +117,9 @@ class _Partial:
     max: str | None = None
 
 
-# kubed-mcp's known clients, by a prefix of clientInfo.name, the longest winning
-# (DLV-15).
+# kubed-mcp's known clients, by the resolved client's short name (DLV-15).
 _KNOWN_CLIENTS: Mapping[str, _Partial] = MappingProxyType(
-    {"Visual Studio Code": _Partial(resources="off")}
+    {"vscode": _Partial(resources="off")}
 )
 
 
@@ -415,15 +416,10 @@ def _known_level(entry: _Input) -> Level:
     """What kubed-mcp's table of known clients gives ``entry`` (DLV-15)."""
 
     def level(asked: _Asked) -> Found | None:
-        name = getattr(asked.client, "name", None)
-        if not isinstance(name, str):
-            return None
-        keys = [key for key in _KNOWN_CLIENTS if name.startswith(key)]
-        if not keys:
-            return None
-        key = max(keys, key=len)
-        raw = getattr(_KNOWN_CLIENTS[key], entry.attr or "", None)
-        return None if raw is None else (raw, f"known client {key}")
+        name = asked.named.name
+        row = None if name is None else _KNOWN_CLIENTS.get(name)
+        raw = getattr(row, entry.attr or "", None)
+        return None if raw is None else (raw, f"known client {name}")
 
     return level
 
@@ -574,12 +570,12 @@ class _Resolver:
         answers past that: an ``X-MCP-Listed`` from a later level does not (DLV-9).
         """
 
-        asked = _Asked(values, client, self._answer(client, warn))
         who = self.clients.resolve(
             values,
             *(heard if heard is not None else (client, None)),
             warn=self._client_warning if warn else None,
         )
+        asked = _Asked(values, client, self._answer(client, warn), who)
 
         def walk(name: str) -> Any:
             entry = _INPUTS[name]
