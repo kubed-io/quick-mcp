@@ -31,6 +31,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A library's collections read as folders, with `_index.md`, `_index.json` and `resources/directory/read`, and `special(..., listed=False)` keeps a special out of them.
 - `Inbox.peek` lists a box's messages without taking them, and `Inbox.pending` lists the ids a reader holds.
 - Behind a gateway prefix, a library's addresses read with it and are written with it in its indexes, its text, tool results, tool descriptions and instructions; `resource_link` builds a tool-result link that carries it.
+- A library's collections, specials and templates are listed, `completion/complete` offers a template's values from its collection, and `python -m kubed.mcp.docs` writes a `Resources.md` page for a server with a library.
+
+### Fixed
+
+- A library miss is no longer logged as an error, and a library whose folders cannot be bound is not half-added.
 
 ## [0.11.0] - 2026-12-08
 
