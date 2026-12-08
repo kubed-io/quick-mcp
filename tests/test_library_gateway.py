@@ -9,12 +9,17 @@ import json
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.resources import Resource
+from fastmcp.server.providers import Provider
 from gateway_server import over_http
+from mcp_types import ResourceLink, TextContent
 from plugin_server import write
 from skill_server import request
+from test_handshake import MODES
 
 import kubed.mcp.plugins
 from kubed.mcp import QuickMCP
+from kubed.mcp._libraries import _WriteThePrefix
 from kubed.mcp.gateway import SCHEMES, _schemes_of, prefixed, unprefixed
 from kubed.mcp.protocol import MCPError
 from kubed.mcp.resources import Entry, Library, collection, item, special
@@ -338,3 +343,147 @@ async def test_a_prefixed_key_holds_the_library_schemes(tmp_path):
     assert key[3] == (*SCHEMES, "mail")
     assert len(plugins._key(plugins._state, every, None)) == 3
     assert plugins._schemes_in((0, None, "kb+")) == SCHEMES
+
+
+# ---- what the server's tools send (RES-14, DLV-6, DLV-11) ----------------------------
+
+
+def toolful() -> QuickMCP:
+    _, mcp = mailed()
+
+    @mcp.tool
+    def hint() -> str:
+        """Read mail://inbox/_index.md for the mail."""
+        return "see mail://inbox/a and skill://lib/guide/SKILL.md"
+
+    @mcp.tool
+    def link() -> list:
+        """Links."""
+        return [
+            ResourceLink(type="resource_link", uri="mail://inbox/a", name="a"),
+            TextContent(type="text", text="mail://inbox/a"),
+        ]
+
+    @mcp.tool
+    def shaped() -> dict:
+        """Structured."""
+        return {"next": "mail://inbox/_next"}
+
+    @mcp.tool
+    def again() -> list:
+        """Already written."""
+        return [
+            ResourceLink(type="resource_link", uri="kb+mail://inbox/a", name="a"),
+            TextContent(type="text", text="kb+mail://inbox/a"),
+        ]
+
+    return mcp
+
+
+async def test_a_tools_text_names_library_addresses_prefixed():
+    mcp = toolful()
+    async with over_http(mcp, header="kb+") as client:
+        got = await client.call_tool("hint", {})
+    assert got.content[0].text == "see kb+mail://inbox/a and skill://lib/guide/SKILL.md"
+    async with over_http(mcp) as client:
+        got = await client.call_tool("hint", {})
+    assert got.content[0].text == "see mail://inbox/a and skill://lib/guide/SKILL.md"
+
+
+async def test_a_tools_resource_link_uri_is_prefixed():
+    async with over_http(toolful(), header="kb+") as client:
+        got = await client.call_tool("link", {})
+    link, text = got.content
+    assert (str(link.uri), link.name) == ("kb+mail://inbox/a", "a")
+    assert text.text == "kb+mail://inbox/a"
+
+
+async def test_a_tools_structured_content_is_untouched():
+    async with over_http(toolful(), header="kb+") as client:
+        got = await client.call_tool("shaped", {})
+    assert got.structured_content == {"next": "mail://inbox/_next"}
+
+
+async def test_a_tools_description_is_prefixed_per_request():
+    mcp = toolful()
+
+    async def described(header):
+        async with over_http(mcp, header=header) as client:
+            return {t.name: t.description for t in await client.list_tools()}["hint"]
+
+    assert await described("kb+") == "Read kb+mail://inbox/_index.md for the mail."
+    assert await described(None) == "Read mail://inbox/_index.md for the mail."
+    assert await described("gw+") == "Read gw+mail://inbox/_index.md for the mail."
+    assert (await mcp.get_tool("hint")).description == (
+        "Read mail://inbox/_index.md for the mail."
+    )
+
+
+async def test_two_clients_with_different_prefixes_see_their_own():
+    mcp = toolful()
+    async with (
+        over_http(mcp, header="kb+") as one,
+        over_http(mcp, header="gw+") as two,
+    ):
+        a = {t.name: t.description for t in await one.list_tools()}["hint"]
+        b = {t.name: t.description for t in await two.list_tools()}["hint"]
+        c = (await one.call_tool("hint", {})).content[0].text
+        d = (await two.call_tool("hint", {})).content[0].text
+    assert "kb+mail://" in a and "gw+mail://" in b
+    assert c.startswith("see kb+mail://") and d.startswith("see gw+mail://")
+
+
+async def test_a_link_already_prefixed_is_not_written_again():
+    async with over_http(toolful(), header="kb+") as client:
+        got = await client.call_tool("again", {})
+    link, text = got.content
+    assert str(link.uri) == "kb+mail://inbox/a"
+    assert text.text == "kb+mail://inbox/a"
+
+
+class Rows(Provider):
+    async def _list_resources(self):
+        return [Resource(uri="mail://inbox/a", name="a")]
+
+
+async def test_list_resources_rows_name_a_library_address_prefixed():
+    _, mcp = mailed()
+    mcp.add_provider(Rows())
+    async with over_http(
+        mcp, header="kb+", headers={"X-MCP-Resources": "off"}
+    ) as client:
+        got = await client.call_tool("list_resources", {})
+    rows = json.loads(got.content[0].text)["resources"]
+    assert "kb+mail://inbox/a" in [r["uri"] for r in rows]
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_instructions_name_library_addresses_prefixed(mode):
+    _, mcp = mailed()
+    mcp.instructions(lambda delivery: "Start at mail://inbox/_index.md.")
+    async with over_http(mcp, header="kb+", mode=mode) as client:
+        got = client.initialize_result or client.session.discover_result
+    assert got.instructions == "Start at kb+mail://inbox/_index.md."
+
+
+def test_a_server_with_no_library_has_no_writer():
+    def writers(mcp):
+        return [m for m in mcp.server.middleware if isinstance(m, _WriteThePrefix)]
+
+    class Bad(Library):
+        scheme = "skill"
+
+        @collection("x")
+        def x(self, caller):
+            return []
+
+    mcp = QuickMCP("t")
+    assert writers(mcp) == []
+    mcp.add_library(Mail())
+    assert len(writers(mcp)) == 1
+    mcp.add_library(Post())
+    assert len(writers(mcp)) == 1
+    other = QuickMCP("t")
+    with pytest.raises(ValueError):
+        other.add_library(Bad())
+    assert writers(other) == []
