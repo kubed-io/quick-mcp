@@ -490,6 +490,196 @@ async def test_size_checks_its_box_before_any_call():
         await Inbox(_Never(), prefix="p").size("a b")
 
 
+async def test_peek_lists_the_oldest_messages_with_their_ids_and_count_caps_it(inbox):
+    ids = [await inbox.send("a", n) for n in range(4)]
+    assert await inbox.peek("a", 2) == [(ids[0], 0), (ids[1], 1)]
+    assert await inbox.peek("a", count=10) == [(i, n) for n, i in enumerate(ids)]
+    assert all(isinstance(i, str) for i, _ in await inbox.peek("a", 3))
+
+
+async def test_a_peek_takes_nothing(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    first = await inbox.peek("a", 3)
+    assert await inbox.peek("a", 3) == first
+    assert await inbox.size("a") == 3
+    assert await inbox.take("a", reader="r") == first == [(i, n) for n, i in enumerate(ids)]
+
+
+async def test_a_taken_message_is_still_peeked_and_a_peek_gives_it_to_no_one(inbox):
+    sent = await inbox.send("a", "m")
+    await inbox.take("a", reader="r")
+    assert await inbox.peek("a", 5) == [(sent, "m")]
+    assert await inbox.take("a", reader="other") == []
+    assert await inbox.retake("a", reader="other", idle=0) == [(sent, "m")]
+
+
+async def test_a_peek_of_a_missing_box_is_empty_and_makes_nothing(inbox, engine):
+    client = await engine.client()
+    assert await inbox.peek("nobody", 3) == []
+    assert await client.exists(inbox._key("nobody")) == 0
+    ids = [await inbox.send("sent", n) for n in range(2)]
+    assert len(await inbox.peek("sent", 5)) == 2
+    assert await client.xinfo_groups(inbox._key("sent")) == []
+    assert [i for i, _ in await inbox.take("sent", reader="r")] == ids
+
+
+async def test_a_peek_does_not_list_a_deleted_box_or_an_acknowledged_message(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    await inbox.ack("a", ids[:1])
+    assert [i for i, _ in await inbox.peek("a", 5)] == ids[1:]
+    await inbox.delete("a")
+    assert await inbox.peek("a", 5) == []
+
+
+async def test_a_peek_never_waits(engine, bounded):
+    spy = _Spy(engine)
+    inbox = Inbox(spy, prefix=f"t{uuid4().hex[:12]}")
+    assert await bounded(inbox.peek("a", 3), 1) == []
+    assert spy.blocking == 0 and spy.blocking_on_client == 0 and spy.reads == 0
+
+
+async def test_a_peek_skips_an_entry_with_no_message_and_leaves_it(inbox, engine, caplog):
+    client = await engine.client()
+    key = inbox._key("a")
+    first = await inbox.send("a", 1)
+    await client.xadd(key, {"x": b"1"})
+    await client.xadd(key, {"m": b"null"})
+    last = await inbox.send("a", 2)
+    with caplog.at_level(logging.DEBUG, logger="kubed.mcp.queue"):
+        assert await inbox.peek("a", 2) == [(first, 1), (last, 2)]
+    assert caplog.records == []
+    assert await client.xlen(key) == 4
+
+
+async def test_a_peek_of_more_than_the_box_returns_all_of_it_once_in_order(inbox):
+    ids = [await inbox.send("a", n) for n in range(7)]
+    everything = [(i, n) for n, i in enumerate(ids)]
+    assert await inbox.peek("a", 100) == everything
+    assert await inbox.peek("a", 3) == everything[:3]
+
+
+@pytest.mark.parametrize("box", ["", " ", "a b", "a\nb"])
+async def test_peek_refuses_a_bad_box_before_any_call(box):
+    with pytest.raises(ValueError, match="inbox box"):
+        await Inbox(_Never(), prefix="p").peek(box, 1)
+
+
+async def test_peek_refuses_a_box_that_is_not_a_str_before_any_call():
+    with pytest.raises(TypeError, match=r"^inbox box must be a str; got 3$"):
+        await Inbox(_Never(), prefix="p").peek(3, 1)
+
+
+@pytest.mark.parametrize("count", [0, -1, True, 1.5, "2"])
+async def test_peek_refuses_a_bad_count_before_any_call(count):
+    with pytest.raises((TypeError, ValueError), match="inbox count"):
+        await Inbox(_Never(), prefix="p").peek("a", count)
+
+
+async def test_pending_lists_the_ids_a_reader_holds_oldest_first(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    taken = await inbox.take("a", reader="a", count=2)
+    got = await inbox.pending("a", "a")
+    assert got == [i for i, _ in taken] == ids[:2]
+    assert all(isinstance(i, str) for i in got)
+    assert await inbox.pending("a", "b") == []
+
+
+async def test_pending_takes_and_changes_nothing(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    await inbox.take("a", reader="a", count=2)
+    assert await inbox.pending("a", "a") == await inbox.pending("a", "a")
+    assert await inbox.size("a") == 3
+    assert [i for i, _ in await inbox.take("a", reader="b")] == ids[2:]
+
+
+async def test_an_acknowledged_message_is_not_pending(inbox):
+    ids = [await inbox.send("a", n) for n in range(3)]
+    await inbox.ack("a", ids[:1])
+    await inbox.take("a", reader="a", count=2)
+    assert await inbox.pending("a", "a") == ids[1:]
+    await inbox.ack("a", ids[1:2])
+    assert await inbox.pending("a", "a") == ids[2:]
+    await inbox.ack("a", ids)
+    assert await inbox.pending("a", "a") == []
+
+
+async def test_pending_of_a_missing_box_or_one_never_taken_from_makes_nothing(inbox, engine):
+    client = await engine.client()
+    assert await inbox.pending("nobody", "a") == []
+    assert await client.exists(inbox._key("nobody")) == 0
+    await inbox.send("sent", 1)
+    assert await inbox.pending("sent", "a") == []
+    assert await client.xinfo_groups(inbox._key("sent")) == []
+
+
+async def test_a_reader_never_seen_is_empty_and_not_a_consumer(inbox, engine):
+    await inbox.send("a", 1)
+    await inbox.take("a", reader="a")
+    assert await inbox.pending("a", "ghost") == []
+    client = await engine.client()
+    if hasattr(client, "xinfo_consumers"):
+        names = [c.get("name", c.get(b"name")) for c in await client.xinfo_consumers(inbox._key("a"), "readers")]
+        assert "ghost" not in [n.decode() if isinstance(n, bytes) else n for n in names]
+
+
+async def test_a_retaken_message_is_pending_under_the_reader_that_retook_it(inbox):
+    ids = [await inbox.send("a", n) for n in range(2)]
+    await inbox.take("a", reader="a", count=2)
+    await inbox.retake("a", reader="b", idle=0, count=1)
+    assert await inbox.pending("a", "a") == ids[1:]
+    assert await inbox.pending("a", "b") == ids[:1]
+    await inbox.ack("a", ids[:1])
+    assert await inbox.pending("a", "b") == []
+    await inbox.ack("a", ids[1:])
+    assert await inbox.pending("a", "a") == []
+
+
+async def test_a_deleted_box_has_nothing_pending(inbox):
+    await inbox.send("a", 1)
+    await inbox.take("a", reader="a")
+    await inbox.delete("a")
+    await inbox.send("a", 2)
+    assert await inbox.pending("a", "a") == []
+
+
+async def test_a_message_max_len_pushed_out_is_pending_until_acknowledged(inbox):
+    for n in range(3):
+        await inbox.send("a", n, max_len=3)
+    taken = [i for i, _ in await inbox.take("a", reader="a", count=3)]
+    await inbox.send("a", 3, max_len=3)
+    listed = await inbox.pending("a", "a")
+    assert taken[0] in listed and set(listed) == set(taken)
+    await inbox.ack("a", listed)
+    assert await inbox.pending("a", "a") == []
+
+
+async def test_pending_pages_through_more_than_a_page(inbox):
+    sent = [await inbox.send("a", n) for n in range(1200)]
+    taken = [i for i, _ in await inbox.take("a", reader="a", count=1200)]
+    assert taken == sent
+    got = await inbox.pending("a", "a")
+    assert len(got) == 1200 and len(set(got)) == 1200
+    assert got == sent
+
+
+@pytest.mark.parametrize("name", ["", " a", "a b", "a\nb"])
+async def test_pending_refuses_a_bad_box_or_reader_before_any_call(name):
+    inbox = Inbox(_Never(), prefix="p")
+    text = "inbox (box|reader) .* is empty or holds whitespace or a control character"
+    with pytest.raises(ValueError, match=text):
+        await inbox.pending(name, "r")
+    with pytest.raises(ValueError, match=text):
+        await inbox.pending("a", name)
+
+
+async def test_pending_refuses_a_value_of_the_wrong_type_before_any_call():
+    inbox = Inbox(_Never(), prefix="p")
+    with pytest.raises(TypeError, match=r"^inbox box must be a str; got 3$"):
+        await inbox.pending(3, "r")
+    with pytest.raises(TypeError, match=r"^inbox reader must be a str; got 3$"):
+        await inbox.pending("a", 3)
+
+
 async def test_a_wait_on_a_box_never_sent_to_waits_and_makes_nothing(inbox, engine, bounded):
     started = time.monotonic()
     assert await bounded(inbox.take("a", reader="y", wait=0.3)) == []
@@ -585,6 +775,8 @@ async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
         for call in (
             inbox.send("a", 1),
             inbox.take("a", reader="r"),
+            inbox.peek("a", 1),
+            inbox.pending("a", "r"),
         ):
             with pytest.raises(StoreUnavailable, match=r"^the inbox at .* can't be reached") as raised:
                 await call
