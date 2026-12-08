@@ -673,6 +673,28 @@ _RESOLVERS: WeakKeyDictionary[FastMCP, _Resolver] = WeakKeyDictionary()
 _BARE = _Resolver()
 
 
+def _tag_span(client: Client) -> None:
+    """Put ``client`` on the current span (TEL-29): the short name, what it sent and the
+    step that named it, each when set. Never raises, and does nothing for a span that is
+    not recording."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        if not span.is_recording():
+            return
+        for key, value in (
+            ("mcp.client.name", client.name),
+            ("mcp.client.raw_name", client.raw_name),
+            ("mcp.client.version", client.version),
+            ("kubed.client.source", client.source if client.name else None),
+        ):
+            if value is not None:
+                span.set_attribute(key, value)
+    except Exception:  # telemetry never fails a request
+        log.debug("the client could not be put on the span", exc_info=True)
+
+
 class _ResolveScope(Middleware):
     """Resolves the inputs once for a request and keeps the answer for all of it.
 
@@ -696,6 +718,7 @@ class _ResolveScope(Middleware):
             warn=context.method != "initialize",
             heard=_client_infos(context),
         )
+        _tag_span(resolved.client)
         token = _RESOLVED.set((self._resolver, resolved))
         try:
             return await call_next(context)
@@ -728,9 +751,11 @@ def _resolve_at_the_seam(resolver: _Resolver, ctx: Any) -> Resolved:
         extensions = _extension_ids(ctx.session.client_capabilities)
     except Exception:  # noqa: BLE001 - a lookup that fails is none (DLV-11)
         extensions = None
-    return resolver.resolve(
+    resolved = resolver.resolve(
         request_values(), client, extensions, warn=True, heard=heard
     )
+    _tag_span(resolved.client)
+    return resolved
 
 
 def _resolved() -> Resolved:
