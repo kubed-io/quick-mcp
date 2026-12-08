@@ -6,6 +6,7 @@ import inspect
 import logging
 import re
 import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -14,6 +15,7 @@ import mcp_types
 from fastmcp.exceptions import FastMCPError
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
+from fastmcp.server.completions import normalize_completion
 from fastmcp.server.extensions import ServerExtension
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
@@ -26,7 +28,7 @@ from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
-from .gateway import _schemes_of, _write
+from .gateway import _schemes_of, _take, _write
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
@@ -143,6 +145,56 @@ class _WriteThePrefix(Middleware):
             else tool
             for tool in tools
         ]
+
+
+class _Complete(Middleware):
+    """Answers a completion of a library template's values (RES-12).
+
+    FastMCP has one completion handler per server, and it only knows the server's own
+    prompts and templates, so a library reference is answered here, before it, with the
+    request's caller. Any other reference goes on as sent.
+    """
+
+    def __init__(self, libraries: Libraries) -> None:
+        # Weak: Libraries holds its server, which holds this middleware.
+        self._libraries = weakref.ref(libraries)
+
+    async def on_request(self, context: Any, call_next: Any) -> Any:
+        message = context.message
+        libraries = self._libraries()
+        if (
+            context.method != "completion/complete"
+            or libraries is None
+            or not isinstance(message, Mapping)
+        ):
+            return await call_next(context)
+        ref = message.get("ref")
+        argument = message.get("argument")
+        if (
+            not isinstance(ref, Mapping)
+            or ref.get("type") != "ref/resource"
+            or not isinstance(ref.get("uri"), str)
+            or not isinstance(argument, Mapping)
+        ):
+            return await call_next(context)
+        uri = _take(ref["uri"], _resolved().prefix, tuple(sorted(libraries.schemes)))
+        given = message.get("context")
+        arguments = given.get("arguments") if isinstance(given, Mapping) else None
+        values = await libraries.complete(
+            uri,
+            str(argument.get("name", "")),
+            str(argument.get("value", "")),
+            arguments if isinstance(arguments, Mapping) else {},
+        )
+        if values is None:
+            return await call_next(context)
+        return mcp_types.CompleteResult(completion=normalize_completion(values))
+
+
+def _no_completion(ref: Any, argument: Any, context: Any) -> None:
+    """The handler a server with none gets, so ``completion/complete`` is bound and
+    declared: it answers nothing, and the server's own replaces it."""
+    return
 
 
 def _scheme_of(uri: object) -> str | None:
@@ -302,6 +354,9 @@ class Libraries:
             assert plugins is not None
             plugins.serve_tools()
             server.add_middleware(_WriteThePrefix(self))
+            server.add_middleware(_Complete(self))
+            if server._completion_handler is None:
+                server.add_completion_handler(_no_completion)
 
     def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
         """Bind ``resources/directory/read`` and name the index of a folder's miss,
@@ -354,6 +409,57 @@ class Libraries:
                     )
                 )
         return Listing(tuple(resources), tuple(templates))
+
+    async def complete(
+        self, uri: str, argument: str, value: str, context: Mapping[str, str]
+    ) -> list[str] | None:
+        """The values ``argument`` of the template ``uri`` can take, from the folder
+        of its nearest collection, or None when ``uri`` is no library's (Decided 6).
+        Only that collection's hook runs, for this request's caller; nothing is
+        consumed, and nothing the folder hides is shown."""
+        scheme = _scheme_of(uri)
+        if scheme is None:
+            return None
+        found = [cls for cls, (taken, _) in self._added.items() if taken == scheme]
+        if not found:
+            return None
+        node = None
+        shape = None
+        for cls in found:
+            shape = describe(cls)
+            for each in shape.nodes:
+                if (
+                    each.listed
+                    and each.variables
+                    and _template(scheme, each.path) == uri.strip()
+                ):
+                    node = each
+                    break
+        if node is None or shape is None or argument not in node.variables:
+            return []
+        above = shape._nearest(node)
+        if above is None or any(name not in context for name in above.variables):
+            return []
+        address = _VARIABLE.sub(lambda found: str(context[found.group(2)]), above.path)
+        folder = await self.folder(f"{scheme}://{address}")
+        if folder is None:
+            return []
+        values: list[str] = []
+        for row in folder.rows:
+            at = self._node(row["uri"])
+            if at is None or at[1] is not node or at[2] is None:
+                continue
+            got = {k: str(v) for k, v in at[2].items()}
+            if any(
+                name in context and got.get(name) != str(context[name])
+                for name in got
+                if name != argument
+            ):
+                continue
+            each = got.get(argument)
+            if each is not None and each.startswith(value) and each not in values:
+                values.append(each)
+        return values
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a

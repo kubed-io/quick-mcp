@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 
+import mcp_types
 import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from gateway_server import kit, over_http
+from mcp.shared.exceptions import MCPError
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.resources import Entry, Library, collection, item, special
@@ -269,3 +272,169 @@ async def test_templates_stay_plain_under_a_prefix():
     async with over_http(mcp, header="kb+", headers=OFF) as client:
         got = wire(await client.list_resource_templates())
     assert got == MAIL_TEMPLATES + POST_TEMPLATES
+
+
+async def complete(client, uri, name, value="", context=None) -> mcp_types.Completion:
+    ref = mcp_types.ResourceTemplateReference(type="ref/resource", uri=uri)
+    return await client.complete(ref, {"name": name, "value": value}, context)
+
+
+INBOX = "mail://inbox/{message_id}"
+FILES = "mail://{owner}/files/{path*}"
+ALICE = {"owner": "alice"}
+
+
+@pytest.mark.parametrize(
+    ("uri", "name", "value", "context", "values"),
+    [
+        (INBOX, "message_id", "", None, ["a", "b"]),
+        (INBOX, "message_id", "b", None, ["b"]),
+        (FILES, "path", "", ALICE, ["a.md", "docs/b.md"]),
+        (FILES, "path", "docs", ALICE, ["docs/b.md"]),
+        (FILES, "path", "", {"owner": "bob"}, []),
+        (FILES, "path", "", None, []),
+        (FILES, "owner", "", None, []),
+        ("mail://{owner}/files", "owner", "", None, []),
+        (INBOX, "nope", "", None, []),
+        ("mail://inbox/{nope}", "nope", "", None, []),
+        ("mail://{owner}/_next", "owner", "", None, []),
+    ],
+)
+async def test_an_items_values_come_from_its_collection(
+    uri, name, value, context, values
+):
+    _, mcp = mailed()
+    async with Client(mcp.server) as client:
+        got = await complete(client, uri, name, value, context)
+    assert got.values == values
+
+
+async def test_completion_runs_only_the_collection_hook():
+    mail, mcp = mailed()
+    async with Client(mcp.server) as client:
+        await complete(client, INBOX, "message_id")
+        assert mail.calls == [("inbox",)]
+        await complete(client, "mail://{owner}/_next", "owner")
+    assert ("owner_next", "alice") not in mail.calls
+    assert not [c for c in mail.calls if c[0] == "owner_next"]
+
+
+async def test_completion_is_capped_at_100():
+    class Big(Library):
+        scheme = "big"
+
+        @collection("rows")
+        def rows(self, caller):
+            return [Entry(f"rows/{n}") for n in range(150)]
+
+        @item("rows/{n}")
+        def row(self, caller, n):
+            return n
+
+    mcp = QuickMCP("t")
+    mcp.add_library(Big())
+    async with Client(mcp.server) as client:
+        got = await complete(client, "big://rows/{n}", "n")
+    assert len(got.values) == 100
+    assert got.total == 150
+    assert got.has_more is True
+
+
+async def test_a_failing_collection_fails_the_completion(caplog):
+    mail, mcp = mailed()
+    mail.raising = RuntimeError("secret")
+    caplog.set_level(logging.DEBUG)
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError) as caught:
+            await complete(client, INBOX, "message_id")
+    assert caught.value.error.code == -32603
+    assert "secret" not in str(caught.value)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "inbox" in errors[0].getMessage()
+
+
+async def test_completion_is_declared_with_a_library():
+    _, mcp = mailed()
+    async with over_http(mcp, mode="legacy") as client:
+        assert client.session.server_capabilities.completions is not None
+    bare = QuickMCP("t")
+    async with over_http(bare, mode="legacy") as client:
+        with pytest.raises(MCPError) as caught:
+            await complete(client, INBOX, "message_id")
+    assert caught.value.error.code == -32601
+
+
+@pytest.mark.parametrize("order", ["before", "after"])
+async def test_the_servers_own_completion_keeps_its_references(order):
+    def own(ref, argument, context):
+        return ["mine"]
+
+    mcp = QuickMCP("t")
+
+    @mcp.resource("own://items/{item_id}")
+    def own_item(item_id: str) -> str:
+        return item_id
+
+    @mcp.prompt
+    def ask(topic: str) -> str:
+        return topic
+
+    if order == "before":
+        mcp.server.completion(own)
+    mcp.add_library(Mail())
+    if order == "after":
+        mcp.server.completion(own)
+    async with Client(mcp.server) as client:
+        owned = await complete(client, "own://items/{item_id}", "item_id")
+        prompt = await client.complete(
+            mcp_types.PromptReference(type="ref/prompt", name="ask"),
+            {"name": "topic", "value": ""},
+        )
+        library = await complete(client, INBOX, "message_id")
+    assert owned.values == ["mine"]
+    assert prompt.values == ["mine"]
+    assert library.values == ["a", "b"]
+
+
+async def test_another_reference_with_no_own_handler_is_empty():
+    _, mcp = mailed()
+
+    @mcp.resource("own://items/{item_id}")
+    def own_item(item_id: str) -> str:
+        return item_id
+
+    @mcp.prompt
+    def ask(topic: str) -> str:
+        return topic
+
+    async with Client(mcp.server) as client:
+        owned = await complete(client, "own://items/{item_id}", "item_id")
+        prompt = await client.complete(
+            mcp_types.PromptReference(type="ref/prompt", name="ask"),
+            {"name": "topic", "value": ""},
+        )
+    assert owned.values == []
+    assert prompt.values == []
+
+
+async def test_the_caller_reaches_the_collection_hook():
+    class Tenanted(Library):
+        scheme = "tn"
+
+        @collection("rows")
+        def rows(self, caller):
+            tenant = caller.headers.get("x-tenant", ("none",))[0]
+            return [Entry(f"rows/{tenant}-1"), Entry(f"rows/{tenant}-2")]
+
+        @item("rows/{n}")
+        def row(self, caller, n):
+            return n
+
+    mcp = QuickMCP("t")
+    mcp.add_library(Tenanted())
+    seen = {}
+    for tenant in ("red", "blue"):
+        async with over_http(mcp, headers={"X-Tenant": tenant}) as client:
+            seen[tenant] = (await complete(client, "tn://rows/{n}", "n")).values
+    assert seen == {"red": ["red-1", "red-2"], "blue": ["blue-1", "blue-2"]}
