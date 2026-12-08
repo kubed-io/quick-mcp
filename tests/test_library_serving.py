@@ -535,8 +535,8 @@ class Spy(Library):
     @item("who/{name}")
     def who(self, caller, name):
         self.callers.append(caller)
-        tenant = caller.headers.get("tenant", ("nobody",))[0]
-        return f"{tenant}:{name}"
+        owner = caller.headers.get("x-owner", ("nobody",))[0]
+        return f"{owner}:{name}"
 
     @special("who/_me")
     def me(self, caller):
@@ -558,11 +558,11 @@ def spied(**kwargs) -> tuple[Spy, QuickMCP]:
 
 async def test_the_caller_carries_the_request():
     spy, mcp = spied()
-    sent = {"Hotline-Agents": "a, b", "X-Many": "1"}
+    sent = {"X-Many-Values": "a, b", "X-Many": "1"}
     async with over_http(mcp, headers=sent, params={"agents": "x"}) as client:
         await read(client, "spy://who/1")
     (caller,) = spy.callers
-    assert caller.headers["hotline-agents"] == ("a, b",)
+    assert caller.headers["x-many-values"] == ("a, b",)
     assert caller.headers["x-many"] == ("1",)
     assert caller.query["agents"] == ("x",)
     assert all(name == name.lower() for name in caller.headers)
@@ -629,8 +629,8 @@ async def test_without_a_client_info_it_is_none_or_fastmcps_own():
 async def test_two_requests_resolved_differently_see_different_reads():
     _, mcp = spied()
     async with (
-        over_http(mcp, headers={"Tenant": "red"}) as red,
-        over_http(mcp, headers={"Tenant": "blue"}) as blue,
+        over_http(mcp, headers={"X-Owner": "red"}) as red,
+        over_http(mcp, headers={"X-Owner": "blue"}) as blue,
     ):
         assert (await read(red, "spy://who/1")).text == "red:1"
         assert (await read(blue, "spy://who/1")).text == "blue:1"
@@ -686,7 +686,7 @@ def test_a_repeated_header_keeps_both_values():
         "type": "http",
         "app": SimpleNamespace(state=SimpleNamespace()),
         "query_string": b"k=1",
-        "headers": [(b"Hotline-Agents", b"a"), (b"hotline-agents", b"b")],
+        "headers": [(b"X-Many-Values", b"a"), (b"x-many-values", b"b")],
     }
     request = Request(scope)
     from fastmcp.server import http as fhttp
@@ -696,4 +696,4 @@ def test_a_repeated_header_keeps_both_values():
         caller = _libraries._caller()
     finally:
         fhttp._current_http_request.reset(token)
-    assert caller.headers["hotline-agents"] == ("a", "b")
+    assert caller.headers["x-many-values"] == ("a", "b")

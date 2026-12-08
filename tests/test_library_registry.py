@@ -67,8 +67,8 @@ REFUSALS = [
         id="no-scheme",
     ),
     pytest.param(
-        _library("A2A"),
-        f"library {__name__}.Other is not added: scheme 'A2A' is not a lowercase "
+        _library("NOTES"),
+        f"library {__name__}.Other is not added: scheme 'NOTES' is not a lowercase "
         'RFC 3986 scheme without "+": a letter, then letters, digits, "." or "-"',
         id="bad-scheme",
     ),

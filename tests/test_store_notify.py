@@ -105,7 +105,7 @@ async def test_a_key_with_glob_characters_notifies_its_own_topic(store, bus, bou
 
 @pytest.mark.parametrize("delay", [0, 0.01, 0.05])
 async def test_wait_for_a_record_to_change(store, bus, bounded, delay):
-    # Hotline's shape: BUS-5's example, with the write landing before, during and after the
+    # A waiting server's shape: BUS-5's example, with the write landing before, during and after the
     # waiter's listen and first read.
     await store.put("task:1", {"version": 1})
 

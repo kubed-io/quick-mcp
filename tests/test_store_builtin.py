@@ -425,7 +425,7 @@ def test_importing_the_store_imports_no_engine():
 
 
 async def test_a_tool_waits_for_a_change_another_tool_makes(store_environ, bounded):
-    # Hotline's shape end to end: Inject[Store] and Inject[Bus] from one server's section.
+    # A server's shape end to end: Inject[Store] and Inject[Bus] from one server's section.
     name = f"t{uuid4().hex[:12]}"
     mcp = QuickMCP(name, environ=store_environ)
 

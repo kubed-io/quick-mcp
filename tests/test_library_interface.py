@@ -99,7 +99,7 @@ def test_only_a_special_takes_listed() -> None:
     "path",
     [
         "",
-        "a2a://x",
+        "notes://x",
         "/x",
         "x/",
         "x//y",
@@ -202,7 +202,7 @@ def test_a_plain_name_and_a_plus_name_pass(template: str) -> None:
     item(template)
 
 
-@pytest.mark.parametrize("path", ["a2a://x", "/x", "x/", "x?y=1", "x//y", ""])
+@pytest.mark.parametrize("path", ["notes://x", "/x", "x/", "x?y=1", "x//y", ""])
 def test_a_path_has_no_scheme_slash_or_query(path: str) -> None:
     for decorator in (collection, item):
         with pytest.raises(LibraryError):
@@ -259,12 +259,12 @@ _BAD = (
 )
 
 
-@pytest.mark.parametrize("scheme", ["a2a", "x.y-z", "s3"])
+@pytest.mark.parametrize("scheme", ["notes", "x.y-z", "s3"])
 def test_the_scheme_rule_passes(scheme: str) -> None:
     assert describe(_with_scheme(scheme)).scheme == scheme
 
 
-@pytest.mark.parametrize("scheme", ["A2A", "2a", "a+b", "a_b", "a b", ""])
+@pytest.mark.parametrize("scheme", ["NOTES", "2a", "a+b", "a_b", "a b", ""])
 def test_the_scheme_rule_refuses(scheme: str) -> None:
     cls = _with_scheme(scheme)
     with pytest.raises(LibraryError) as error:
@@ -346,9 +346,9 @@ def test_entry_and_caller_are_frozen() -> None:
 @pytest.mark.parametrize(
     "name, group",
     [
-        ("hotline", "resources.hotline.kubed.io"),
-        ("Selenium Flow", "resources.selenium-flow.kubed.io"),
-        ("mcp_kb", "resources.mcp_kb.kubed.io"),
+        ("notes", "resources.notes.kubed.io"),
+        ("Two Words", "resources.two-words.kubed.io"),
+        ("my_server", "resources.my_server.kubed.io"),
         ("--x--", "resources.x.kubed.io"),
         ("", None),
         ("!!!", None),

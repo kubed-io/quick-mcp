@@ -65,6 +65,9 @@ or `release:major` label (`publish.yml`); a pull request without one releases no
 
 - **The maintainer is Dr K.** This repository is public: no first name, surname, personal email or
   homelab hostname in a file, a commit message or a PR. `CODEOWNERS` is the one place a handle lives.
+- **A feature belongs in kubed-mcp only when at least two of its callers (hotline, selenium-flow,
+  mcp-kb) use it.** Caller concepts (tenants, members, A2A) never appear in kubed-mcp's code, specs
+  or tests; use neutral examples.
 - **The changelog is the release notes, not a work log.** `publish.yml` hands `[Unreleased]` to
   `duplocloud/version-bump`, which puts it straight into the GitHub Release. One short line per
   entry, saying what someone can now do. Internal work earns no line and takes the `no changelog`
