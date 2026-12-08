@@ -2,7 +2,8 @@
 
 An ``Inbox`` sends JSON messages to named boxes and gives each to one reader, on
 burner-redis (``memory``) or Redis (``redis``). A box is a stream with one consumer
-group. A message stays until it is acknowledged, deleted, or pushed out by ``max_len``.
+group. ``peek`` lists a box without taking from it. A message stays until it is
+acknowledged, deleted, or pushed out by ``max_len``.
 It imports no engine at module level: the engine's ``check()`` runs when an ``Inbox`` is
 built, and needs ``kubed-mcp[store]``.
 """
@@ -92,6 +93,12 @@ def _text(value: Any) -> str:
     return value.decode("ascii") if isinstance(value, bytes) else str(value)
 
 
+def _after(ident: str) -> str:
+    """The smallest id above ``ident``: burner-redis has no exclusive ``(`` bound."""
+    ms, seq = (int(part) for part in ident.split("-"))
+    return f"{ms + 1}-0" if seq == _MAX_ID else f"{ms}-{seq + 1}"
+
+
 def _is(error: Exception, word: str) -> bool:
     """A server error that starts with ``word``, as ``NOGROUP`` or ``BUSYGROUP``. Both
     engines raise redis-py's ``ResponseError``; the text is what tells them apart."""
@@ -99,7 +106,7 @@ def _is(error: Exception, word: str) -> bool:
 
 
 class Inbox:
-    """Send, take, acknowledge and delete messages in boxes, under ``prefix``, on
+    """Send, take, peek, acknowledge and delete messages in boxes, under ``prefix``, on
     ``engine``.
 
     A message is a JSON value that is not None. ``take`` gives each message to one
@@ -315,11 +322,11 @@ class Inbox:
         return []  # pragma: no cover
 
     def _decode(
-        self, box: str, entries: Any
+        self, box: str, entries: Any, *, remove: bool = True
     ) -> tuple[list[tuple[str, Any]], list[str]]:
         """The ``(id, message)`` pairs of ``entries``, and the ids of those that hold
         no message: another writer's, removed by the caller. The first in a box is
-        logged."""
+        logged. With ``remove`` False nothing is removed, so nothing is logged."""
         messages: list[tuple[str, Any]] = []
         bad: list[str] = []
         for entry_id, fields in entries:
@@ -332,7 +339,7 @@ class Inbox:
                 messages.append((ident, value))
             except ValueError:
                 bad.append(ident)
-                if box not in self._reported:
+                if remove and box not in self._reported:
                     self._reported.add(box)
                     _log.error(
                         "the inbox %r holds an entry that is not a message and "
@@ -366,6 +373,27 @@ class Inbox:
         key = self._key(_name("box", box))
         async with _guarded(self._engine, "inbox"):
             return int(await (await self._engine.client()).xlen(key))
+
+    async def peek(self, box: str, count: int) -> list[tuple[str, Any]]:
+        """Up to ``count`` messages of ``box``, oldest first, taken or not, without
+        taking them, and makes nothing. An entry that holds no message is skipped and
+        left in place; ``[]`` for a box that doesn't exist."""
+        key = self._key(_name("box", box))
+        limit = _count("count", count)
+        messages: list[tuple[str, Any]] = []
+        async with _guarded(self._engine, "inbox"):
+            client = await self._engine.client()
+            start = "-"
+            while len(messages) < limit:
+                entries = await client.xrange(
+                    key, start, "+", count=limit - len(messages)
+                )
+                if not entries:
+                    break
+                found, _ = self._decode(box, entries, remove=False)
+                messages += found
+                start = _after(_text(entries[-1][0]))
+        return messages
 
     async def delete(self, box: str) -> bool:
         """Remove ``box`` and its messages; True when it existed."""
