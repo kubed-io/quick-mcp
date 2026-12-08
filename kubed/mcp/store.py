@@ -256,12 +256,16 @@ def _ex(ttl: float | None) -> int | None:
     """The whole seconds to ``EX`` for ``ttl``, at least 1, or None for no expiry."""
     if ttl is None:
         return None
-    if (
-        isinstance(ttl, bool)
-        or not isinstance(ttl, int | float)
-        or not math.isfinite(ttl)
-        or ttl <= 0
-    ):
+    try:
+        ok = (
+            not isinstance(ttl, bool)
+            and isinstance(ttl, int | float)
+            and math.isfinite(ttl)
+            and ttl > 0
+        )
+    except OverflowError:  # an int too large for a float
+        ok = False
+    if not ok:
         raise ValueError(f"ttl must be a number of seconds > 0, or None; got {ttl!r}")
     seconds = max(1, math.ceil(ttl))
     if seconds > _MAX_EX:

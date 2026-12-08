@@ -19,6 +19,7 @@ FACADES = (
     "kubed.mcp.protocol",
     "kubed.mcp.auth",
     "kubed.mcp.bus",
+    "kubed.mcp.queue",
     "kubed.mcp.request",
     "kubed.mcp.skills",
     "kubed.mcp.openapi",
@@ -93,6 +94,7 @@ SOURCES = {
     "kubed.mcp.openapi": {},
     "kubed.mcp.health": {},
     "kubed.mcp.bus": {},
+    "kubed.mcp.queue": {},
     "kubed.mcp.redis": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
@@ -147,6 +149,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
+    "kubed.mcp.queue": {"Inbox"},
     "kubed.mcp.redis": {"Redis", "RedisSettings"},
     "kubed.mcp.store": {
         "Engine",
@@ -348,6 +351,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.pyroscope", {"yaml"}, set()),
         ("kubed.mcp.store", set(), {"_builtins", "entrypoints", "redis"}),
         ("kubed.mcp.bus", set(), {"_builtins", "store", "entrypoints"}),
+        ("kubed.mcp.queue", set(), {"store", "entrypoints"}),
         ("kubed.mcp.entrypoints", set(), set()),
     ],
 )
@@ -393,6 +397,20 @@ def test_importing_the_store_loads_no_server_library() -> None:  # FAC-11
         "import sys\n"
         "import kubed.mcp.store, kubed.mcp.bus\n"
         "bad = [m for m in ('anyio', 'redis', 'burner_redis', 'fastmcp')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def test_importing_the_queue_loads_no_server_library() -> None:  # FAC-11
+    code = (
+        "import sys\n"
+        "import kubed.mcp.queue\n"
+        "bad = [m for m in ('fastmcp', 'redis', 'burner_redis')\n"
         "       if m in sys.modules]\n"
         "assert not bad, bad"
     )

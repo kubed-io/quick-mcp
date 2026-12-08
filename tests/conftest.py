@@ -252,6 +252,19 @@ async def bus(engine):
 
 
 @pytest.fixture
+async def inbox(engine):
+    """An ``Inbox`` under a prefix of its own, its keys deleted after the test."""
+    from kubed.mcp.queue import Inbox
+
+    prefix = f"t{uuid4().hex[:12]}"
+    yield Inbox(engine, prefix=prefix)
+    client = await engine.client()
+    keys = [key async for key in client.scan_iter(match=f"{prefix}:*")]
+    if keys:
+        await client.delete(*keys)
+
+
+@pytest.fixture
 def bounded():
     async def run(awaitable, seconds: float = 5.0):
         return await asyncio.wait_for(awaitable, seconds)
