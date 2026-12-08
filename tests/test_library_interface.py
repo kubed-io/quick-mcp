@@ -363,3 +363,84 @@ def test_the_group_is_named_for_the_server(name: str, group: str | None) -> None
     assert found.name == group
     assert found.base is Library
     assert found.name_attr == "scheme"
+
+
+class _Box(Library):
+    scheme = "box"
+
+    @collection("inbox")
+    def mail(self, caller):
+        return []
+
+    @item("inbox/{message_id}")
+    def message(self, caller, message_id):
+        return ""
+
+    @special("inbox/_next", listed=False)
+    def cursor(self, caller):
+        return ""
+
+    @special("inbox/_count")
+    def count(self, caller):
+        return ""
+
+    @collection("{owner}/files")
+    def files(self, caller, owner):
+        return []
+
+    @item("{owner}/files/{+path}")
+    def file(self, caller, owner, path):
+        return ""
+
+    @item("{owner}/{kind}")
+    def thing(self, caller, owner, kind):
+        return ""
+
+    @item("schema")
+    def schema(self, caller):
+        return ""
+
+
+def _members(cls: type[Library], attr: str) -> tuple[str, ...]:
+    shape = describe(cls)
+    nodes = {n.attr: n for n in shape.nodes}
+    return tuple(n.attr for n in shape.members(nodes[attr]))
+
+
+def test_a_node_belongs_to_the_nearest_collection() -> None:
+    assert _members(_Box, "mail") == ("message", "cursor", "count")
+    assert _members(_Box, "files") == ("file",)
+    belongs = {a for c in ("mail", "files") for a in _members(_Box, c)}
+    assert "schema" not in belongs
+    assert "thing" not in belongs
+
+    class Deeper(Library):
+        scheme = "deeper"
+
+        @collection("inbox")
+        def mail(self, caller):
+            return []
+
+        @collection("inbox/{box}")
+        def sub(self, caller, box):
+            return []
+
+        @item("inbox/{box}/{n}")
+        def nth(self, caller, box, n):
+            return ""
+
+    assert _members(Deeper, "sub") == ("nth",)
+    assert _members(Deeper, "mail") == ("sub",)
+
+    class Named(Library):
+        scheme = "named"
+
+        @collection("{name}/files")
+        def files(self, caller, name):
+            return []
+
+        @item("{owner}/files/{+path}")
+        def file(self, caller, owner, path):
+            return ""
+
+    assert _members(Named, "files") == ()

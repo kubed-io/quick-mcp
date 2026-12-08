@@ -6,14 +6,16 @@ import inspect
 import logging
 import re
 import weakref
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import mcp_types
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
 from fastmcp.server.providers import Provider
 from fastmcp.utilities.versions import VersionSpec
-from mcp_types import INVALID_PARAMS
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
 from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
@@ -34,6 +36,7 @@ from .resources import (
     libraries_group,
 )
 from .resources import Node as _Node
+from .skills import INODE_DIRECTORY, _wire
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -75,6 +78,16 @@ def _caller() -> Caller:
 
 def _who(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
+
+
+@dataclass(frozen=True)
+class Folder:
+    """What is in a collection's folder: ``rows`` are resources (wire dicts), and
+    ``templates`` are the item addresses it keeps, which an index names and a
+    directory read does not."""
+
+    rows: list[dict]
+    templates: list[dict]
 
 
 class Libraries:
@@ -265,14 +278,13 @@ class Libraries:
             )
         return ResourceResult([ResourceContent(value, mime_type=node.mime_type)])
 
-    async def entries(self, uri: str) -> list[Entry] | None:
-        """The collection at ``uri``, listed by its hook for this request, or None
-        when no collection is there (the hook returns None or raises ``NotFound``,
-        RES-3). Nothing is cached; #178 renders folders from it."""
-        at = self._node(uri)
-        if at is None or at[1].kind != "collection":
-            return None
-        cls, node, variables = at
+    async def _listing(
+        self,
+        cls: type[Library],
+        node: _Node,
+        variables: dict[str, Any] | None,
+    ) -> list[Entry] | None:
+        """The collection's hook for this request, checked; None for a miss."""
         try:
             listed = await self._invoke(cls, node, variables, _caller())
         except NotFound:
@@ -287,6 +299,94 @@ class Libraries:
                     f"{type(each).__name__}, not Entry"
                 )
         return out
+
+    async def entries(self, uri: str) -> list[Entry] | None:
+        """The collection at ``uri``, listed by its hook for this request, or None
+        when no collection is there (the hook returns None or raises ``NotFound``,
+        RES-3). Nothing is cached."""
+        at = self._node(uri)
+        if at is None or at[1].kind != "collection":
+            return None
+        return await self._listing(*at)
+
+    async def folder(self, uri: str) -> Folder | None:
+        """What is in the folder at ``uri``, or None when no collection is there or
+        its hook says nothing is (Decided 5). The hook runs here, once per call. A
+        hook that raises is logged with its traceback and answered as an internal
+        error that carries none of its text."""
+        at = self._node(uri)
+        if at is None or at[1].kind != "collection":
+            return None
+        cls, node, variables = at
+        try:
+            listed = await self._listing(cls, node, variables)
+        except Exception:
+            log.error(
+                "the collection %r of library %s failed",
+                node.path,
+                _who(cls),
+                exc_info=True,
+            )
+            raise MCPError(
+                code=INTERNAL_ERROR, message="Internal server error"
+            ) from None
+        if listed is None:
+            return None
+        shape = describe(cls)
+        scheme = shape.scheme
+        filled = variables or {}
+
+        def fill(path: str) -> str:
+            return _VARIABLE.sub(
+                lambda found: str(filled.get(found.group(2), found.group(0))), path
+            )
+
+        def row(path: str, name: str | None, description, mime) -> dict:
+            at_path = self._node(f"{scheme}://{path}")
+            declared = at_path[1] if at_path is not None else None
+            if declared is not None:
+                description = description or declared.description
+                if mime is None:
+                    mime = (
+                        INODE_DIRECTORY
+                        if declared.kind == "collection"
+                        else declared.mime_type
+                    )
+            return _wire(
+                mcp_types.Resource(
+                    uri=f"{scheme}://{path}",
+                    name=name or path,
+                    description=description,
+                    mimeType=mime,
+                )
+            )
+
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for entry in listed:
+            if entry.path in seen:
+                continue
+            at_entry = self._node(f"{scheme}://{entry.path}")
+            if at_entry is not None and not at_entry[1].listed:
+                continue
+            seen.add(entry.path)
+            rows.append(row(entry.path, entry.name, entry.description, entry.mime_type))
+        templates: list[dict] = []
+        for member in shape.members(node):
+            if not member.listed:
+                continue
+            path = fill(member.path)
+            if "{" in path:
+                templates.append(
+                    {
+                        "uriTemplate": _template(scheme, path),
+                        "name": member.name,
+                        "description": member.description,
+                    }
+                )
+            elif path not in seen:
+                rows.append(row(path, member.name, None, None))
+        return Folder(rows, templates)
 
 
 def _template(scheme: str, path: str) -> str:

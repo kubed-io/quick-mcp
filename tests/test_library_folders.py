@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from fastmcp import Client
 from library_server import served
 from mcp.shared.exceptions import MCPError
 
 from kubed.mcp._libraries import _LIBRARIES
-from kubed.mcp.resources import Entry, Library, collection, item, special
+from kubed.mcp.resources import Entry, Library, NotFound, collection, item, special
 
 pytestmark = pytest.mark.unit
 
@@ -100,3 +102,141 @@ async def test_entries_still_finds_a_collection_and_only_one():
     assert await libraries.entries("box://inbox") == box.listing
     assert await libraries.entries("box://inbox/a") is None
     assert await libraries.entries("box://schema") is None
+
+
+def folder_of(box: Library):
+    return _LIBRARIES[served(box).server].folder
+
+
+async def test_a_folders_rows_are_the_hooks_entries_then_its_own_nodes():
+    found = await folder_of(Box())("box://inbox")
+    assert found.rows == [
+        {"uri": "box://inbox/a", "name": "a", "description": "first\nline"},
+        {"uri": "box://inbox/b", "name": "inbox/b", "description": "One message."},
+        {"uri": "box://inbox/_count", "name": "count", "description": "How many."},
+    ]
+
+
+async def test_the_hooks_order_is_kept_and_a_repeat_dropped():
+    box = Box()
+    box.listing = [Entry("inbox/b"), Entry("inbox/a"), Entry("inbox/b")]
+    rows = (await folder_of(box)("box://inbox")).rows
+    assert [r["uri"] for r in rows] == [
+        "box://inbox/b",
+        "box://inbox/a",
+        "box://inbox/_count",
+    ]
+
+
+async def test_an_unlisted_special_is_in_no_folder():
+    box = Box()
+    box.listing = [Entry("inbox/_next")]
+    found = await folder_of(box)("box://inbox")
+    assert "box://inbox/_next" not in [r["uri"] for r in found.rows]
+    assert all("_next" not in t["uriTemplate"] for t in found.templates)
+    assert ("cursor",) not in box.calls
+
+
+async def test_a_listed_entry_is_not_repeated_as_a_node():
+    box = Box()
+    box.listing = [Entry("inbox/_count", description="mine")]
+    rows = (await folder_of(box)("box://inbox")).rows
+    assert [(r["uri"], r["description"]) for r in rows] == [
+        ("box://inbox/_count", "mine")
+    ]
+
+
+async def test_a_folders_templates_name_its_items():
+    folder = folder_of(Box())
+    assert (await folder("box://inbox")).templates == [
+        {
+            "uriTemplate": "box://inbox/{message_id}",
+            "name": "message",
+            "description": "One message.",
+        }
+    ]
+    files = await folder("box://alice/files")
+    assert files.templates == [
+        {
+            "uriTemplate": "box://alice/files/{path*}",
+            "name": "file",
+            "description": "A file.",
+        }
+    ]
+    assert [r["uri"] for r in files.rows] == ["box://alice/files/f1"]
+
+
+class Shelf(Library):
+    scheme = "shelf"
+
+    def __init__(self) -> None:
+        self.listing = [Entry("shelf/sub")]
+
+    @collection("shelf")
+    def shelf(self, caller):
+        return self.listing
+
+    @collection("shelf/sub", description="A sub-shelf.")
+    def sub(self, caller):
+        return []
+
+
+async def test_an_entry_at_a_folder_is_a_directory_row():
+    shelf = Shelf()
+    folder = folder_of(shelf)
+    assert (await folder("shelf://shelf")).rows == [
+        {
+            "uri": "shelf://shelf/sub",
+            "name": "shelf/sub",
+            "description": "A sub-shelf.",
+            "mimeType": "inode/directory",
+        }
+    ]
+    shelf.listing = []
+    assert (await folder("shelf://shelf")).rows == [
+        {
+            "uri": "shelf://shelf/sub",
+            "name": "sub",
+            "description": "A sub-shelf.",
+            "mimeType": "inode/directory",
+        }
+    ]
+
+
+@pytest.mark.parametrize("uri", ["box://schema", "box://inbox/a", "box://inbox/"])
+async def test_no_folder_is_none_by_address(uri):
+    assert await folder_of(Box())(uri) is None
+
+
+async def test_no_folder_is_none_elsewhere():
+    box = Box()
+    folder = folder_of(box)
+    assert await folder("box://other") is None
+    assert await folder("other://inbox") is None
+    box.listing = None
+    assert await folder("box://inbox") is None
+    box.listing = NotFound("x")
+    assert await folder("box://inbox") is None
+
+
+async def test_folder_runs_the_hook_once_and_caches_nothing():
+    box = Box()
+    folder = folder_of(box)
+    await folder("box://inbox")
+    assert box.calls == [("mail",)]
+    await folder("box://inbox")
+    assert box.calls == [("mail",), ("mail",)]
+
+
+async def test_a_raising_hook_is_an_internal_error_and_logged(caplog):
+    box = Box()
+    box.listing = RuntimeError("secret detail")
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.resources")
+    with pytest.raises(MCPError) as caught:
+        await folder_of(box)("box://inbox")
+    assert caught.value.error.code == -32603
+    assert caught.value.error.message == "Internal server error"
+    assert "secret detail" not in str(caught.value)
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "inbox" in record.getMessage() and "Box" in record.getMessage()
+    assert record.exc_info[1] is box.listing

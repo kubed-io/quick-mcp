@@ -140,6 +140,32 @@ class Shape:
     scheme: str
     nodes: tuple[Node, ...]
 
+    def members(self, collection: Node) -> tuple[Node, ...]:
+        """The nodes that belong to ``collection``, in declaration order: those under
+        its path whose nearest collection it is, compared segment by segment as
+        written (``{name}`` equals only ``{name}``)."""
+        return tuple(
+            node
+            for node in self.nodes
+            if node is not collection and self._nearest(node) is collection
+        )
+
+    def _nearest(self, node: Node) -> Node | None:
+        """The collection whose path is the longest proper prefix of ``node``'s."""
+        segments = node.path.split("/")
+        best: Node | None = None
+        depth = 0
+        for each in self.nodes:
+            above = each.path.split("/")
+            if (
+                each.kind == "collection"
+                and each is not node
+                and depth < len(above) < len(segments)
+                and segments[: len(above)] == above
+            ):
+                best, depth = each, len(above)
+        return best
+
 
 def _fail(path: str, reason: str) -> LibraryError:
     return LibraryError(f"{path!r}: {reason}")
