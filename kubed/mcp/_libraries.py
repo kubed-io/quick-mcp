@@ -6,13 +6,16 @@ import inspect
 import logging
 import re
 import weakref
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
+from fastmcp.exceptions import FastMCPError
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
+from fastmcp.server.completions import normalize_completion
 from fastmcp.server.extensions import ServerExtension
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
@@ -25,7 +28,7 @@ from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
-from .gateway import _schemes_of, _write
+from .gateway import _schemes_of, _take, _write
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
@@ -75,6 +78,21 @@ _ADDED = "add_library"
 FOLDERS_ID = "io.kubed/resources"
 
 log = logging.getLogger("kubed.mcp.resources")
+
+
+class _Miss(MCPError, FastMCPError):
+    """A library read that found nothing: the standard ``-32602`` with the address as
+    data, logged by FastMCP at DEBUG. A miss is the caller's, not a fault (#177 M-4); a
+    hook that raises anything else is still an ERROR."""
+
+    def __init__(self, uri: str) -> None:
+        MCPError.__init__(
+            self,
+            code=INVALID_PARAMS,
+            message=f"Resource not found: {uri!r}",
+            data={"uri": uri},
+        )
+        self.log_level = logging.DEBUG
 
 
 class _WriteThePrefix(Middleware):
@@ -129,6 +147,79 @@ class _WriteThePrefix(Middleware):
         ]
 
 
+class _Complete(Middleware):
+    """Answers a completion of a library template's values (RES-12).
+
+    FastMCP has one completion handler per server, and it only knows the server's own
+    prompts and templates, so a library reference is answered here, before it, with the
+    request's caller. Any other reference goes on as sent.
+    """
+
+    def __init__(self, libraries: Libraries) -> None:
+        # Weak: Libraries holds its server, which holds this middleware.
+        self._libraries = weakref.ref(libraries)
+
+    async def on_request(self, context: Any, call_next: Any) -> Any:
+        message = context.message
+        libraries = self._libraries()
+        if (
+            context.method != "completion/complete"
+            or libraries is None
+            or not isinstance(message, Mapping)
+        ):
+            return await call_next(context)
+        ref = message.get("ref")
+        argument = message.get("argument")
+        if (
+            not isinstance(ref, Mapping)
+            or ref.get("type") != "ref/resource"
+            or not isinstance(ref.get("uri"), str)
+            or not isinstance(argument, Mapping)
+        ):
+            return await call_next(context)
+        uri = _take(ref["uri"], _resolved().prefix, tuple(sorted(libraries.schemes)))
+        given = message.get("context")
+        arguments = given.get("arguments") if isinstance(given, Mapping) else None
+        scheme = _scheme_of(uri)
+        if scheme is not None and scheme in libraries.schemes:
+            # What the listing hides, completion hides (as FastMCP's own handler does).
+            target = await context.fastmcp_context.fastmcp._completion_target(
+                "ref/resource", _lowered(uri)
+            )
+            if target is None:
+                return _completed([])
+        values = await libraries.complete(
+            uri,
+            str(argument.get("name", "")),
+            str(argument.get("value", "")),
+            arguments if isinstance(arguments, Mapping) else {},
+        )
+        if values is None:
+            return await call_next(context)
+        return _completed(values)
+
+
+def _completed(values: list[str]) -> dict:
+    """The completion as the dict the SDK's runner hands back for FastMCP's own, so an
+    outer ``AuthMiddleware`` can empty it."""
+    return mcp_types.CompleteResult(completion=normalize_completion(values)).model_dump(
+        by_alias=True, mode="json", exclude_none=True
+    )
+
+
+def _lowered(uri: str) -> str:
+    """``uri`` stripped, with its scheme in lowercase as the listing spells it."""
+    uri = uri.strip()
+    scheme = _scheme_of(uri)
+    return uri if scheme is None else scheme + uri[len(scheme) :]
+
+
+def _no_completion(ref: Any, argument: Any, context: Any) -> None:
+    """The handler a server with none gets, so ``completion/complete`` is bound and
+    declared: it answers nothing, and the server's own replaces it."""
+    return
+
+
 def _scheme_of(uri: object) -> str | None:
     """The scheme of a URI or a URI template, lowercase and stripped as the plugin
     layer compares them, or None for anything but a string with one."""
@@ -162,6 +253,21 @@ class Folder:
 
     rows: list[dict]
     templates: list[dict]
+
+
+@dataclass(frozen=True)
+class Listing:
+    """What a server's libraries show in ``resources/list`` and
+    ``resources/templates/list``, made from their declarations alone (RES-9)."""
+
+    resources: tuple[mcp_types.Resource, ...]
+    templates: tuple[mcp_types.ResourceTemplate, ...]
+
+
+def _listed_mime(node: _Node) -> str | None:
+    """The media type a node is listed with: a folder for a collection, else the type
+    it declares, which is absent when it declares none."""
+    return INODE_DIRECTORY if node.kind == "collection" else node.mime_type
 
 
 class Libraries:
@@ -249,6 +355,16 @@ class Libraries:
                 f"{name}, but {_serves_itself(name)}: remove the server's {name} "
                 "(DLV-7)"
             )
+        if not self._serving:
+            # Before the record: a library whose folders cannot be bound is refused
+            # whole, as the checks above refuse it.
+            try:
+                self._bind_folders(server, cls)
+            except ValueError as exc:
+                raise LibraryError(
+                    f"library {_who(cls)} is not added: {DIRECTORY_READ} cannot be "
+                    f"bound: {exc}"
+                ) from exc
         self._added[cls] = (scheme, source)
         if instance is not None:
             self._container.provide(cls, instance)
@@ -261,7 +377,9 @@ class Libraries:
             assert plugins is not None
             plugins.serve_tools()
             server.add_middleware(_WriteThePrefix(self))
-            self._bind_folders(server, cls)
+            server.add_middleware(_Complete(self))
+            if server._completion_handler is None:
+                server.add_completion_handler(_no_completion)
 
     def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
         """Bind ``resources/directory/read`` and name the index of a folder's miss,
@@ -282,6 +400,89 @@ class Libraries:
                 AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
             )
         _name_the_index(server)
+
+    def listing(self) -> Listing:
+        """The rows of every library, in the order added and then declared: each
+        listed node with no variable, a collection, a special or a fixed item (Decided
+        1); and the template of each listed node with a variable, spelled as FastMCP
+        spells it (Decided 2). No hook runs, and the request's delivery inputs change
+        nothing here."""
+        resources: list[mcp_types.Resource] = []
+        templates: list[mcp_types.ResourceTemplate] = []
+        for cls, (scheme, _) in self._added.items():
+            for node in describe(cls).nodes:
+                if not node.listed:
+                    continue
+                if node.variables:
+                    templates.append(
+                        mcp_types.ResourceTemplate(
+                            uriTemplate=_template(scheme, node.path),
+                            name=node.name,
+                            description=node.description,
+                            mimeType=_listed_mime(node),
+                        )
+                    )
+                    continue
+                resources.append(
+                    mcp_types.Resource(
+                        uri=f"{scheme}://{node.path}",
+                        name=node.name,
+                        description=node.description,
+                        mimeType=_listed_mime(node),
+                    )
+                )
+        return Listing(tuple(resources), tuple(templates))
+
+    async def complete(
+        self, uri: str, argument: str, value: str, context: Mapping[str, str]
+    ) -> list[str] | None:
+        """The values ``argument`` of the template ``uri`` can take, from the folder
+        of its nearest collection, or None when ``uri`` is no library's (Decided 6).
+        Only that collection's hook runs, for this request's caller; nothing is
+        consumed, and nothing the folder hides is shown."""
+        scheme = _scheme_of(uri)
+        if scheme is None:
+            return None
+        found = [cls for cls, (taken, _) in self._added.items() if taken == scheme]
+        if not found:
+            return None
+        # A scheme belongs to one library, so its class is the only one to look in.
+        shape = describe(found[0])
+        node = next(
+            (
+                each
+                for each in shape.nodes
+                if each.listed
+                and each.variables
+                and _template(scheme, each.path) == _lowered(uri)
+            ),
+            None,
+        )
+        if node is None or argument not in node.variables:
+            return []
+        above = shape._nearest(node)
+        if above is None or any(name not in context for name in above.variables):
+            return []
+        address = _VARIABLE.sub(lambda found: str(context[found.group(2)]), above.path)
+        folder = await self.folder(f"{scheme}://{address}")
+        if folder is None:
+            return []
+        values: list[str] = []
+        for row in folder.rows:
+            at = self._node(row["uri"])
+            if at is None or at[1] is not node or at[2] is None:
+                continue
+            got = {k: str(v) for k, v in at[2].items()}
+            if any(
+                name in context and got.get(name) != str(context[name])
+                for name in got
+                if name != argument
+            ):
+                continue
+            each = got.get(argument)
+            if each is not None and each.startswith(value) and each not in values:
+                values.append(each)
+        return values
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -367,11 +568,7 @@ class Libraries:
         except NotFound:
             value = None
         if value is None:
-            raise MCPError(
-                code=INVALID_PARAMS,
-                message=f"Resource not found: {uri!r}",
-                data={"uri": uri},
-            )
+            raise _Miss(uri)
         content = ResourceContent(value, mime_type=node.mime_type)
         if isinstance(content.content, str):
             content.content = self._written(content.content)
@@ -526,6 +723,30 @@ class _NodeResource(Resource):
         return await self._libraries.read(self._cls, self._node, str(self.uri), None)
 
 
+class _Row(Resource):
+    """A row of ``resources/list``, listing-only: it is the wire row as declared, and a
+    read never reaches it, since FastMCP finds a resource through ``_get_resource``."""
+
+    _row: mcp_types.Resource = PrivateAttr()
+
+    def to_mcp_resource(self, **overrides: Any) -> mcp_types.Resource:
+        # From self, so a transform's change (a namespace, a name) reaches the row; the
+        # media type is the one rule kept from the declaration (M-6).
+        data = {
+            "uri": str(self.uri),
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "mimeType": self._row.mime_type,
+            "meta": self.meta,
+        }
+        data.update(overrides)
+        return mcp_types.Resource(**{k: v for k, v in data.items() if v is not None})
+
+    async def _read(self) -> ResourceResult:
+        raise _Miss(str(self.uri))
+
+
 class _NodeTemplate(ResourceTemplate):
     """An item or special with variables, read through the registry."""
 
@@ -535,6 +756,30 @@ class _NodeTemplate(ResourceTemplate):
 
     async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
         return await self._libraries.read(self._cls, self._node, uri, params)
+
+
+class _RowTemplate(ResourceTemplate):
+    """A row of ``resources/templates/list``, listing-only like ``_Row``: the wire row
+    as declared, with no media type of its own invented (M-6)."""
+
+    _row: mcp_types.ResourceTemplate = PrivateAttr()
+
+    def to_mcp_template(self, **overrides: Any) -> mcp_types.ResourceTemplate:
+        data = {
+            "uriTemplate": self.uri_template,
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "mimeType": self._row.mime_type,
+            "meta": self.meta,
+        }
+        data.update(overrides)
+        return mcp_types.ResourceTemplate(
+            **{k: v for k, v in data.items() if v is not None}
+        )
+
+    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
+        raise _Miss(uri)
 
 
 class _IndexResource(Resource):
@@ -547,11 +792,7 @@ class _IndexResource(Resource):
         uri = str(self.uri)
         folder = await self._libraries.folder(uri.rpartition("/")[0])
         if folder is None:
-            raise MCPError(
-                code=INVALID_PARAMS,
-                message=f"Resource not found: {uri!r}",
-                data={"uri": uri},
-            )
+            raise _Miss(uri)
         index = _index_of(uri, folder.rows, folder.templates)
         return ResourceResult(
             [
@@ -600,6 +841,36 @@ class LibraryProvider(Provider):
         """The rows of folder ``uri`` (``skills.Folders``), or None."""
         folder = await self._libraries.folder(uri)
         return None if folder is None else folder.rows
+
+    async def _list_resources(self) -> list[Resource]:
+        """Every library's rows (RES-9), from declarations: no hook runs, and the
+        request's inputs and the cap do not apply (DLV-8, DLV-17)."""
+        rows = []
+        for each in self._libraries.listing().resources:
+            row = _Row(uri=each.uri, name=each.name, description=each.description)
+            row._row = each
+            rows.append(row)
+        return rows
+
+    async def _list_resource_templates(self) -> list[ResourceTemplate]:
+        """Every library's templates (RES-9, RES-10): listed nodes with a variable,
+        from declarations, no hook run."""
+        out = []
+        for each in self._libraries.listing().templates:
+            names = re.findall(r"\{(\w+)\*?\}", each.uri_template)
+            row = _RowTemplate(
+                uri_template=each.uri_template,
+                name=each.name,
+                description=each.description,
+                parameters={
+                    "type": "object",
+                    "properties": {v: {"type": "string"} for v in names},
+                    "required": names,
+                },
+            )
+            row._row = each
+            out.append(row)
+        return out
 
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None

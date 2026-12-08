@@ -200,6 +200,26 @@ async def test_not_found_is_a_miss(note):
     assert caught.value.error.data == {"uri": uri}
 
 
+@pytest.mark.parametrize("note", ["none", "lost"])
+async def test_a_library_miss_logs_nothing_above_debug(note, caplog):
+    uri = f"notes://notes/{note}"
+    caplog.set_level(logging.DEBUG)
+    async with Client(served(Notes()).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+        assert caught.value.error.code == -32602
+        assert caught.value.error.message == miss(uri)
+        assert caught.value.error.data == {"uri": uri}
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        caplog.clear()
+        result = await client.call_tool(
+            "read_resource", {"uri": uri}, raise_on_error=False
+        )
+        assert result.is_error
+        assert result.content[0].text == miss(uri)
+    assert [r for r in caplog.records if r.levelno > logging.INFO] == []
+
+
 async def test_an_address_no_node_matches_is_a_miss_and_the_tool_says_the_same():
     uri = "notes://elsewhere/1"
     async with Client(served(Notes()).server) as client:
@@ -358,10 +378,17 @@ async def test_the_hook_may_be_sync_or_async():
         assert (await read(client, "mixed://m/async/1")).text == "async 1"
 
 
-async def test_nothing_is_listed_in_177():
+async def test_a_library_lists_its_rows_and_templates():
     async with Client(served(Notes()).server) as client:
-        assert await client.list_resources() == []
-        assert await client.list_resource_templates() == []
+        rows = await client.list_resources()
+        assert [(str(r.uri), r.mime_type) for r in rows] == [
+            ("notes://notes", "inode/directory"),
+            ("notes://notes/_next", None),
+        ]
+        templates = await client.list_resource_templates()
+        assert [(t.uri_template, t.name) for t in templates] == [
+            ("notes://notes/{note_id}", "note")
+        ]
     plain = QuickMCP("t")
     assert not any(
         type(p).__name__ == "LibraryProvider" for p in plain.server.providers
@@ -455,7 +482,10 @@ async def test_a_server_with_only_a_library_serves_the_two_tools():
         listed = await client.call_tool("list_resources", {})
     assert not names & {"list_resources", "read_resource"}
     assert result.content[0].text == "note 8"
-    assert json.loads(listed.content[0].text) == {"resources": []}
+    assert [r["uri"] for r in json.loads(listed.content[0].text)["resources"]] == [
+        "notes://notes",
+        "notes://notes/_next",
+    ]
 
 
 WORDING = (

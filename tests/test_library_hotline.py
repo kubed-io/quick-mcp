@@ -283,11 +283,21 @@ async def test_a_value_comes_from_the_query_too():
         assert await read(client, "q://echo") == "from-query"
 
 
-async def test_nothing_is_listed():
+async def test_only_the_collections_are_listed():
+    # The templates are listed beside them (RES-9).
     _, mcp = served()
     async with over_http(mcp, headers=RED) as client:
-        assert await client.list_resources() == []
-        assert await client.list_resource_templates() == []
+        rows = await client.list_resources()
+        assert [(r.uri, r.mime_type) for r in rows] == [
+            ("a2a://agents", "inode/directory"),
+            ("a2a://inbox", "inode/directory"),
+        ]
+        templates = await client.list_resource_templates()
+        assert [t.uri_template for t in templates] == [
+            "a2a://agents/{namespace}/{name}",
+            "a2a://tasks/{task_id}",
+            "a2a://inbox/{message_id}",
+        ]
 
 
 async def test_the_agents_are_a_folder():
@@ -368,3 +378,40 @@ async def test_hotline_behind_a_gateway():
         assert await read(client, "kb+a2a://inbox/_next") == "hello"
         link, _ = (await client.call_tool("send_message", {})).content
         assert str(link.uri) == "kb+a2a://tasks/t1"
+
+
+async def test_hotline_lists_and_completes_for_its_caller():
+    from test_library_delivery import complete
+
+    hub, mcp = served()
+    sent = {**RED, "Hotline-Agents": "alpha"}
+    async with over_http(mcp, headers=sent) as client:
+        rows = await client.list_resources()
+        templates = await client.list_resource_templates()
+        assert [(r.uri, r.mime_type) for r in rows] == [
+            ("a2a://agents", "inode/directory"),
+            ("a2a://inbox", "inode/directory"),
+        ]
+        assert [t.uri_template for t in templates] == [
+            "a2a://agents/{namespace}/{name}",
+            "a2a://tasks/{task_id}",
+            "a2a://inbox/{message_id}",
+        ]
+        assert not [r for r in rows if "_next" in str(r.uri)]
+        assert not [t for t in templates if "_next" in t.uri_template]
+        agent = "a2a://agents/{namespace}/{name}"
+        got = await complete(client, agent, "name", "", {"namespace": "ns"})
+        assert got.values == ["alpha"]
+        assert (await complete(client, agent, "namespace")).values == ["ns"]
+        task = "a2a://tasks/{task_id}"
+        assert (await complete(client, task, "task_id")).values == []
+        inbox = "a2a://inbox/{message_id}"
+        for _ in range(2):
+            assert (await complete(client, inbox, "message_id")).values == ["a", "b"]
+    assert hub.calls == []
+    assert [m.id for m in hub.boxes[("red", "m1")]] == ["a", "b"]
+    async with over_http(mcp) as client:
+        got = await complete(
+            client, "a2a://agents/{namespace}/{name}", "name", "", {"namespace": "ns"}
+        )
+        assert got.values == []

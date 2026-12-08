@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from kubed.mcp import Config, Field, QuickMCP, config
+from kubed.mcp.resources import Library, collection, item, special
 
 
 class Sel(BaseModel):
@@ -38,7 +39,38 @@ class Backend(Config):
     url: str = Field("https://example.com", doc="The backend URL.")
 
 
-def make() -> QuickMCP:
+class Mail(Library):
+    """The mail.
+
+    Read it all.
+    """
+
+    scheme = "mail"
+
+    @collection("inbox", description="The mail.")
+    def inbox(self, caller):
+        return []
+
+    @item(
+        "inbox/{message_id}", description="One message.", mime_type="application/json"
+    )
+    def message(self, caller, message_id):
+        return None
+
+    @special("inbox/_next", description="Takes the next one.", listed=False)
+    def next(self, caller):
+        return ""
+
+
+class Bare(Library):
+    scheme = "bare"
+
+    @item("x/{y}")
+    def one(self, caller, y):
+        return None
+
+
+def make(libraries: bool = False) -> QuickMCP:
     mcp = QuickMCP("docs", environ={}, distribution=None, sections=[Backend])
 
     @mcp.tool
@@ -58,10 +90,14 @@ def make() -> QuickMCP:
         """Save a flow."""
         return JSONResponse({})
 
+    if libraries:
+        mcp.add_library(Mail())
+        mcp.add_library(Bare())
     return mcp
 
 
 mcp = make()
+with_libraries = make(libraries=True)
 
 
 def extra(server, document):
@@ -87,3 +123,7 @@ def bare(server, document):
 
 def lower(server, document):
     return {"tools.md": "mine\n"}
+
+
+def resources(server, document):
+    return {"Resources.md": "x"}
