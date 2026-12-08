@@ -200,6 +200,26 @@ async def test_not_found_is_a_miss(note):
     assert caught.value.error.data == {"uri": uri}
 
 
+@pytest.mark.parametrize("note", ["none", "lost"])
+async def test_a_library_miss_logs_nothing_above_debug(note, caplog):
+    uri = f"notes://notes/{note}"
+    caplog.set_level(logging.DEBUG)
+    async with Client(served(Notes()).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+        assert caught.value.error.code == -32602
+        assert caught.value.error.message == miss(uri)
+        assert caught.value.error.data == {"uri": uri}
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        caplog.clear()
+        result = await client.call_tool(
+            "read_resource", {"uri": uri}, raise_on_error=False
+        )
+        assert result.is_error
+        assert result.content[0].text == miss(uri)
+    assert [r for r in caplog.records if r.levelno > logging.INFO] == []
+
+
 async def test_an_address_no_node_matches_is_a_miss_and_the_tool_says_the_same():
     uri = "notes://elsewhere/1"
     async with Client(served(Notes()).server) as client:

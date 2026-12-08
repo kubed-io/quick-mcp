@@ -321,6 +321,20 @@ async def test_an_index_beside_no_folder_is_a_miss(uri, listing):
     assert caught.value.error.data == {"uri": uri}
 
 
+async def test_an_empty_folders_index_is_a_quiet_miss(caplog):
+    box = Box()
+    box.listing = None
+    uri = "box://inbox/_index.md"
+    caplog.set_level(logging.DEBUG)
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+    assert caught.value.error.code == -32602
+    assert caught.value.error.message == f"Resource not found: {uri!r}"
+    assert caught.value.error.data == {"uri": uri}
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
 async def test_an_index_of_a_raising_hook_is_masked():
     box = Box()
     box.listing = RuntimeError("secret detail")

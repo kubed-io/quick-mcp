@@ -11,6 +11,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
+from fastmcp.exceptions import FastMCPError
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
 from fastmcp.server.extensions import ServerExtension
@@ -75,6 +76,21 @@ _ADDED = "add_library"
 FOLDERS_ID = "io.kubed/resources"
 
 log = logging.getLogger("kubed.mcp.resources")
+
+
+class _Miss(MCPError, FastMCPError):
+    """A library read that found nothing: the standard ``-32602`` with the address as
+    data, logged by FastMCP at DEBUG. A miss is the caller's, not a fault (#177 M-4); a
+    hook that raises anything else is still an ERROR."""
+
+    def __init__(self, uri: str) -> None:
+        MCPError.__init__(
+            self,
+            code=INVALID_PARAMS,
+            message=f"Resource not found: {uri!r}",
+            data={"uri": uri},
+        )
+        self.log_level = logging.DEBUG
 
 
 class _WriteThePrefix(Middleware):
@@ -367,11 +383,7 @@ class Libraries:
         except NotFound:
             value = None
         if value is None:
-            raise MCPError(
-                code=INVALID_PARAMS,
-                message=f"Resource not found: {uri!r}",
-                data={"uri": uri},
-            )
+            raise _Miss(uri)
         content = ResourceContent(value, mime_type=node.mime_type)
         if isinstance(content.content, str):
             content.content = self._written(content.content)
@@ -547,11 +559,7 @@ class _IndexResource(Resource):
         uri = str(self.uri)
         folder = await self._libraries.folder(uri.rpartition("/")[0])
         if folder is None:
-            raise MCPError(
-                code=INVALID_PARAMS,
-                message=f"Resource not found: {uri!r}",
-                data={"uri": uri},
-            )
+            raise _Miss(uri)
         index = _index_of(uri, folder.rows, folder.templates)
         return ResourceResult(
             [
