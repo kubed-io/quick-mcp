@@ -18,6 +18,8 @@ install beside `kubed.mcp_kb` and `kubed.selenium_flow`.
 |---|---|
 | `kubed/mcp/` | the library |
 | `tests/` | pytest, no network but the Redis `STORE_TEST_REDIS_URL` names, skipped when it is unset |
+| `scripts/` | helper scripts, such as `profile_cost.py` |
+| `.github/` | workflows, dependabot, zizmor and the review instructions |
 | `docs/` | the wiki submodule: user pages, and the spec and plans |
 
 ## Signed commits
