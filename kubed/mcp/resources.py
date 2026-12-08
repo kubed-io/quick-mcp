@@ -65,6 +65,23 @@ class Entry:
     description: str | None = None
     mime_type: str | None = None
 
+    def __post_init__(self) -> None:
+        path = self.path
+        if not path:
+            reason = "a path is not empty"
+        elif (
+            "://" in path or path.startswith("/") or path.endswith("/") or "//" in path
+        ):
+            reason = (
+                "a path is relative to the scheme: no scheme, no leading or "
+                "trailing slash, no empty segment"
+            )
+        elif (last := path.rsplit("/", 1)[-1]) in _KUBED_NAMES:
+            reason = f"{last!r} is kubed-mcp's own name (RES-8)"
+        else:
+            return
+        raise ValueError(f"Entry path {path!r}: {reason}")
+
 
 def _empty() -> Mapping[str, tuple[str, ...]]:
     return MappingProxyType({})
@@ -98,6 +115,7 @@ class _Spec:
     mime_type: str | None
     variables: tuple[str, ...]
     order: int
+    listed: bool = True
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,7 @@ class Node:
     mime_type: str | None
     variables: tuple[str, ...]
     order: int
+    listed: bool = True
 
 
 @dataclass(frozen=True)
@@ -120,6 +139,32 @@ class Shape:
 
     scheme: str
     nodes: tuple[Node, ...]
+
+    def members(self, collection: Node) -> tuple[Node, ...]:
+        """The nodes that belong to ``collection``, in declaration order: those under
+        its path whose nearest collection it is, compared segment by segment as
+        written (``{name}`` equals only ``{name}``)."""
+        return tuple(
+            node
+            for node in self.nodes
+            if node is not collection and self._nearest(node) is collection
+        )
+
+    def _nearest(self, node: Node) -> Node | None:
+        """The collection whose path is the longest proper prefix of ``node``'s."""
+        segments = node.path.split("/")
+        best: Node | None = None
+        depth = 0
+        for each in self.nodes:
+            above = each.path.split("/")
+            if (
+                each.kind == "collection"
+                and each is not node
+                and depth < len(above) < len(segments)
+                and segments[: len(above)] == above
+            ):
+                best, depth = each, len(above)
+        return best
 
 
 def _fail(path: str, reason: str) -> LibraryError:
@@ -172,9 +217,12 @@ def _decorator(
     name: str | None,
     description: str | None,
     mime_type: str | None,
+    listed: bool = True,
 ) -> Callable[[Callable], Callable]:
     variables = _variables(kind, path)
-    spec = _Spec(kind, path, name, description, mime_type, variables, next(_ORDER))
+    spec = _Spec(
+        kind, path, name, description, mime_type, variables, next(_ORDER), listed
+    )
 
     def mark(fn: Callable) -> Callable:
         fn.__kubed_node__ = spec  # type: ignore[attr-defined]
@@ -207,9 +255,13 @@ def special(
     name: str | None = None,
     description: str | None = None,
     mime_type: str | None = None,
+    listed: bool = True,
 ) -> Callable[[Callable], Callable]:
-    """The method reads a ``_``-named resource at ``path``: ``(self, caller, ...)``."""
-    return _decorator("special", path, name, description, mime_type)
+    """The method reads a ``_``-named resource at ``path``: ``(self, caller, ...)``.
+
+    ``listed=False``: no index lists it; it reads by its exact address (RES-10).
+    """
+    return _decorator("special", path, name, description, mime_type, listed)
 
 
 class Library:
@@ -298,6 +350,7 @@ def describe(cls: type[Library]) -> Shape:
                 spec.mime_type,
                 spec.variables,
                 spec.order,
+                spec.listed,
             )
         )
     result = Shape(scheme, tuple(nodes))

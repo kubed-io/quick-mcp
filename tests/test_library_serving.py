@@ -252,11 +252,14 @@ class Sessions(Library):
         return [Entry(f"{name}/downloads/{name}.txt")]
 
 
-async def test_a_collections_own_address_is_a_plain_miss():
+async def test_a_collections_own_address_is_a_folder_miss():
     async with Client(served(Tasks()).server) as client:
         with pytest.raises(MCPError) as caught:
             await client.read_resource("tasks://tasks")
-    assert caught.value.error.message == miss("tasks://tasks")
+    assert caught.value.error.message == (
+        "Resource not found: 'tasks://tasks'. tasks://tasks is a folder: "
+        "read tasks://tasks/_index.md to list it."
+    )
 
 
 async def test_entries_is_the_hooks_list_and_is_not_cached():

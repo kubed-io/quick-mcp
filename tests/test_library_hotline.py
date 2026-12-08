@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 from fastmcp import Client
 from gateway_server import over_http
 from mcp.shared.exceptions import MCPError
+from skill_server import read_directory
 
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
@@ -88,6 +90,7 @@ class A2A(Library):
     @special(
         "inbox/_next",
         description="Acknowledges what you last read, then gives the next message.",
+        listed=False,
     )
     async def cursor(self, caller: Caller):
         return await self.hub.next_message(member(caller))
@@ -284,3 +287,63 @@ async def test_nothing_is_listed():
     async with over_http(mcp, headers=RED) as client:
         assert await client.list_resources() == []
         assert await client.list_resource_templates() == []
+
+
+async def test_the_agents_are_a_folder():
+    _, mcp = served()
+    async with over_http(mcp, headers=RED) as client:
+        assert await read(client, "a2a://agents/_index.md") == (
+            "a2a://agents/ns/alpha: first\n"
+            "a2a://agents/ns/beta: second\n"
+            "a2a://agents/{namespace}/{name}: An agent's A2A card.\n"
+        )
+        with pytest.raises(MCPError, match=r"a2a://agents/_index\.md"):
+            await client.read_resource("a2a://agents")
+        page = await read_directory(client, uri="a2a://agents")
+        assert [r["uri"] for r in page["resources"]] == [
+            "a2a://agents/ns/alpha",
+            "a2a://agents/ns/beta",
+        ]
+    async with over_http(mcp, headers={**RED, "Hotline-Agents": "beta"}) as client:
+        assert await read(client, "a2a://agents/_index.md") == (
+            "a2a://agents/ns/beta: second\n"
+            "a2a://agents/{namespace}/{name}: An agent's A2A card.\n"
+        )
+
+
+async def test_the_inbox_is_a_folder_without_its_cursor():
+    hub, mcp = served()
+    async with over_http(mcp, headers=RED) as client:
+        index = await read(client, "a2a://inbox/_index.md")
+        assert index == (
+            "a2a://inbox/a: hello\n"
+            "a2a://inbox/b: again\n"
+            "a2a://inbox/{message_id}: One message.\n"
+        )
+        assert "_next" not in index
+        rows = json.loads(await read(client, "a2a://inbox/_index.json"))
+        assert [(r["uri"], r["name"], r["description"]) for r in rows] == [
+            ("a2a://inbox/a", "a", "hello"),
+            ("a2a://inbox/b", "b", "again"),
+        ]
+        with pytest.raises(MCPError, match=r"a2a://inbox/_index\.md"):
+            await client.read_resource("a2a://inbox")
+        page = await read_directory(client, uri="a2a://inbox")
+        assert [(r["uri"], r["name"], r["description"]) for r in page["resources"]] == [
+            ("a2a://inbox/a", "a", "hello"),
+            ("a2a://inbox/b", "b", "again"),
+        ]
+        assert hub.calls == []
+        assert await read(client, "a2a://inbox/_next") == "hello"
+
+
+async def test_a_non_member_has_no_inbox_folder():
+    _, mcp = served()
+    async with over_http(mcp, headers={"Hotline-Tenant": "red"}) as client:
+        for uri in ("a2a://inbox/_index.md", "a2a://inbox"):
+            with pytest.raises(MCPError) as error:
+                await client.read_resource(uri)
+            assert "Resource not found" in str(error.value)
+            assert "is a folder" not in str(error.value)
+        with pytest.raises(MCPError, match="Directory not found"):
+            await read_directory(client, uri="a2a://inbox")

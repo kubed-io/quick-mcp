@@ -6,14 +6,17 @@ import inspect
 import logging
 import re
 import weakref
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
+import mcp_types
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
+from fastmcp.server.extensions import ServerExtension
 from fastmcp.server.providers import Provider
 from fastmcp.utilities.versions import VersionSpec
-from mcp_types import INVALID_PARAMS
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
 from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
@@ -21,8 +24,10 @@ from mcp.shared.exceptions import MCPError
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
 from .plugins import _own_resource, _own_tool, _serves_itself
+from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
 from .resources import (
+    _KUBED_NAMES,
     _VARIABLE,
     Caller,
     Entry,
@@ -33,9 +38,23 @@ from .resources import (
     libraries_group,
 )
 from .resources import Node as _Node
+from .skills import (
+    DIRECTORY_READ,
+    INDEX_JSON,
+    INDEX_MD,
+    INODE_DIRECTORY,
+    _index_of,
+    _name_the_index,
+    _served_children,
+    _wire,
+    _with_directory_read,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from fastmcp import FastMCP
+    from fastmcp.server.extensions import MethodBinding
 
     from .container import Container
     from .entrypoints import Group
@@ -47,6 +66,10 @@ if TYPE_CHECKING:
 _LIBRARIES: weakref.WeakKeyDictionary[FastMCP, Libraries] = weakref.WeakKeyDictionary()
 
 _ADDED = "add_library"
+
+# The extension a server's first library brings, so a library's folders answer
+# resources/directory/read with no plugin (RES-8). It is not FastMCP's Skills extension.
+FOLDERS_ID = "io.kubed/resources"
 
 log = logging.getLogger("kubed.mcp.resources")
 
@@ -74,6 +97,16 @@ def _caller() -> Caller:
 
 def _who(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
+
+
+@dataclass(frozen=True)
+class Folder:
+    """What is in a collection's folder: ``rows`` are resources (wire dicts), and
+    ``templates`` are the item addresses it keeps, which an index names and a
+    directory read does not."""
+
+    rows: list[dict]
+    templates: list[dict]
 
 
 class Libraries:
@@ -172,6 +205,27 @@ class Libraries:
             plugins = self._plugins()
             assert plugins is not None
             plugins.serve_tools()
+            self._bind_folders(server, cls)
+
+    def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
+        """Bind ``resources/directory/read`` and name the index of a folder's miss,
+        with the first library (Decided 7). FastMCP refuses an extension once serving
+        has started: the library is served all the same, and the method stays as it
+        was."""
+        try:
+            server.add_extension(_LibraryFolders())
+        except RuntimeError:
+            if not any(DIRECTORY_READ in b for b in server._extension_methods.values()):
+                log.warning(
+                    "resources/directory/read is not bound for library %s: "
+                    "it was added after serving started",
+                    _who(cls),
+                )
+        else:
+            server.add_middleware(
+                AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
+            )
+        _name_the_index(server)
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -187,22 +241,23 @@ class Libraries:
                 )
 
     def _node(
-        self, uri: str, kinds: tuple[str, ...]
+        self, uri: str
     ) -> tuple[type[Library], _Node, dict[str, Any] | None] | None:
-        """The node a URI is at, with its variables (None for a node with none): a
-        concrete node first, then the template with the most literal characters,
-        then declaration order (Decided 1). Found by pattern; no hook runs."""
+        """The node a URI is at, of any kind, with its variables (None for a node
+        with none): a concrete node first, then the template with the most literal
+        characters, then declaration order (Decided 1, 3). A kubed-mcp name last in
+        the URI is no node's (RES-8). Found by pattern; no hook runs."""
         scheme, sep, rest = uri.strip().partition("://")
         scheme = scheme.lower()
         if not sep:
+            return None
+        if rest.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1] in _KUBED_NAMES:
             return None
         found: list[tuple[int, int, type[Library], _Node, dict[str, Any] | None]] = []
         for cls, (taken, _) in self._added.items():
             if taken != scheme:
                 continue
             for node in describe(cls).nodes:
-                if node.kind not in kinds:
-                    continue
                 if not node.variables:
                     if rest.split("?", 1)[0].split("#", 1)[0] == node.path:
                         return cls, node, None
@@ -263,14 +318,13 @@ class Libraries:
             )
         return ResourceResult([ResourceContent(value, mime_type=node.mime_type)])
 
-    async def entries(self, uri: str) -> list[Entry] | None:
-        """The collection at ``uri``, listed by its hook for this request, or None
-        when no collection is there (the hook returns None or raises ``NotFound``,
-        RES-3). Nothing is cached; #178 renders folders from it."""
-        at = self._node(uri, ("collection",))
-        if at is None:
-            return None
-        cls, node, variables = at
+    async def _listing(
+        self,
+        cls: type[Library],
+        node: _Node,
+        variables: dict[str, Any] | None,
+    ) -> list[Entry] | None:
+        """The collection's hook for this request, checked; None for a miss."""
         try:
             listed = await self._invoke(cls, node, variables, _caller())
         except NotFound:
@@ -285,6 +339,98 @@ class Libraries:
                     f"{type(each).__name__}, not Entry"
                 )
         return out
+
+    async def entries(self, uri: str) -> list[Entry] | None:
+        """The collection at ``uri``, listed by its hook for this request, or None
+        when no collection is there (the hook returns None or raises ``NotFound``,
+        RES-3). Nothing is cached."""
+        at = self._node(uri)
+        if at is None or at[1].kind != "collection":
+            return None
+        return await self._listing(*at)
+
+    async def folder(self, uri: str) -> Folder | None:
+        """What is in the folder at ``uri``, or None when no collection is there or
+        its hook says nothing is (Decided 5). The hook runs here, once per call. A
+        hook that raises is logged with its traceback and answered as an internal
+        error that carries none of its text."""
+        at = self._node(uri)
+        if at is None or at[1].kind != "collection":
+            return None
+        cls, node, variables = at
+        try:
+            return await self._folder(cls, node, variables)
+        except Exception:
+            log.error(
+                "the collection %r of library %s failed",
+                node.path,
+                _who(cls),
+                exc_info=True,
+            )
+            raise MCPError(
+                code=INTERNAL_ERROR, message="Internal server error"
+            ) from None
+
+    async def _folder(
+        self, cls: type[Library], node: _Node, variables: dict[str, Any] | None
+    ) -> Folder | None:
+        listed = await self._listing(cls, node, variables)
+        if listed is None:
+            return None
+        shape = describe(cls)
+        scheme = shape.scheme
+        filled = variables or {}
+
+        def fill(path: str) -> str:
+            return _VARIABLE.sub(
+                lambda found: str(filled.get(found.group(2), found.group(0))), path
+            )
+
+        def row(path: str, name: str | None, description, mime) -> dict:
+            at_path = self._node(f"{scheme}://{path}")
+            declared = at_path[1] if at_path is not None else None
+            if declared is not None:
+                description = description or declared.description
+                if mime is None:
+                    mime = (
+                        INODE_DIRECTORY
+                        if declared.kind == "collection"
+                        else declared.mime_type
+                    )
+            return _wire(
+                mcp_types.Resource(
+                    uri=f"{scheme}://{path}",
+                    name=name or path,
+                    description=description,
+                    mimeType=mime,
+                )
+            )
+
+        rows: list[dict] = []
+        seen: set[str] = set()
+        for entry in listed:
+            if entry.path in seen:
+                continue
+            at_entry = self._node(f"{scheme}://{entry.path}")
+            if at_entry is not None and not at_entry[1].listed:
+                continue
+            seen.add(entry.path)
+            rows.append(row(entry.path, entry.name, entry.description, entry.mime_type))
+        templates: list[dict] = []
+        for member in shape.members(node):
+            if not member.listed:
+                continue
+            path = fill(member.path)
+            if "{" in path:
+                template = {
+                    "uriTemplate": _template(scheme, path),
+                    "name": member.name,
+                    "description": member.description,
+                }
+                templates.append({k: v for k, v in template.items() if v is not None})
+            elif path not in seen:
+                rows.append(row(path, member.name, None, None))
+        return Folder(rows, templates)
 
 
 def _template(scheme: str, path: str) -> str:
@@ -327,6 +473,48 @@ class _NodeTemplate(ResourceTemplate):
         return await self._libraries.read(self._cls, self._node, uri, params)
 
 
+class _IndexResource(Resource):
+    """``_index.md`` or ``_index.json`` beside a collection, read through the registry:
+    the collection's hook runs here and nowhere else."""
+
+    _libraries: Libraries = PrivateAttr()
+
+    async def _read(self) -> ResourceResult:
+        uri = str(self.uri)
+        folder = await self._libraries.folder(uri.rpartition("/")[0])
+        if folder is None:
+            raise MCPError(
+                code=INVALID_PARAMS,
+                message=f"Resource not found: {uri!r}",
+                data={"uri": uri},
+            )
+        index = _index_of(uri, folder.rows, folder.templates)
+        return ResourceResult([ResourceContent(index.text, mime_type=index.mime_type)])
+
+
+_INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}
+
+
+class _LibraryFolders(ServerExtension):
+    """The extension a server's libraries bring: ``resources/directory/read`` over
+    every provider on the server that knows its folders, unless a plugin's extension
+    bound it first (``skills._with_directory_read``)."""
+
+    identifier = FOLDERS_ID
+
+    def settings(self) -> dict:
+        return {"directoryRead": True}
+
+    def methods(self) -> Sequence[MethodBinding]:
+        return _with_directory_read(self, ())
+
+    def clone(self) -> _LibraryFolders:
+        return type(self)()
+
+    async def children(self, uri: str) -> list[dict] | None:
+        return await _served_children(self.server, uri)
+
+
 class LibraryProvider(Provider):
     """The server's one provider of its libraries' items and specials. It finds a
     node by pattern and never calls a hook: the hook runs in ``_read`` (Found)."""
@@ -338,11 +526,31 @@ class LibraryProvider(Provider):
     async def get_tasks(self) -> list:
         return []  # see plugins._Prompts.get_tasks
 
+    async def children(self, uri: str) -> list[dict] | None:
+        """The rows of folder ``uri`` (``skills.Folders``), or None."""
+        folder = await self._libraries.folder(uri)
+        return None if folder is None else folder.rows
+
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
     ) -> Resource | None:
-        at = self._libraries._node(uri, ("item", "special"))
-        if at is None or at[2] is not None:
+        parent, _, name = uri.rpartition("/")
+        if name in _INDEX_MIMES:
+            # Found by pattern: whether the folder holds anything is the read's to
+            # find out, so a lookup runs no hook.
+            beside = self._libraries._node(parent)
+            if beside is None or beside[1].kind != "collection":
+                return None
+            index = _IndexResource(
+                uri=uri,
+                name=uri.split("://", 1)[-1],
+                description=f"What is in {parent}",
+                mime_type=_INDEX_MIMES[name],
+            )
+            index._libraries = self._libraries
+            return index
+        at = self._libraries._node(uri)
+        if at is None or at[1].kind == "collection" or at[2] is not None:
             return None
         cls, node, _ = at
         resource = _NodeResource(uri=uri, **_declared(node))
@@ -352,8 +560,8 @@ class LibraryProvider(Provider):
     async def _get_resource_template(
         self, uri: str, version: VersionSpec | None = None
     ) -> ResourceTemplate | None:
-        at = self._libraries._node(uri, ("item", "special"))
-        if at is None or at[2] is None:
+        at = self._libraries._node(uri)
+        if at is None or at[1].kind == "collection" or at[2] is None:
             return None
         cls, node, _ = at
         scheme = describe(cls).scheme

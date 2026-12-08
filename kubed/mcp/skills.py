@@ -340,15 +340,23 @@ def _folder(uri: str, name: str, description: str) -> dict:
     )
 
 
-def _index_md(children: list[dict]) -> str:
-    """One line per child: a description's own newlines (YAML ``|``) collapse."""
+def _index_md(children: list[dict], templates: Sequence[dict] = ()) -> str:
+    """One line per child, then one per template: a description's own newlines (YAML
+    ``|``) collapse."""
     return "".join(
-        f"{c['uri']}: {' '.join(c.get('description', '').split())}\n" for c in children
+        f"{c['uri']}: {' '.join((c.get('description') or '').split())}\n"
+        for c in children
+    ) + "".join(
+        f"{t['uriTemplate']}: {' '.join((t.get('description') or '').split())}\n"
+        for t in templates
     )
 
 
 _INDEXES = {
-    INDEX_JSON: ("application/json", lambda children: json.dumps(children, indent=2)),
+    INDEX_JSON: (
+        "application/json",
+        lambda children, templates: json.dumps(children, indent=2),
+    ),
     INDEX_MD: ("text/markdown", _index_md),
 }
 
@@ -364,8 +372,11 @@ async def _index_resource(folders: Folders, uri: str) -> Resource | None:
     return _index_of(uri, children)
 
 
-def _index_of(uri: str, children: list[dict]) -> TextResource:
-    """The index file at ``uri``, one of ``_INDEXES``, listing ``children``."""
+def _index_of(
+    uri: str, children: list[dict], templates: Sequence[dict] = ()
+) -> TextResource:
+    """The index file at ``uri``, one of ``_INDEXES``, listing ``children`` and, in the
+    Markdown one, the ``templates`` after them."""
     parent, _, name = uri.rpartition("/")
     mime_type, render = _INDEXES[name]
     return TextResource(
@@ -373,7 +384,7 @@ def _index_of(uri: str, children: list[dict]) -> TextResource:
         name=uri.split("://", 1)[-1],
         description=f"What is in {parent}",
         mime_type=mime_type,
-        text=render(children),
+        text=render(children, templates),
     )
 
 
