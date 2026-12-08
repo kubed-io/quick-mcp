@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 import mcp_types
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
+from fastmcp.server.extensions import ServerExtension
 from fastmcp.server.providers import Provider
 from fastmcp.utilities.versions import VersionSpec
 from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
@@ -23,6 +24,7 @@ from mcp.shared.exceptions import MCPError
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
 from .plugins import _own_resource, _own_tool, _serves_itself
+from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
 from .resources import (
     _KUBED_NAMES,
@@ -36,10 +38,22 @@ from .resources import (
     libraries_group,
 )
 from .resources import Node as _Node
-from .skills import INDEX_JSON, INDEX_MD, INODE_DIRECTORY, _index_of, _wire
+from .skills import (
+    INDEX_JSON,
+    INDEX_MD,
+    INODE_DIRECTORY,
+    _index_of,
+    _name_the_index,
+    _served_children,
+    _wire,
+    _with_directory_read,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from fastmcp import FastMCP
+    from fastmcp.server.extensions import MethodBinding
 
     from .container import Container
     from .entrypoints import Group
@@ -51,6 +65,10 @@ if TYPE_CHECKING:
 _LIBRARIES: weakref.WeakKeyDictionary[FastMCP, Libraries] = weakref.WeakKeyDictionary()
 
 _ADDED = "add_library"
+
+# The extension a server's first library brings, so a library's folders answer
+# resources/directory/read with no plugin (RES-8). It is not FastMCP's Skills extension.
+FOLDERS_ID = "io.kubed/resources"
 
 log = logging.getLogger("kubed.mcp.resources")
 
@@ -186,6 +204,26 @@ class Libraries:
             plugins = self._plugins()
             assert plugins is not None
             plugins.serve_tools()
+            self._bind_folders(server, cls)
+
+    def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
+        """Bind ``resources/directory/read`` and name the index of a folder's miss,
+        with the first library (Decided 7). FastMCP refuses an extension once serving
+        has started: the library is served all the same, and the method stays as it
+        was."""
+        try:
+            server.add_extension(_LibraryFolders())
+        except RuntimeError:
+            log.warning(
+                "resources/directory/read is not bound for library %s: "
+                "it was added after serving started",
+                _who(cls),
+            )
+        else:
+            server.add_middleware(
+                AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
+            )
+        _name_the_index(server)
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -451,6 +489,26 @@ class _IndexResource(Resource):
 _INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}
 
 
+class _LibraryFolders(ServerExtension):
+    """The extension a server's libraries bring: ``resources/directory/read`` over
+    every provider on the server that knows its folders, unless a plugin's extension
+    bound it first (``skills._with_directory_read``)."""
+
+    identifier = FOLDERS_ID
+
+    def settings(self) -> dict:
+        return {"directoryRead": True}
+
+    def methods(self) -> Sequence[MethodBinding]:
+        return _with_directory_read(self, ())
+
+    def clone(self) -> _LibraryFolders:
+        return type(self)()
+
+    async def children(self, uri: str) -> list[dict] | None:
+        return await _served_children(self.server, uri)
+
+
 class LibraryProvider(Provider):
     """The server's one provider of its libraries' items and specials. It finds a
     node by pattern and never calls a hook: the hook runs in ``_read`` (Found)."""
@@ -461,6 +519,11 @@ class LibraryProvider(Provider):
 
     async def get_tasks(self) -> list:
         return []  # see plugins._Prompts.get_tasks
+
+    async def children(self, uri: str) -> list[dict] | None:
+        """The rows of folder ``uri`` (``skills.Folders``), or None."""
+        folder = await self._libraries.folder(uri)
+        return None if folder is None else folder.rows
 
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None

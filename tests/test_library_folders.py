@@ -10,9 +10,14 @@ from fastmcp import Client
 from fastmcp.server.middleware import Middleware
 from library_server import served
 from mcp.shared.exceptions import MCPError
+from plugin_server import copy
+from skill_server import read_directory
 
+from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
+from kubed.mcp.protocol import AdvertiseLegacyExtensions
 from kubed.mcp.resources import Entry, Library, NotFound, collection, item, special
+from kubed.mcp.skills import NameTheIndex
 
 pytestmark = pytest.mark.unit
 
@@ -78,7 +83,9 @@ async def test_a_collections_address_is_never_an_item():
             await client.read_resource("box://alice/files")
         assert caught.value.error.code == -32602
         assert caught.value.error.data == {"uri": "box://alice/files"}
-        assert box.calls == []
+        # The folder miss asks the hook once, to name the index; no item is read.
+        assert box.calls == [("files", "alice")]
+        box.calls.clear()
         assert await read(client, "box://alice/other") == "alice other"
         assert await read(client, "box://alice/files/x/y") == "x/y"
 
@@ -321,3 +328,207 @@ async def test_an_index_of_a_raising_hook_is_masked():
     assert caught.value.error.code == -32603
     assert caught.value.error.message == "Internal server error"
     assert "secret detail" not in str(caught.value)
+
+
+# ---- directory read and the folder's miss, with or without a plugin (RES-8, SKL-14) ----
+
+FOLDERS = "io.kubed/resources"
+FOLDER_MISS = (
+    "Resource not found: 'box://inbox'. box://inbox is a folder: "
+    "read box://inbox/_index.md to list it."
+)
+
+
+def holders(server) -> list[str]:
+    return [
+        i
+        for i, bound in server._extension_methods.items()
+        if "resources/directory/read" in bound
+    ]
+
+
+def count(server, kind) -> int:
+    return sum(isinstance(m, kind) for m in server.middleware)
+
+
+async def test_a_library_only_server_answers_directory_read():
+    box = Box()
+    async with Client(served(box).server) as client:
+        page = await read_directory(client, uri="box://inbox")
+        assert page["resultType"] == "complete"
+        assert [r["uri"] for r in page["resources"]] == [
+            "box://inbox/a",
+            "box://inbox/b",
+            "box://inbox/_count",
+        ]
+        box.listing = [Entry(f"inbox/m{i}") for i in range(149)]
+        first = await read_directory(client, uri="box://inbox")
+        assert len(first["resources"]) == 100
+        assert first["nextCursor"] == "100"
+        last = await read_directory(client, uri="box://inbox", cursor="100")
+        assert len(last["resources"]) == 50
+        assert "nextCursor" not in last
+        for params, message in (
+            ({"uri": "box://inbox/"}, "Directory not found"),
+            ({"uri": "box://schema"}, "Directory not found"),
+            ({"uri": "box://inbox", "cursor": "0"}, "Invalid directory cursor"),
+        ):
+            with pytest.raises(MCPError) as caught:
+                await read_directory(client, **params)
+            assert caught.value.error.code == -32602
+            assert caught.value.error.message == message
+
+
+async def test_a_folders_own_address_names_its_index():
+    async with Client(served(Box()).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.code == -32602
+        assert caught.value.error.data == {"uri": "box://inbox"}
+        assert caught.value.error.message == FOLDER_MISS
+        result = await client.call_tool(
+            "read_resource", {"uri": "box://inbox"}, raise_on_error=False
+        )
+        assert result.is_error
+        assert result.content[0].text == FOLDER_MISS
+
+
+@pytest.mark.parametrize("listing", [None, NotFound("x")])
+async def test_a_folder_the_hook_denies_is_the_plain_miss(listing):
+    box = Box()
+    box.listing = listing
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.message == "Resource not found: 'box://inbox'"
+        result = await client.call_tool(
+            "read_resource", {"uri": "box://inbox"}, raise_on_error=False
+        )
+        assert result.content[0].text == "Resource not found: 'box://inbox'"
+
+
+async def test_a_folder_of_a_raising_hook_is_masked():
+    box = Box()
+    box.listing = RuntimeError("secret detail")
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await read_directory(client, uri="box://inbox")
+        assert caught.value.error.code == -32603
+        assert caught.value.error.message == "Internal server error"
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.code == -32603
+        assert caught.value.error.message == "Internal server error"
+        result = await client.call_tool(
+            "read_resource", {"uri": "box://inbox"}, raise_on_error=False
+        )
+        assert result.is_error
+        assert "Internal server error" in result.content[0].text
+        assert "secret detail" not in result.content[0].text
+        assert "secret detail" not in str(caught.value)
+
+
+class Other(Library):
+    scheme = "other"
+
+    @collection("things")
+    def things(self, caller):
+        return []
+
+
+async def test_the_extension_is_added_once_with_the_first_library():
+    bare = QuickMCP("t")
+    assert FOLDERS not in bare.server._extensions
+    assert holders(bare.server) == []
+    assert count(bare.server, NameTheIndex) == 0
+    assert count(bare.server, AdvertiseLegacyExtensions) == 0
+    mcp = served(Box(), Other())
+    server = mcp.server
+    assert list(server._extensions).count(FOLDERS) == 1
+    assert holders(server) == [FOLDERS]
+    assert count(server, NameTheIndex) == 1
+    declaring = [
+        m
+        for m in server.middleware
+        if isinstance(m, AdvertiseLegacyExtensions) and FOLDERS in m._declared
+    ]
+    assert len(declaring) == 1
+    assert declaring[0]._declared[FOLDERS] == {"directoryRead": True}
+    async with Client(server) as client:
+        extensions = client.session.server_capabilities.extensions or {}
+    assert extensions[FOLDERS] == {"directoryRead": True}
+
+
+async def test_a_refused_library_adds_no_extension():
+    class Bad(Library):
+        scheme = "skill"
+
+        @collection("x")
+        def x(self, caller):
+            return []
+
+    mcp = QuickMCP("t")
+    server = mcp.server
+    before = (
+        list(server._extensions),
+        list(server.middleware),
+        list(server.providers),
+    )
+    with pytest.raises(ValueError):
+        mcp.add_library(Bad())
+    assert (
+        list(server._extensions),
+        list(server.middleware),
+        list(server.providers),
+    ) == before
+
+
+@pytest.mark.parametrize("order", ["plugin first", "library first"])
+async def test_folders_answer_with_a_plugin_in_either_order(tmp_path, order):
+    mcp = QuickMCP("t", config={})
+    if order == "plugin first":
+        mcp.add_plugin(copy(tmp_path), namespace=None)
+        mcp.add_library(Box())
+    else:
+        mcp.add_library(Box())
+        mcp.add_plugin(copy(tmp_path), namespace=None)
+    server = mcp.server
+    assert len(holders(server)) == 1
+    assert count(server, NameTheIndex) == 1
+    async with Client(server) as client:
+        for uri in ("prompt://t", "box://inbox"):
+            page = await read_directory(client, uri=uri)
+            assert page["resources"]
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.message == FOLDER_MISS
+        with pytest.raises(MCPError) as caught:
+            await read_directory(client, uri="box://nowhere")
+        assert caught.value.error.message == "Directory not found"
+        folders = [
+            r["uri"]
+            for r in (await read_directory(client, uri="prompt://t"))["resources"]
+            if r.get("mimeType") == "inode/directory"
+        ]
+        for folder in folders[:1]:
+            with pytest.raises(MCPError) as caught:
+                await client.read_resource(folder)
+            assert f"read {folder}/_index.md to list it." in caught.value.error.message
+
+
+async def test_a_library_added_while_serving_warns_that_directory_read_is_unbound(
+    caplog,
+):
+    mcp = QuickMCP("t")
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.resources")
+    async with Client(mcp.server) as client:
+        mcp.add_library(Box())
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        text = warnings[0].getMessage()
+        assert "resources/directory/read is not bound for library" in text
+        assert "it was added after serving started" in text
+        assert "box://inbox/a" in await read(client, "box://inbox/_index.md")
+        with pytest.raises(MCPError) as caught:
+            await read_directory(client, uri="box://inbox")
+        assert caught.value.error.code == -32601
