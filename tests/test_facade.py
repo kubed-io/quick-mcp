@@ -28,6 +28,7 @@ FACADES = (
     "kubed.mcp.redis",
     "kubed.mcp.store",
     "kubed.mcp.tasks",
+    "kubed.mcp.client",
 )
 
 # Where each re-export comes from, so a re-export is checked to be the same object.
@@ -100,6 +101,7 @@ SOURCES = {
     "kubed.mcp.resources": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
+    "kubed.mcp.client": {},
     "kubed.mcp.skills": {
         "Skill": "fastmcp.skills",
         "SkillFileResource": "fastmcp.skills.provider",
@@ -151,6 +153,7 @@ OWN = {
         "without_reserved",
     },
     "kubed.mcp.bus": {"Bus"},
+    "kubed.mcp.client": {"Client", "current"},
     "kubed.mcp.queue": {"Inbox"},
     "kubed.mcp.resources": {
         "Caller",
@@ -369,6 +372,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.queue", set(), {"store", "entrypoints"}),
         ("kubed.mcp.entrypoints", set(), set()),
         ("kubed.mcp.resources", set(), {"entrypoints"}),
+        ("kubed.mcp.client", set(), set()),
     ],
 )
 def test_the_config_modules_import_only_pydantic_and_the_standard_library(
@@ -453,3 +457,23 @@ def test_importing_the_resources_loads_no_server_library() -> None:  # FAC-11
         [sys.executable, "-I", "-c", code], capture_output=True, text=True
     )
     assert out.returncode == 0, out.stderr
+
+
+def test_importing_the_client_loads_no_server_library() -> None:  # FAC-11, CLT-16
+    code = (
+        "import sys\n"
+        "import kubed.mcp.client\n"
+        "bad = [m for m in ('fastmcp', 'redis', 'burner_redis')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def test_client_is_not_exported_from_the_package() -> None:  # CLT-16
+    import kubed.mcp
+
+    assert "Client" not in kubed.mcp.__all__

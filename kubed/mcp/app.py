@@ -42,6 +42,7 @@ from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
 from ._shutdown import _listen_ender, _stop_hook
+from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
     _CALL,
@@ -507,6 +508,7 @@ class QuickMCP:
             header_prefix, cast(DeliverySettings, self._provided[DeliverySettings])
         )
         _RESOLVERS[self.server] = self._resolver
+        self.transient(Client, current)
         self.server.middleware.insert(1, _ResolveScope(self._resolver))
         # Inside the resolution, outside everything that reads plugins.
         self.server.middleware.insert(2, _PinScope(self._plugins))
@@ -907,6 +909,35 @@ class QuickMCP:
         """
         self._resolver.default = fn
         return fn
+
+    def add_client(
+        self,
+        name: str,
+        *,
+        client_info: Sequence[str] = (),
+        user_agent: Sequence[str] = (),
+    ) -> None:
+        """Names a client this server knows, so it resolves to ``name`` (CLT-9).
+
+        ``client_info`` are prefixes of the ``clientInfo`` name it sends, matched
+        case-sensitively; ``user_agent`` are products of its ``User-Agent``, matched
+        whole and case-insensitively. A row added here beats the built-in ones, the
+        ``Go-http-client`` and ``node`` guesses included, when it matches as long or
+        longer, and of two added rows the later wins a tie. A ``name`` that is not a
+        token, or an entry that is not a non-empty string, is a ``ValueError`` and
+        adds nothing.
+        """
+        self._resolver.clients.add(
+            name, client_info=client_info, user_agent=user_agent
+        )
+
+    def ignore_client(self, *names: str) -> None:
+        """Skips a gateway's own ``clientInfo`` names, so the client behind it is
+        found (CLT-6, CLT-9). Each is a case-insensitive prefix, added to the built-in
+        ``agentgateway``. A blank or non-string name is a ``ValueError`` and adds
+        nothing.
+        """
+        self._resolver.clients.ignore(*names)
 
     def instructions(self, fn: Instructions) -> Instructions:
         """Sets the server's instructions, and returns ``fn``, so it works as a
