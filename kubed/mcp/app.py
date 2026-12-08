@@ -522,6 +522,9 @@ class QuickMCP:
         # request's; appended, as no other middleware needs to see it first.
         self._instructions: Instructions | None = None
         self.add_middleware(_Describe(lambda: self._instructions, self._plugins))
+        # Installed libraries import here, so a broken one stops construction with the
+        # config still unclaimed.
+        self._libraries.load_installed()
         # Claimed only once every argument has passed: from here on a component may
         # have registered, so the load stays claimed.
         loaded._claim()

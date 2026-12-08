@@ -5,6 +5,7 @@ from __future__ import annotations
 import weakref
 from typing import TYPE_CHECKING
 
+from .container import SINGLETON, Recipe
 from .plugins import _own_resource
 from .resources import Library, LibraryError, describe, libraries_group
 
@@ -77,6 +78,16 @@ class Libraries:
         self._register(type(library), _ADDED, library)
         return library
 
+    def load_installed(self) -> None:
+        """Registers what the server's group names: the classes are imported now, and
+        each is built by the container on its first read, never here."""
+        if self.group is None:
+            return
+        for name in self.group.names:
+            cls = self.group.get(name)
+            dist = self.group.registered_by(cls).removeprefix("registered by ")
+            self._register(cls, dist)
+
     def _register(
         self, cls: type[Library], source: str, instance: Library | None = None
     ) -> None:
@@ -104,6 +115,8 @@ class Libraries:
         self._added[cls] = (scheme, source)
         if instance is not None:
             self._container.provide(cls, instance)
+        else:
+            self._container.register(cls, Recipe(cls, SINGLETON))
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
