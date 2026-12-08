@@ -438,3 +438,23 @@ async def test_the_caller_reaches_the_collection_hook():
         async with over_http(mcp, headers={"X-Tenant": tenant}) as client:
             seen[tenant] = (await complete(client, "tn://rows/{n}", "n")).values
     assert seen == {"red": ["red-1", "red-2"], "blue": ["blue-1", "blue-2"]}
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_a_prefixed_reference_completes(mode):
+    _, mcp = mailed()
+    async with over_http(mcp, header="kb+", mode=mode) as client:
+        prefixed = await complete(client, "kb+" + INBOX, "message_id")
+        plain = await complete(client, INBOX, "message_id")
+        other = await complete(client, "n8n+" + INBOX, "message_id")
+    assert prefixed.values == ["a", "b"]
+    assert plain.values == ["a", "b"]
+    assert other.values == []
+
+
+async def test_a_library_added_while_connected_completes():
+    mcp = QuickMCP("t")
+    async with Client(mcp.server) as client:
+        mcp.add_library(Mail())
+        got = await complete(client, INBOX, "message_id")
+    assert got.values == ["a", "b"]
