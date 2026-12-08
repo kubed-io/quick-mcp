@@ -36,7 +36,7 @@ from .resources import (
     libraries_group,
 )
 from .resources import Node as _Node
-from .skills import INODE_DIRECTORY, _wire
+from .skills import INDEX_JSON, INDEX_MD, INODE_DIRECTORY, _index_of, _wire
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -429,6 +429,28 @@ class _NodeTemplate(ResourceTemplate):
         return await self._libraries.read(self._cls, self._node, uri, params)
 
 
+class _IndexResource(Resource):
+    """``_index.md`` or ``_index.json`` beside a collection, read through the registry:
+    the collection's hook runs here and nowhere else."""
+
+    _libraries: Libraries = PrivateAttr()
+
+    async def _read(self) -> ResourceResult:
+        uri = str(self.uri)
+        folder = await self._libraries.folder(uri.rpartition("/")[0])
+        if folder is None:
+            raise MCPError(
+                code=INVALID_PARAMS,
+                message=f"Resource not found: {uri!r}",
+                data={"uri": uri},
+            )
+        index = _index_of(uri, folder.rows, folder.templates)
+        return ResourceResult([ResourceContent(index.text, mime_type=index.mime_type)])
+
+
+_INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}
+
+
 class LibraryProvider(Provider):
     """The server's one provider of its libraries' items and specials. It finds a
     node by pattern and never calls a hook: the hook runs in ``_read`` (Found)."""
@@ -443,6 +465,21 @@ class LibraryProvider(Provider):
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
     ) -> Resource | None:
+        parent, _, name = uri.rpartition("/")
+        if name in _INDEX_MIMES:
+            # Found by pattern: whether the folder holds anything is the read's to
+            # find out, so a lookup runs no hook.
+            beside = self._libraries._node(parent)
+            if beside is None or beside[1].kind != "collection":
+                return None
+            index = _IndexResource(
+                uri=uri,
+                name=uri.split("://", 1)[-1],
+                description=f"What is in {parent}",
+                mime_type=_INDEX_MIMES[name],
+            )
+            index._libraries = self._libraries
+            return index
         at = self._libraries._node(uri)
         if at is None or at[1].kind == "collection" or at[2] is not None:
             return None

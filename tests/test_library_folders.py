@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
 from fastmcp import Client
+from fastmcp.server.middleware import Middleware
 from library_server import served
 from mcp.shared.exceptions import MCPError
 
@@ -240,3 +242,82 @@ async def test_a_raising_hook_is_an_internal_error_and_logged(caplog):
     [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert "inbox" in record.getMessage() and "Box" in record.getMessage()
     assert record.exc_info[1] is box.listing
+
+
+async def read_mime(client: Client, uri: str) -> tuple[str, str]:
+    [content] = await client.read_resource(uri)
+    return content.mime_type, content.text
+
+
+async def test_a_folders_index_md():
+    async with Client(served(Box()).server) as client:
+        mime, text = await read_mime(client, "box://inbox/_index.md")
+    assert mime == "text/markdown"
+    assert text == (
+        "box://inbox/a: first line\n"
+        "box://inbox/b: One message.\n"
+        "box://inbox/_count: How many.\n"
+        "box://inbox/{message_id}: One message.\n"
+    )
+
+
+async def test_a_folders_index_json():
+    box = Box()
+    expected = (await folder_of(box)("box://inbox")).rows
+    async with Client(served(box).server) as client:
+        mime, text = await read_mime(client, "box://inbox/_index.json")
+    assert mime == "application/json"
+    assert json.loads(text) == expected
+
+
+async def test_a_templated_folders_index():
+    async with Client(served(Box()).server) as client:
+        text = await read(client, "box://alice/files/_index.md")
+    assert text == (
+        "box://alice/files/f1: A file.\nbox://alice/files/{path*}: A file.\n"
+    )
+
+
+async def test_an_index_runs_the_hook_once_and_a_lookup_none():
+    box = Box()
+    mcp = served(box)
+
+    class Quiet(Middleware):
+        pass
+
+    mcp.server.add_middleware(Quiet())
+    async with Client(mcp.server) as client:
+        await client.read_resource("box://inbox/_index.md")
+    assert box.calls == [("mail",)]
+    await mcp.server.get_resource("box://inbox/_index.md")
+    assert box.calls == [("mail",)]
+
+
+@pytest.mark.parametrize(
+    "uri,listing",
+    [
+        ("box://schema/_index.md", [Entry("inbox/a")]),
+        ("box://inbox/a/_index.md", [Entry("inbox/a")]),
+        ("box://inbox/_index.json", None),
+    ],
+)
+async def test_an_index_beside_no_folder_is_a_miss(uri, listing):
+    box = Box()
+    box.listing = listing
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+    assert caught.value.error.code == -32602
+    assert caught.value.error.message == f"Resource not found: {uri!r}"
+    assert caught.value.error.data == {"uri": uri}
+
+
+async def test_an_index_of_a_raising_hook_is_masked():
+    box = Box()
+    box.listing = RuntimeError("secret detail")
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox/_index.md")
+    assert caught.value.error.code == -32603
+    assert caught.value.error.message == "Internal server error"
+    assert "secret detail" not in str(caught.value)
