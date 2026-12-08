@@ -23,6 +23,7 @@ from .delivery import _client_info, _resolved
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .request import request_values
 from .resources import (
+    _KUBED_NAMES,
     _VARIABLE,
     Caller,
     Entry,
@@ -187,22 +188,23 @@ class Libraries:
                 )
 
     def _node(
-        self, uri: str, kinds: tuple[str, ...]
+        self, uri: str
     ) -> tuple[type[Library], _Node, dict[str, Any] | None] | None:
-        """The node a URI is at, with its variables (None for a node with none): a
-        concrete node first, then the template with the most literal characters,
-        then declaration order (Decided 1). Found by pattern; no hook runs."""
+        """The node a URI is at, of any kind, with its variables (None for a node
+        with none): a concrete node first, then the template with the most literal
+        characters, then declaration order (Decided 1, 3). A kubed-mcp name last in
+        the URI is no node's (RES-8). Found by pattern; no hook runs."""
         scheme, sep, rest = uri.strip().partition("://")
         scheme = scheme.lower()
         if not sep:
+            return None
+        if rest.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1] in _KUBED_NAMES:
             return None
         found: list[tuple[int, int, type[Library], _Node, dict[str, Any] | None]] = []
         for cls, (taken, _) in self._added.items():
             if taken != scheme:
                 continue
             for node in describe(cls).nodes:
-                if node.kind not in kinds:
-                    continue
                 if not node.variables:
                     if rest.split("?", 1)[0].split("#", 1)[0] == node.path:
                         return cls, node, None
@@ -267,8 +269,8 @@ class Libraries:
         """The collection at ``uri``, listed by its hook for this request, or None
         when no collection is there (the hook returns None or raises ``NotFound``,
         RES-3). Nothing is cached; #178 renders folders from it."""
-        at = self._node(uri, ("collection",))
-        if at is None:
+        at = self._node(uri)
+        if at is None or at[1].kind != "collection":
             return None
         cls, node, variables = at
         try:
@@ -341,8 +343,8 @@ class LibraryProvider(Provider):
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
     ) -> Resource | None:
-        at = self._libraries._node(uri, ("item", "special"))
-        if at is None or at[2] is not None:
+        at = self._libraries._node(uri)
+        if at is None or at[1].kind == "collection" or at[2] is not None:
             return None
         cls, node, _ = at
         resource = _NodeResource(uri=uri, **_declared(node))
@@ -352,8 +354,8 @@ class LibraryProvider(Provider):
     async def _get_resource_template(
         self, uri: str, version: VersionSpec | None = None
     ) -> ResourceTemplate | None:
-        at = self._libraries._node(uri, ("item", "special"))
-        if at is None or at[2] is None:
+        at = self._libraries._node(uri)
+        if at is None or at[1].kind == "collection" or at[2] is None:
             return None
         cls, node, _ = at
         scheme = describe(cls).scheme
