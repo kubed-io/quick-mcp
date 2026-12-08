@@ -14,7 +14,9 @@ import mcp_types
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
 from fastmcp.server.extensions import ServerExtension
+from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
+from fastmcp.tools import ToolResult
 from fastmcp.utilities.versions import VersionSpec
 from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
 from pydantic import PrivateAttr
@@ -23,6 +25,7 @@ from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
+from .gateway import _schemes_of, _write
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
@@ -72,6 +75,58 @@ _ADDED = "add_library"
 FOLDERS_ID = "io.kubed/resources"
 
 log = logging.getLogger("kubed.mcp.resources")
+
+
+class _WriteThePrefix(Middleware):
+    """Writes a library's address into what the server's tools send (RES-14, DLV-6).
+
+    A gateway rewrites the structured fields of a tool result and never its text, so a
+    tool that names ``mail://inbox/a`` would send the model to an address the gateway
+    does not serve. The text of a result, a ``ResourceLink``'s ``uri`` and a tool's
+    description get the request's prefix, for the library schemes alone: a plugin
+    address in a server's own tool stays as written (GW-10). ``structured_content`` is
+    never written. A description is written on a copy, never on the registered tool.
+    """
+
+    def __init__(self, libraries: Libraries) -> None:
+        # Weak: Libraries holds its server, which holds this middleware.
+        self._libraries = weakref.ref(libraries)
+
+    def _write(self, text: str) -> str:
+        libraries = self._libraries()
+        prefix = _resolved().prefix
+        if libraries is None or prefix is None:
+            return text
+        return _write(text, prefix, tuple(sorted(libraries.schemes)))
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        result = await call_next(context)
+        # A task-augmented call answers with a CreateTaskResult: nothing to write yet.
+        if (
+            not isinstance(result, ToolResult)
+            or _resolved().prefix is None
+            or self._libraries() is None
+        ):
+            return result
+        content = []
+        for block in result.content:
+            if isinstance(block, mcp_types.TextContent):
+                block = block.model_copy(update={"text": self._write(block.text)})
+            elif isinstance(block, mcp_types.ResourceLink):
+                block = block.model_copy(update={"uri": self._write(str(block.uri))})
+            content.append(block)
+        return result.model_copy(update={"content": content})
+
+    async def on_list_tools(self, context: Any, call_next: Any) -> Any:
+        tools = await call_next(context)
+        if _resolved().prefix is None or self._libraries() is None:
+            return tools
+        return [
+            tool.model_copy(update={"description": self._write(tool.description)})
+            if tool.description
+            else tool
+            for tool in tools
+        ]
 
 
 def _scheme_of(uri: object) -> str | None:
@@ -205,6 +260,7 @@ class Libraries:
             plugins = self._plugins()
             assert plugins is not None
             plugins.serve_tools()
+            server.add_middleware(_WriteThePrefix(self))
             self._bind_folders(server, cls)
 
     def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
@@ -316,7 +372,15 @@ class Libraries:
                 message=f"Resource not found: {uri!r}",
                 data={"uri": uri},
             )
-        return ResourceResult([ResourceContent(value, mime_type=node.mime_type)])
+        content = ResourceContent(value, mime_type=node.mime_type)
+        if isinstance(content.content, str):
+            content.content = self._written(content.content)
+        return ResourceResult([content])
+
+    def _written(self, text: str) -> str:
+        """``text`` with its addresses in the request's prefix form (GW-5): every
+        scheme the server serves."""
+        return _write(text, _resolved().prefix, _schemes_of(self._server()))
 
     async def _listing(
         self,
@@ -489,7 +553,13 @@ class _IndexResource(Resource):
                 data={"uri": uri},
             )
         index = _index_of(uri, folder.rows, folder.templates)
-        return ResourceResult([ResourceContent(index.text, mime_type=index.mime_type)])
+        return ResourceResult(
+            [
+                ResourceContent(
+                    self._libraries._written(index.text), mime_type=index.mime_type
+                )
+            ]
+        )
 
 
 _INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}

@@ -162,6 +162,7 @@ OWN = {
         "collection",
         "item",
         "libraries_group",
+        "resource_link",
         "special",
     },
     "kubed.mcp.redis": {"Redis", "RedisSettings"},

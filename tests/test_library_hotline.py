@@ -23,6 +23,7 @@ from kubed.mcp.resources import (
     NotFound,
     collection,
     item,
+    resource_link,
     special,
 )
 
@@ -347,3 +348,23 @@ async def test_a_non_member_has_no_inbox_folder():
             assert "is a folder" not in str(error.value)
         with pytest.raises(MCPError, match="Directory not found"):
             await read_directory(client, uri="a2a://inbox")
+
+
+async def test_hotline_behind_a_gateway():
+    _, mcp = served()
+
+    @mcp.tool
+    def send_message() -> list:
+        """Send."""
+        return resource_link("a2a://tasks/t1")
+
+    async with over_http(mcp, header="kb+", headers=RED) as client:
+        index = await read(client, "kb+a2a://inbox/_index.md")
+        assert index == (
+            "kb+a2a://inbox/a: hello\n"
+            "kb+a2a://inbox/b: again\n"
+            "kb+a2a://inbox/{message_id}: One message.\n"
+        )
+        assert await read(client, "kb+a2a://inbox/_next") == "hello"
+        link, _ = (await client.call_tool("send_message", {})).content
+        assert str(link.uri) == "kb+a2a://tasks/t1"

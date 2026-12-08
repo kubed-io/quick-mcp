@@ -18,11 +18,21 @@ from plugin_server import write
 from skill_server import DIRECTORY, request
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.gateway import _as_sent, _plain, _TakeThePrefix, prefixed, unprefixed
+from kubed.mcp.gateway import (
+    SCHEMES,
+    _as_sent,
+    _plain,
+    _take,
+    _TakeThePrefix,
+    prefixed,
+    unprefixed,
+)
 from kubed.mcp.protocol import MCPError, Middleware
 from kubed.mcp.skills import FolderNotFound
 
 pytestmark = pytest.mark.unit
+
+LIB = (*SCHEMES, "mail")
 
 
 @pytest.mark.parametrize(
@@ -441,3 +451,32 @@ def test_unprefixed_refuses_an_invalid_prefix(bad):
 @pytest.mark.parametrize("prefix", ["kb+", "a.b-c+"])
 def test_unprefixed_inverts_prefixed(address, prefix):
     assert unprefixed(prefixed(address, prefix), prefix) == address
+
+
+@pytest.mark.parametrize(
+    ("uri", "prefix", "expected"),
+    [
+        ("kb+mail://inbox/a", "kb+", "mail://inbox/a"),
+        ("kb+mail://inbox/../inbox/./a", "kb+", "mail://inbox/a"),
+        ("mail://alice/files/a%2Fb", None, "mail://%2F"),
+        ("kb+mail://inbox/", "kb+", "mail://inbox/"),
+        ("mail://kb/inbox/a", "kb+", "mail://kb/inbox/a"),
+        ("n8n+mail://inbox/a", "kb+", "n8n+mail://inbox/a"),
+        ("kb+mail://inbox/a", None, "kb+mail://inbox/a"),
+        ("kb+mail://inbox/a?x=../y#z", "kb+", "mail://inbox/a?x=../y#z"),
+    ],
+)
+def test_the_plain_address_of_a_library_scheme(uri, prefix, expected):
+    assert _plain(uri, prefix, LIB) == expected
+
+
+def test_the_default_schemes_are_the_plugins():
+    assert _plain("kb+mail://inbox/a", "kb+") == "kb+mail://inbox/a"
+
+
+def test_taking_a_library_prefix_off_one_address():
+    assert _take("kb+mail://inbox/a", "kb+", LIB) == "mail://inbox/a"
+    assert _take("mail://kb/inbox", "kb+", LIB) == "mail://kb/inbox"
+    assert _take("kb+mail://x", None, LIB) == "kb+mail://x"
+    with pytest.raises(ValueError):
+        _take("kb+mail://x", "kb", LIB)

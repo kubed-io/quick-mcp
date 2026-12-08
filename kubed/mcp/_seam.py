@@ -33,7 +33,7 @@ from pydantic import BaseModel
 
 from .container import _CALL, Container, _Call
 from .delivery import _RESOLVED, _resolve_at_the_seam, _Resolver
-from .gateway import _taken
+from .gateway import _schemes_of, _taken
 from .plugins import Plugins, _pinned_around
 
 if TYPE_CHECKING:
@@ -52,8 +52,15 @@ class _ReadScopes:
     """A server middleware: a ``resources/read`` runs inside its call slot,
     resolution and pin, with its address's gateway prefix taken off."""
 
-    def __init__(self, container: Container, resolver: _Resolver, plugins: Plugins):
+    def __init__(
+        self,
+        container: Container,
+        resolver: _Resolver,
+        plugins: Plugins,
+        server: FastMCP | None = None,
+    ):
         self._container = container
+        self._server = server
         self._resolver = resolver
         self._plugins = plugins
 
@@ -87,7 +94,10 @@ class _ReadScopes:
                     resolved = _resolve_at_the_seam(self._resolver, ctx)
                     resolved_token = _RESOLVED.set((self._resolver, resolved))
                 try:
-                    return await _pinned_around(self._plugins, lambda: _taken(uri, ask))
+                    return await _pinned_around(
+                        self._plugins,
+                        lambda: _taken(uri, ask, _schemes_of(self._server)),
+                    )
                 finally:
                     if resolved_token is not None:
                         _RESOLVED.reset(resolved_token)
