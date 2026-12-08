@@ -14,6 +14,7 @@ from fastmcp.server.providers import Provider
 from gateway_server import over_http
 from mcp_types import ResourceLink, TextContent
 from plugin_server import write
+from pydantic import ValidationError
 from skill_server import request
 from test_handshake import MODES
 
@@ -22,7 +23,14 @@ from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _WriteThePrefix
 from kubed.mcp.gateway import SCHEMES, _schemes_of, prefixed, unprefixed
 from kubed.mcp.protocol import MCPError
-from kubed.mcp.resources import Entry, Library, collection, item, special
+from kubed.mcp.resources import (
+    Entry,
+    Library,
+    collection,
+    item,
+    resource_link,
+    special,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -487,3 +495,87 @@ def test_a_server_with_no_library_has_no_writer():
     with pytest.raises(ValueError):
         other.add_library(Bad())
     assert writers(other) == []
+
+
+# ---- resource_link (RES-11) ----------------------------------------------------------
+
+
+def linking() -> QuickMCP:
+    _, mcp = mailed()
+
+    @mcp.tool
+    def send() -> list:
+        """Send."""
+        return resource_link(
+            "mail://inbox/a",
+            description="The first\nmessage.",
+            annotations={"priority": 0.5, "audience": ["assistant"]},
+        )
+
+    @mcp.tool
+    def written() -> list:
+        """Already written."""
+        return resource_link("kb+mail://inbox/a")
+
+    @mcp.tool
+    def guide() -> list:
+        """A skill."""
+        return resource_link("skill://lib/guide/SKILL.md")
+
+    return mcp
+
+
+async def test_resource_link_carries_the_prefix():
+    async with over_http(linking(), header="kb+") as client:
+        link, text = (await client.call_tool("send", {})).content
+    assert (str(link.uri), link.name, link.description) == (
+        "kb+mail://inbox/a",
+        "inbox/a",
+        "The first\nmessage.",
+    )
+    assert (link.annotations.priority, link.annotations.audience) == (
+        0.5,
+        ["assistant"],
+    )
+    assert text.text == "kb+mail://inbox/a: The first message."
+    async with over_http(linking()) as client:
+        link, text = (await client.call_tool("send", {})).content
+    assert str(link.uri) == "mail://inbox/a"
+    assert text.text == "mail://inbox/a: The first message."
+
+
+async def test_resource_link_of_a_prefixed_address_writes_it_once():
+    async with over_http(linking(), header="kb+") as client:
+        link, text = (await client.call_tool("written", {})).content
+    assert (str(link.uri), link.name, text.text) == (
+        "kb+mail://inbox/a",
+        "inbox/a",
+        "kb+mail://inbox/a",
+    )
+
+
+def test_resource_link_off_a_request_is_plain():
+    got = resource_link(
+        "mail://inbox/a", name="first", title="First", mime_type="text/plain"
+    )
+    assert [b.model_dump(exclude_none=True, by_alias=True) for b in got] == [
+        {
+            "type": "resource_link",
+            "uri": "mail://inbox/a",
+            "name": "first",
+            "title": "First",
+            "mimeType": "text/plain",
+        },
+        {"type": "text", "text": "mail://inbox/a"},
+    ]
+
+
+async def test_resource_link_writes_a_skill_address_in_the_skills_form():
+    async with over_http(linking(), header="kb+") as client:
+        link, _ = (await client.call_tool("guide", {})).content
+    assert str(link.uri) == "skill://kb/lib/guide/SKILL.md"
+
+
+def test_resource_link_refuses_bad_annotations():
+    with pytest.raises(ValidationError):
+        resource_link("mail://inbox/a", annotations={"priority": "high"})

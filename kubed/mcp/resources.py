@@ -15,12 +15,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import count
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from .entrypoints import Group
 
 if TYPE_CHECKING:
-    from mcp_types import Implementation
+    from mcp_types import Annotations, Implementation, ResourceLink, TextContent
 
     from .delivery import Resolved
 
@@ -34,6 +34,7 @@ __all__ = [
     "collection",
     "item",
     "libraries_group",
+    "resource_link",
     "special",
 ]
 
@@ -368,3 +369,46 @@ def libraries_group(name: str) -> Group | None:
     if not project:
         return None
     return Group(f"resources.{project}.kubed.io", base=Library, name_attr="scheme")
+
+
+def resource_link(
+    uri: str,
+    *,
+    name: str | None = None,
+    title: str | None = None,
+    description: str | None = None,
+    mime_type: str | None = None,
+    annotations: Annotations | Mapping[str, Any] | None = None,
+) -> list[ResourceLink | TextContent]:
+    """A tool result that links to ``uri``: a ``ResourceLink`` and its address as text.
+
+    Behind a gateway the address is written in the request's prefix, for every scheme
+    the server serves, so the link routes back (RES-11); an address already written is
+    left as it is. Off a request it is ``uri``. ``name`` is the plain address less its
+    scheme. The text is the address, then ``: <description>`` when there is one, its
+    whitespace made single spaces. Return it from a tool, or add it to a longer result.
+    """
+    # Imported here: this module imports no server library (FAC-11).
+    import mcp_types
+
+    from . import gateway
+
+    prefix = gateway.prefix()
+    written = gateway.prefixed(uri, prefix)
+    if name is None:
+        plain = gateway.unprefixed(written, prefix)
+        name = plain.split("://", 1)[-1]
+    if isinstance(annotations, Mapping):
+        annotations = mcp_types.Annotations.model_validate(dict(annotations))
+    link = mcp_types.ResourceLink(
+        name=name,
+        title=title,
+        uri=written,
+        description=description,
+        mime_type=mime_type,
+        annotations=annotations,
+    )
+    text = written
+    if description:
+        text += ": " + " ".join(description.split())
+    return [link, mcp_types.TextContent(type="text", text=text)]
