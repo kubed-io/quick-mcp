@@ -6,6 +6,7 @@ import inspect
 import logging
 import re
 import weakref
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
@@ -18,9 +19,12 @@ from pydantic import PrivateAttr
 from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
+from .delivery import _client_info, _resolved
 from .plugins import _own_resource, _own_tool, _serves_itself
+from .request import request_values
 from .resources import (
     _VARIABLE,
+    Caller,
     Entry,
     Library,
     LibraryError,
@@ -52,6 +56,18 @@ def _scheme_of(uri: object) -> str | None:
         return None
     scheme, sep, _ = uri.strip().partition("://")
     return scheme.lower() if sep else None
+
+
+def _caller() -> Caller:
+    """The caller of the current read: what the request resolved, its query and its
+    headers (empty off HTTP), and the session's clientInfo."""
+    values = request_values()
+    query, headers = values if values is not None else ({}, {})
+
+    def frozen(each: dict[str, list[str]]) -> MappingProxyType:
+        return MappingProxyType({k: tuple(v) for k, v in each.items()})
+
+    return Caller(_resolved(), frozen(query), frozen(headers), _client_info(None))
 
 
 def _who(cls: type) -> str:
@@ -201,11 +217,15 @@ class Libraries:
         return cls, node, values
 
     async def _invoke(
-        self, cls: type[Library], node: _Node, variables: dict[str, Any] | None
+        self,
+        cls: type[Library],
+        node: _Node,
+        variables: dict[str, Any] | None,
+        caller: Caller,
     ) -> Any:
         """The hook's value for one request: the library built by the container (a
         singleton, so once), the hook called and awaited when it returns an
-        awaitable. The caller is Task 5's."""
+        awaitable, with the caller its read built."""
         try:
             library = await self._container.resolve(cls)
         except Exception as exc:
@@ -214,7 +234,7 @@ class Libraries:
             )
             raise
         value = getattr(library, node.attr)(
-            None, **{k: str(v) for k, v in (variables or {}).items()}
+            caller, **{k: str(v) for k, v in (variables or {}).items()}
         )
         if inspect.isawaitable(value):
             value = await value
@@ -230,7 +250,7 @@ class Libraries:
         """One read: the hook runs here and nowhere else, and a None or a NotFound is
         the standard miss (Decided 1)."""
         try:
-            value = await self._invoke(cls, node, variables)
+            value = await self._invoke(cls, node, variables, _caller())
         except NotFound:
             value = None
         if value is None:
@@ -248,7 +268,7 @@ class Libraries:
         if at is None:
             return None
         cls, node, variables = at
-        listed = await self._invoke(cls, node, variables)
+        listed = await self._invoke(cls, node, variables, _caller())
         out = list(listed)
         for each in out:
             if not isinstance(each, Entry):

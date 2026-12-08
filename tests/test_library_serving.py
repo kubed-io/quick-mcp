@@ -443,3 +443,181 @@ async def test_a_tool_of_that_name_is_refused_once_there_is_a_library(name):
         f"{name}, but {WORDING.format(name=name)}: remove the server's {name} (DLV-7)"
     )
     assert other.libraries == ()
+
+
+# ---- the caller (RES-3) -------------------------------------------------------------
+
+
+class Spy(Library):
+    """Keeps the caller of each read, and answers with who asked."""
+
+    scheme = "spy"
+
+    def __init__(self) -> None:
+        self.callers: list = []
+
+    @item("who/{name}")
+    def who(self, caller, name):
+        self.callers.append(caller)
+        tenant = caller.headers.get("tenant", ("nobody",))[0]
+        return f"{tenant}:{name}"
+
+    @special("who/_me")
+    def me(self, caller):
+        self.callers.append(caller)
+        return "me"
+
+    @collection("who")
+    def listed(self, caller):
+        self.callers.append(caller)
+        return [Entry("who/a")]
+
+
+def spied(**kwargs) -> tuple[Spy, QuickMCP]:
+    spy = Spy()
+    mcp = QuickMCP("t", **kwargs)
+    mcp.add_library(spy)
+    return spy, mcp
+
+
+async def test_the_caller_carries_the_request():
+    spy, mcp = spied()
+    sent = {"Hotline-Agents": "a, b", "X-Many": "1"}
+    async with over_http(mcp, headers=sent, params={"agents": "x"}) as client:
+        await read(client, "spy://who/1")
+    (caller,) = spy.callers
+    assert caller.headers["hotline-agents"] == ("a, b",)
+    assert caller.headers["x-many"] == ("1",)
+    assert caller.query["agents"] == ("x",)
+    assert all(name == name.lower() for name in caller.headers)
+    with pytest.raises(TypeError):
+        caller.headers["new"] = ("x",)
+    with pytest.raises(TypeError):
+        caller.query["new"] = ("x",)
+    with pytest.raises(AttributeError):
+        caller.query = {}
+
+
+async def test_a_repeated_parameter_keeps_every_value():
+    spy, mcp = spied()
+    async with over_http(mcp, query="kb%2B&k=1&k=2") as client:
+        await read(client, "spy://who/1")
+    (caller,) = spy.callers
+    assert caller.query["k"] == ("1", "2")
+
+
+async def test_the_caller_carries_the_delivery_inputs():
+    spy, mcp = spied()
+    sent = {
+        "X-MCP-Resources": "off",
+        "X-MCP-Via": "local",
+        "X-MCP-Resource-Prefix": "kb+",
+    }
+    async with over_http(mcp, headers=sent) as client:
+        await client.call_tool(
+            "read_resource", {"uri": "spy://who/1"}, raise_on_error=False
+        )
+        await read(client, "spy://who/1")
+    caller = spy.callers[-1]
+    assert caller.delivery.resources == "off"
+    assert caller.delivery.via == "local"
+    assert caller.prefix == "kb+" == caller.delivery.prefix
+
+
+async def test_a_header_prefix_alias_resolves_as_the_delivery_says():
+    spy, mcp = spied(header_prefix="Kb")
+    async with over_http(mcp, headers={"Kb-Resources": "off"}) as client:
+        await read(client, "spy://who/1")
+    assert spy.callers[0].delivery.resources == "off"
+
+
+async def test_the_caller_has_the_client_info():
+    from mcp_types import Implementation
+
+    spy, mcp = spied()
+    async with over_http(
+        mcp, mode="legacy", client_info=Implementation(name="x", version="1")
+    ) as client:
+        await read(client, "spy://who/1")
+    assert spy.callers[0].client_info.name == "x"
+
+
+async def test_without_a_client_info_it_is_none_or_fastmcps_own():
+    spy, mcp = spied()
+    async with Client(mcp.server) as client:
+        await read(client, "spy://who/1")
+    info = spy.callers[0].client_info
+    assert info is None or info.name
+
+
+async def test_two_requests_resolved_differently_see_different_reads():
+    _, mcp = spied()
+    async with (
+        over_http(mcp, headers={"Tenant": "red"}) as red,
+        over_http(mcp, headers={"Tenant": "blue"}) as blue,
+    ):
+        assert (await read(red, "spy://who/1")).text == "red:1"
+        assert (await read(blue, "spy://who/1")).text == "blue:1"
+        assert (await read(red, "spy://who/1")).text == "red:1"
+
+
+async def test_on_stdio_style_in_memory_the_caller_is_empty():
+    spy, mcp = spied()
+    async with Client(mcp.server) as client:
+        await read(client, "spy://who/1")
+        await read(client, "spy://who/_me")
+    assert len(spy.callers) == 2
+    for caller in spy.callers:
+        assert dict(caller.headers) == {} and dict(caller.query) == {}
+        assert caller.prefix is None
+        assert caller.delivery.resources == "on"
+
+
+async def test_a_caller_is_given_to_entries_too():
+    spy, mcp = spied()
+    async with Client(mcp.server):
+        listed = await _LIBRARIES[mcp.server].entries("spy://who")
+    assert [e.path for e in listed] == ["who/a"]
+    assert spy.callers[0] is not None and dict(spy.callers[0].headers) == {}
+
+
+@pytest.mark.parametrize("uri", ["spy://who/1", "spy://who/_me"])
+async def test_one_read_resolves_the_caller_once(monkeypatch, uri):
+    from kubed.mcp import _libraries
+
+    _, mcp = spied()
+    made = []
+    real = _libraries._caller
+
+    def counting():
+        made.append(1)
+        return real()
+
+    monkeypatch.setattr(_libraries, "_caller", counting)
+    async with Client(mcp.server) as client:
+        await read(client, uri)
+    assert len(made) == 1
+
+
+def test_a_repeated_header_keeps_both_values():
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from kubed.mcp import _libraries
+
+    scope = {
+        "type": "http",
+        "app": SimpleNamespace(state=SimpleNamespace()),
+        "query_string": b"k=1",
+        "headers": [(b"Hotline-Agents", b"a"), (b"hotline-agents", b"b")],
+    }
+    request = Request(scope)
+    from fastmcp.server import http as fhttp
+
+    token = fhttp._current_http_request.set(request)
+    try:
+        caller = _libraries._caller()
+    finally:
+        fhttp._current_http_request.reset(token)
+    assert caller.headers["hotline-agents"] == ("a", "b")
