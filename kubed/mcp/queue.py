@@ -200,9 +200,10 @@ class Inbox:
                 if loop.time() >= deadline:
                     return []
                 if messages is None or not remote:
-                    await asyncio.sleep(
-                        min(_MEMORY_POLL, max(deadline - loop.time(), 0.0))
-                    )
+                    # a missing box is looked at once a slice on redis, as often as
+                    # the memory engine polls on its own
+                    every = _POLL if remote and messages is None else _MEMORY_POLL
+                    await asyncio.sleep(min(every, max(deadline - loop.time(), 0.0)))
 
     async def _give(
         self,

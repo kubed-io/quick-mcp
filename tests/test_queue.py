@@ -319,6 +319,7 @@ class _Spy(MemoryEngine):
         self.remote = engine.remote
         self.blocking = 0  # on subscriber()
         self.blocking_on_client = 0
+        self.reads = 0  # every xreadgroup, blocking or not
 
     @property
     def where(self):
@@ -341,6 +342,7 @@ class _Watched:
         return getattr(self._client, name)
 
     async def xreadgroup(self, *args, block=None, **kwargs):
+        self._spy.reads += 1
         if block is not None:
             setattr(self._spy, self._counter, getattr(self._spy, self._counter) + 1)
         return await self._client.xreadgroup(*args, block=block, **kwargs)
@@ -588,3 +590,22 @@ async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
             assert "s3cret" not in str(raised.value)
     finally:
         await redis.aclose()
+
+
+async def test_a_wait_on_a_missing_box_rechecks_once_a_second_on_redis(engine, bounded):
+    spy = _Spy(engine)
+    inbox = Inbox(spy, prefix=f"t{uuid4().hex[:12]}")
+
+    async def later():
+        await asyncio.sleep(2.5)
+        return await inbox.send("a", "m")
+
+    try:
+        assert await bounded(inbox.take("a", reader="y", wait=2.2), 4.0) == []
+        if engine.remote:  # at most one read a second, not one every 50 ms
+            assert spy.reads <= 4
+        sender = asyncio.create_task(later())
+        got = await bounded(inbox.take("a", reader="y", wait=5), 7.0)
+        assert got == [(await sender, "m")]
+    finally:
+        await inbox.delete("a")
