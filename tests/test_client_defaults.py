@@ -63,6 +63,15 @@ async def test_vs_code_gets_resources_off(name, mode, monkeypatch):
         assert "list_resources" in [t.name for t in await client.list_tools()]
 
 
+async def test_an_added_row_for_vscode_gets_resources_off():
+    mcp = server()
+    mcp.add_client("vscode", client_info=("VSCodium",))
+    mcp.add_plugin(DEMO)
+    async with over_http(mcp, mode="legacy", client_info=named("VSCodium")) as client:
+        assert (await seen(client))["resources"] == "off"
+        assert "list_resources" in [t.name for t in await client.list_tools()]
+
+
 @pytest.mark.parametrize(
     "name", ["visual studio code", "VS Code", "Claude Code", "Code"]
 )

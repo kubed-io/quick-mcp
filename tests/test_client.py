@@ -80,10 +80,20 @@ def test_the_weak_rows_guess_antigravity_and_gemini_from_the_user_agent():
     assert r(values(user_agent="node"), None, None).name == "gemini"
     # only when nothing earlier named the client
     assert r(values(user_agent="node"), info("claude-code"), None).source == "request"
+    # and only when no clientInfo was read: a client's own unknown one is not overridden
+    c = r(values(user_agent="node"), info("claude-ai"), None)
+    assert (c.name, c.raw_name, c.source) == (None, "claude-ai", "none")
+    c = r(values(user_agent="Go-http-client/1.1"), None, info("mcp-inspector"))
+    assert (c.name, c.raw_name) == (None, "mcp-inspector")
+    # a gateway's clientInfo is skipped, so the guess still answers behind one
+    assert r(values(user_agent="node"), info("agentgateway"), None).name == "gemini"
     # and they can be replaced
     clients = _Clients()
     clients.add("mine", user_agent=("node",))
     assert clients.resolve(values(user_agent="node"), None, None).name == "mine"
+    # a row added for a user agent is no guess: it answers beside an unknown clientInfo
+    c = clients.resolve(values(user_agent="node"), info("claude-ai"), None)
+    assert (c.name, c.raw_name, c.source) == ("mine", "claude-ai", "user_agent")
 
 
 def test_the_cascade_order():
@@ -172,19 +182,43 @@ def test_a_long_bad_value_is_cut_in_the_warning():
     assert seen == ["é" * 64]
 
 
-def test_the_longest_prefix_wins_and_a_higher_layer_breaks_a_tie():
+def test_the_longest_prefix_wins_and_the_later_add_breaks_a_tie():
     c = _Clients()
     c.add("short", client_info=("Visual",))
     assert c.resolve(None, info("Visual Basic"), None).name == "short"
     assert c.resolve(None, info("Visual Studio Code"), None).name == "vscode"
     c.add("mine", client_info=("claude-code",))
     assert c.resolve(None, info("claude-code"), None).name == "mine"
+    # equal prefixes: the later add wins, whatever the names sort like
     d = _Clients()
-    d.add("code", client_info=("zed",))
-    d.add("cfg", client_info=("zed",), layer="config")
-    assert d.resolve(None, info("zed"), None).name == "code"
-    d.add("cfg2", client_info=("claude-code",), layer="config")
-    assert d.resolve(None, info("claude-code"), None).name == "cfg2"
+    d.add("zeta", client_info=("acme",))
+    d.add("alpha", client_info=("acme",))
+    assert d.resolve(None, info("acme-cli"), None).name == "alpha"
+    # and an added row that sorts before the built-in one still beats it
+    d.add("aaa", client_info=("claude-code",))
+    assert d.resolve(None, info("claude-code"), None).name == "aaa"
+
+
+def test_a_user_agent_tie_goes_to_the_later_add_over_a_built_in():
+    c = _Clients()
+    c.add("aaa", user_agent=("claude-code",))
+    assert c.resolve(values(user_agent="claude-code/1"), None, None).name == "aaa"
+    c.add("zzz", user_agent=("acme",))
+    c.add("bbb", user_agent=("acme",))
+    assert c.resolve(values(user_agent="acme/1"), None, None).name == "bbb"
+    d = _Clients()
+    d.add("aaa", user_agent=("node",))
+    assert d.resolve(values(user_agent="node"), None, None).name == "aaa"
+
+
+def test_raw_name_and_version_are_the_first_clientinfo_read():
+    c = _Clients().resolve(None, info("my-sdk", "9"), info("claude-code", "2"))
+    assert (c.name, c.source, c.raw_name, c.version) == ("claude", "session", "my-sdk", "9")
+
+
+def test_raw_name_and_version_are_cut_to_256():
+    c = _Clients().resolve(None, info("n" * 300, "v" * 300), None)
+    assert (len(c.raw_name), len(c.version)) == (256, 256)
 
 
 def test_adding_rows():

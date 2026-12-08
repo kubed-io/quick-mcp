@@ -30,13 +30,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `kubed.mcp.client.current()` and `Inject[Client]` name the calling client (`claude`, `codex`,
   `gemini`, `antigravity`, `vscode`, `cursor`) from an explicit `X-MCP-Client`, its `clientInfo`
   or its `User-Agent`.
-- The request's span carries `mcp.client.name`.
+- `Resolved.client`, the same `Client`, for an instructions fn.
+- The request's span carries `mcp.client.name`, `mcp.client.raw_name`, `mcp.client.version` and
+  `kubed.client.source`.
+- A `Go-http-client` or `node` User-Agent is guessed as `antigravity` or `gemini` (`source` is
+  `user_agent`), only when the request carried no `clientInfo` but a gateway's.
 - `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
 
 ### Changed
 
 - A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
   tools.
+- VS Code sending an explicit other name (`?client=foo`) no longer gets `resources off`.
 
 ## [0.11.0] - 2026-12-08
 

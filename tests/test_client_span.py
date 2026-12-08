@@ -117,6 +117,7 @@ async def test_the_initialize_and_a_resource_read_spans_carry_it_too(spans):
     assert initialize[0].attributes["mcp.client.name"] == "claude"
     (read,) = server_spans(spans, "resources/read")
     assert read.attributes["mcp.client.name"] == "claude"
+    assert read.attributes["kubed.client.source"] == "session"
 
 
 async def test_a_client_is_never_a_metric_label(metered):
@@ -134,15 +135,18 @@ def test_a_span_that_is_not_recording_costs_nothing(monkeypatch):
 
     from kubed.mcp.client import Client
 
+    calls = []
+
     class Quiet:
         def is_recording(self) -> bool:
             return False
 
         def set_attribute(self, *args) -> None:
-            raise AssertionError("set_attribute on a span not recording")
+            calls.append(args)  # _tag_span swallows a raise, so record instead
 
     monkeypatch.setattr(trace, "get_current_span", lambda *a, **k: Quiet())
     assert delivery._tag_span(Client(name="claude", source="request")) is None
+    assert calls == []
 
 
 def test_a_failing_span_is_swallowed(monkeypatch):

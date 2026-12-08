@@ -260,22 +260,13 @@ async def test_add_client_replaces_a_weak_user_agent_row():
         got = (await client.call_tool("who")).data
     assert got["name"] == "mine"
     other = server()
-    async with over_http(other, headers={"User-Agent": "Go-http-client/1.1"}) as client:
-        assert (await client.call_tool("who")).data["name"] == "antigravity"
-
-
-async def test_add_client_row_applies_to_delivery_for_a_known_name():
-    mcp = server()
-    mcp.add_client("mine", client_info=("claude-code",))
-
-    @mcp.delivery_default
-    def fn(info):
-        return None
-
+    # behind a gateway, whose own clientInfo is skipped, the built-in guess answers
     async with over_http(
-        mcp, client_info=Implementation(name="claude-code", version="1")
+        other,
+        client_info=Implementation(name="agentgateway", version="1"),
+        headers={"User-Agent": "Go-http-client/1.1"},
     ) as client:
-        assert (await client.call_tool("who")).data["name"] == "mine"
+        assert (await client.call_tool("who")).data["name"] == "antigravity"
 
 
 async def test_ignore_client_skips_a_proxy():

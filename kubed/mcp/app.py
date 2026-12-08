@@ -896,12 +896,13 @@ class QuickMCP:
         ``client_info`` are prefixes of the ``clientInfo`` name it sends, matched
         case-sensitively; ``user_agent`` are products of its ``User-Agent``, matched
         whole and case-insensitively. A row added here beats the built-in ones, the
-        weak ``Go-http-client`` and ``node`` rows included, when it matches as long or
-        longer. A ``name`` that is not a token, or an entry that is not a non-empty
-        string, is a ``ValueError`` and adds nothing.
+        ``Go-http-client`` and ``node`` guesses included, when it matches as long or
+        longer, and of two added rows the later wins a tie. A ``name`` that is not a
+        token, or an entry that is not a non-empty string, is a ``ValueError`` and
+        adds nothing.
         """
         self._resolver.clients.add(
-            name, client_info=client_info, user_agent=user_agent, layer="code"
+            name, client_info=client_info, user_agent=user_agent
         )
 
     def ignore_client(self, *names: str) -> None:
@@ -910,7 +911,7 @@ class QuickMCP:
         ``agentgateway``. A blank or non-string name is a ``ValueError`` and adds
         nothing.
         """
-        self._resolver.clients.ignore(*names, layer="code")
+        self._resolver.clients.ignore(*names)
 
     def instructions(self, fn: Instructions) -> Instructions:
         """Sets the server's instructions, and returns ``fn``, so it works as a

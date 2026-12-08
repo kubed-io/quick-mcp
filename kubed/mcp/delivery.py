@@ -711,12 +711,13 @@ class _ResolveScope(Middleware):
             return await call_next(context)
         # The handshake's session has no id yet: it would warn under no session, and
         # again under the one it opens, so it resolves without warning.
+        heard = _client_infos(context)
         resolved = self._resolver.resolve(
             request_values(),
-            _client_info(context),
+            next((i for i in heard if i is not None), None),
             _extensions(context),
             warn=context.method != "initialize",
-            heard=_client_infos(context),
+            heard=heard,
         )
         _tag_span(resolved.client)
         token = _RESOLVED.set((self._resolver, resolved))
@@ -776,11 +777,12 @@ def _resolved() -> Resolved:
             served = getattr(get_http_request().app.state, "fastmcp_server", None)
             if served is not None:
                 resolver = _RESOLVERS.get(served, _BARE)
+    heard = _client_infos(None)
     return resolver.resolve(
         request_values(),
-        _client_info(None),
+        next((i for i in heard if i is not None), None),
         _extensions(None),
-        heard=_client_infos(None),
+        heard=heard,
     )
 
 

@@ -19,9 +19,6 @@ _TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 _USER_AGENT_MAX = 256
 _WARN_MAX = 64
 
-# Layers, lowest first: a tie between rows goes to the higher one.
-_LAYERS = {"builtin": 0, "config": 1, "code": 2}
-
 
 @dataclass(frozen=True)
 class Client:
@@ -39,15 +36,17 @@ class _Row:
     name: str
     client_info: tuple[str, ...] = ()
     user_agent: tuple[str, ...] = ()
+    # User-Agent products that answer only when no clientInfo was read (CLT-7)
+    guesses: tuple[str, ...] = ()
 
 
 # CLT-7. Go-http-client and node name a language's HTTP library, not a client: they
-# are guesses, and only ever answer at the user_agent step.
+# are guesses, and answer only at the user_agent step, when no clientInfo was read.
 _BUILTIN_ROWS = (
     _Row("claude", ("claude-code",), ("claude-code",)),
-    _Row("antigravity", ("antigravity-client",), ("go-http-client",)),
+    _Row("antigravity", ("antigravity-client",), guesses=("go-http-client",)),
     _Row("codex", ("codex-mcp-client",), ("codex-mcp-client",)),
-    _Row("gemini", ("gemini-cli-mcp-client",), ("node",)),
+    _Row("gemini", ("gemini-cli-mcp-client",), guesses=("node",)),
     _Row("vscode", ("Visual Studio Code",)),
     _Row("cursor", ("cursor-vscode",)),
 )
@@ -64,12 +63,14 @@ def _names(what: str, value: object) -> tuple[str, ...]:
 
 
 def _read(info: Any) -> tuple[str, str | None] | None:
-    """(name, version) of a ``clientInfo``, or None when it is not one."""
+    """(name, version) of a ``clientInfo``, cut to 256, or None when it is not one."""
     name = getattr(info, "name", None)
     if not isinstance(name, str) or not name:
         return None
     version = getattr(info, "version", None)
-    return name, version if isinstance(version, str) and version else None
+    if not isinstance(version, str) or not version:
+        version = None
+    return name[:_USER_AGENT_MAX], version[:_USER_AGENT_MAX] if version else None
 
 
 class _Clients:
@@ -82,7 +83,7 @@ class _Clients:
         self._header_names = ([f"{header_prefix}-Client"] if header_prefix else []) + [
             "X-MCP-Client"
         ]
-        self._rows: list[tuple[int, _Row]] = [(0, row) for row in _BUILTIN_ROWS]
+        self._rows: list[_Row] = list(_BUILTIN_ROWS)  # later rows win a tie
         self._ignored: list[str] = list(_BUILTIN_IGNORED)
 
     def add(
@@ -91,23 +92,18 @@ class _Clients:
         *,
         client_info: Sequence[str] = (),
         user_agent: Sequence[str] = (),
-        layer: str = "code",
     ) -> None:
         """Add a row (CLT-9); a ``ValueError`` adds nothing."""
-        if layer not in _LAYERS:
-            raise ValueError(f"layer must be 'config' or 'code', not {layer!r}")
         if not isinstance(name, str) or not _TOKEN.fullmatch(name):
             raise ValueError(
                 f"client name {name!r} is not a token (a-z, 0-9, '.', '_', '-')"
             )
         prefixes = _names("client_info", client_info)
         products = tuple(p.lower() for p in _names("user_agent", user_agent))
-        self._rows.append((_LAYERS[layer], _Row(name, prefixes, products)))
+        self._rows.append(_Row(name, prefixes, products))
 
-    def ignore(self, *names: str, layer: str = "code") -> None:
+    def ignore(self, *names: str) -> None:
         """Skip a gateway's own ``clientInfo`` names (CLT-6)."""
-        if layer not in _LAYERS:
-            raise ValueError(f"layer must be 'config' or 'code', not {layer!r}")
         self._ignored.extend(_names("names", names))
 
     def resolve(
@@ -141,7 +137,8 @@ class _Clients:
                     break
             else:
                 product = self._product(agent)
-                matched = self._by_product(product[0]) if product else None
+                guess = raw_name is None
+                matched = self._by_product(product[0], guess) if product else None
                 if matched is not None:
                     name, source = matched, "user_agent"
                     if version is None and product is not None:
@@ -158,25 +155,23 @@ class _Clients:
             return None
         return read
 
-    def _best(self, rows: Sequence[tuple[int, int, str]]) -> str | None:
-        return max(rows)[2] if rows else None
-
     def _by_client_info(self, name: str) -> str | None:
         hits = [
-            (len(prefix), layer, row.name)
-            for layer, row in self._rows
+            (len(prefix), seq, row.name)
+            for seq, row in enumerate(self._rows)
             for prefix in row.client_info
             if name.startswith(prefix)
         ]
-        return self._best(hits)
+        return max(hits)[2] if hits else None
 
-    def _by_product(self, product: str) -> str | None:
+    def _by_product(self, product: str, guess: bool) -> str | None:
+        """The row for a product; ``guess`` lets the weak built-in products answer."""
         hits = [
-            (0, layer, row.name)
-            for layer, row in self._rows
-            if product in row.user_agent
+            (seq, row.name)
+            for seq, row in enumerate(self._rows)
+            if product in row.user_agent or (guess and product in row.guesses)
         ]
-        return self._best(hits)
+        return max(hits)[1] if hits else None
 
     @staticmethod
     def _product(agent: str | None) -> tuple[str, str | None] | None:
