@@ -284,8 +284,7 @@ async def test_a_value_comes_from_the_query_too():
 
 
 async def test_only_the_collections_are_listed():
-    # No template is listed yet (RES-9, #180's later task); the items are found by
-    # their collections.
+    # The templates are listed beside them (RES-9).
     _, mcp = served()
     async with over_http(mcp, headers=RED) as client:
         rows = await client.list_resources()
@@ -293,7 +292,12 @@ async def test_only_the_collections_are_listed():
             ("a2a://agents", "inode/directory"),
             ("a2a://inbox", "inode/directory"),
         ]
-        assert await client.list_resource_templates() == []
+        templates = await client.list_resource_templates()
+        assert [t.uriTemplate for t in templates] == [
+            "a2a://agents/{namespace}/{name}",
+            "a2a://tasks/{task_id}",
+            "a2a://inbox/{message_id}",
+        ]
 
 
 async def test_the_agents_are_a_folder():

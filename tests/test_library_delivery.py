@@ -207,3 +207,65 @@ async def test_a_server_with_no_library_lists_as_before(tmp_path):
     async with Client(mcp.server) as client:
         uris = [r["uri"] for r in wire(await client.list_resources())]
     assert uris == ["skill://lib/guide/SKILL.md"]
+
+
+MAIL_TEMPLATES = [
+    {
+        "uriTemplate": "mail://inbox/{message_id}",
+        "name": "message",
+        "description": "One message.",
+        "mimeType": "application/json",
+    },
+    {
+        "uriTemplate": "mail://{owner}/files",
+        "name": "files",
+        "description": "An owner's files.",
+        "mimeType": "inode/directory",
+    },
+    {
+        "uriTemplate": "mail://{owner}/files/{path*}",
+        "name": "file",
+        "description": "A file.",
+    },
+]
+POST_TEMPLATES = [{"uriTemplate": "post://box/{n}", "name": "letter"}]
+
+
+async def test_templates_list_shows_each_listed_node_with_a_variable():
+    _, mcp = mailed(Post())
+    async with Client(mcp.server) as client:
+        got = wire(await client.list_resource_templates())
+    assert got == MAIL_TEMPLATES + POST_TEMPLATES
+
+
+async def test_an_undeclared_media_type_is_not_listed_as_text():
+    _, mcp = mailed()
+    async with Client(mcp.server) as client:
+        rows = wire(await client.list_resources())
+        templates = wire(await client.list_resource_templates())
+        message = (await client.read_resource("mail://inbox/a"))[0]
+        file = (await client.read_resource("mail://alice/files/a.md"))[0]
+    count = next(r for r in rows if r["uri"] == "mail://inbox/_count")
+    path = next(t for t in templates if t["uriTemplate"].endswith("{path*}"))
+    assert "mimeType" not in count
+    assert "mimeType" not in path
+    assert message.mimeType == "application/json"
+    assert file.mimeType == "text/plain"
+
+
+async def test_every_listed_template_reads():
+    _, mcp = mailed()
+    async with Client(mcp.server) as client:
+        message = await client.read_resource("mail://inbox/a")
+        file = await client.read_resource("mail://alice/files/docs/b.md")
+        index = await client.read_resource("mail://alice/files/_index.md")
+    assert json.loads(message[0].text) == {"id": "a"}
+    assert file[0].text == "docs/b.md"
+    assert "a.md" in index[0].text
+
+
+async def test_templates_stay_plain_under_a_prefix():
+    _, mcp = mailed(Post())
+    async with over_http(mcp, header="kb+", headers=OFF) as client:
+        got = wire(await client.list_resource_templates())
+    assert got == MAIL_TEMPLATES + POST_TEMPLATES

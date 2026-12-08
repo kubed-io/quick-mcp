@@ -378,14 +378,17 @@ async def test_the_hook_may_be_sync_or_async():
         assert (await read(client, "mixed://m/async/1")).text == "async 1"
 
 
-async def test_a_library_lists_its_rows_and_no_template_yet():
+async def test_a_library_lists_its_rows_and_templates():
     async with Client(served(Notes()).server) as client:
         rows = await client.list_resources()
         assert [(str(r.uri), r.mime_type) for r in rows] == [
             ("notes://notes", "inode/directory"),
             ("notes://notes/_next", None),
         ]
-        assert await client.list_resource_templates() == []
+        templates = await client.list_resource_templates()
+        assert [(t.uriTemplate, t.name) for t in templates] == [
+            ("notes://notes/{note_id}", "note")
+        ]
     plain = QuickMCP("t")
     assert not any(
         type(p).__name__ == "LibraryProvider" for p in plain.server.providers

@@ -326,12 +326,24 @@ class Libraries:
     def listing(self) -> Listing:
         """The rows of every library, in the order added and then declared: each
         listed node with no variable, a collection, a special or a fixed item (Decided
-        1). No hook runs, and the request's delivery inputs change nothing here. The
-        templates are Task 4's."""
+        1); and the template of each listed node with a variable, spelled as FastMCP
+        spells it (Decided 2). No hook runs, and the request's delivery inputs change
+        nothing here."""
         resources: list[mcp_types.Resource] = []
+        templates: list[mcp_types.ResourceTemplate] = []
         for cls, (scheme, _) in self._added.items():
             for node in describe(cls).nodes:
-                if node.variables or not node.listed:
+                if not node.listed:
+                    continue
+                if node.variables:
+                    templates.append(
+                        mcp_types.ResourceTemplate(
+                            uriTemplate=_template(scheme, node.path),
+                            name=node.name,
+                            description=node.description,
+                            mimeType=_listed_mime(node),
+                        )
+                    )
                     continue
                 resources.append(
                     mcp_types.Resource(
@@ -341,7 +353,7 @@ class Libraries:
                         mimeType=_listed_mime(node),
                     )
                 )
-        return Listing(tuple(resources), ())
+        return Listing(tuple(resources), tuple(templates))
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -610,6 +622,23 @@ class _NodeTemplate(ResourceTemplate):
         return await self._libraries.read(self._cls, self._node, uri, params)
 
 
+class _RowTemplate(ResourceTemplate):
+    """A row of ``resources/templates/list``, listing-only like ``_Row``: the wire row
+    as declared, with no media type of its own invented (M-6)."""
+
+    _row: mcp_types.ResourceTemplate = PrivateAttr()
+
+    def to_mcp_template(self, **overrides: Any) -> mcp_types.ResourceTemplate:
+        if not overrides:
+            return self._row
+        data = self._row.model_dump(by_alias=True, exclude_none=True)
+        data.update(overrides)
+        return mcp_types.ResourceTemplate(**data)
+
+    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
+        raise _Miss(uri)
+
+
 class _IndexResource(Resource):
     """``_index.md`` or ``_index.json`` beside a collection, read through the registry:
     the collection's hook runs here and nowhere else."""
@@ -679,6 +708,26 @@ class LibraryProvider(Provider):
             row._row = each
             rows.append(row)
         return rows
+
+    async def _list_resource_templates(self) -> list[ResourceTemplate]:
+        """Every library's templates (RES-9, RES-10): listed nodes with a variable,
+        from declarations, no hook run."""
+        out = []
+        for each in self._libraries.listing().templates:
+            names = re.findall(r"\{(\w+)\*?\}", each.uriTemplate)
+            row = _RowTemplate(
+                uri_template=each.uriTemplate,
+                name=each.name,
+                description=each.description,
+                parameters={
+                    "type": "object",
+                    "properties": {v: {"type": "string"} for v in names},
+                    "required": names,
+                },
+            )
+            row._row = each
+            out.append(row)
+        return out
 
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
