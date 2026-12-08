@@ -252,8 +252,8 @@ async def test_an_undeclared_media_type_is_not_listed_as_text():
     path = next(t for t in templates if t["uriTemplate"].endswith("{path*}"))
     assert "mimeType" not in count
     assert "mimeType" not in path
-    assert message.mimeType == "application/json"
-    assert file.mimeType == "text/plain"
+    assert message.mime_type == "application/json"
+    assert file.mime_type == "text/plain"
 
 
 async def test_every_listed_template_reads():
@@ -457,4 +457,98 @@ async def test_a_library_added_while_connected_completes():
     async with Client(mcp.server) as client:
         mcp.add_library(Mail())
         got = await complete(client, INBOX, "message_id")
+    assert got.values == ["a", "b"]
+
+
+async def test_a_disabled_template_completes_nothing():
+    mail, mcp = mailed()
+    mcp.server.disable(components={"template"})
+    async with Client(mcp.server) as client:
+        assert await client.list_resource_templates() == []
+        got = await complete(client, INBOX, "message_id")
+    assert got.values == []
+    assert mail.calls == []
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_an_outer_auth_middleware_empties_a_completion(mode):
+    from fastmcp.server.middleware.authorization import AuthMiddleware
+
+    mcp = QuickMCP("t")
+    mcp.server.add_middleware(AuthMiddleware(auth=lambda ctx: False))
+    mcp.add_library(Mail())
+    async with over_http(mcp, mode=mode) as client:
+        got = await complete(client, INBOX, "message_id")
+    assert got.values == []
+
+
+async def test_a_transform_reaches_the_templates_as_it_reaches_the_rows():
+    from fastmcp.server.transforms import Namespace
+
+    _, mcp = mailed()
+    mcp.server.add_transform(Namespace("x"))
+    async with Client(mcp.server) as client:
+        rows = [str(r.uri) for r in await client.list_resources()]
+        templates = [t.uri_template for t in await client.list_resource_templates()]
+    assert "mail://x/inbox" in rows
+    assert "mail://x/inbox/{message_id}" in templates
+    assert "mail://inbox/{message_id}" not in templates
+
+
+class Roster(Library):
+    scheme = "roster"
+
+    @collection("agents")
+    def agents(self, caller):
+        return [
+            Entry("agents/ns/alpha"),
+            Entry("agents/other/alpha"),
+            Entry("agents/other/beta"),
+            Entry("agents/ns/_raw"),
+        ]
+
+    @item("agents/{namespace}/{name}")
+    def agent(self, caller, namespace, name):
+        return name
+
+    @special("agents/{namespace}/_raw", description="Raw.")
+    def raw(self, caller, namespace):
+        return namespace
+
+
+ROSTER = "roster://agents/{namespace}/{name}"
+
+
+async def test_completion_skips_rows_that_disagree_with_the_context():
+    mcp = QuickMCP("t")
+    mcp.add_library(Roster())
+    async with Client(mcp.server) as client:
+        ns = await complete(client, ROSTER, "name", "", {"namespace": "ns"})
+        other = await complete(client, ROSTER, "name", "", {"namespace": "other"})
+    assert ns.values == ["alpha"]
+    assert other.values == ["alpha", "beta"]
+
+
+async def test_completion_returns_a_repeated_value_once():
+    mcp = QuickMCP("t")
+    mcp.add_library(Roster())
+    async with Client(mcp.server) as client:
+        got = await complete(client, ROSTER, "name")
+    assert got.values == ["alpha", "beta"]
+
+
+async def test_completion_ignores_rows_of_another_templated_node():
+    mcp = QuickMCP("t")
+    mcp.add_library(Roster())
+    async with Client(mcp.server) as client:
+        got = await complete(client, ROSTER, "name", "_")
+    assert got.values == []
+
+
+async def test_an_uppercase_scheme_completes_as_it_reads():
+    _, mcp = mailed()
+    async with Client(mcp.server) as client:
+        read = await client.read_resource("MAIL://inbox/a")
+        got = await complete(client, "MAIL://inbox/{message_id}", "message_id")
+    assert read
     assert got.values == ["a", "b"]

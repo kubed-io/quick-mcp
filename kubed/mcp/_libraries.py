@@ -180,6 +180,14 @@ class _Complete(Middleware):
         uri = _take(ref["uri"], _resolved().prefix, tuple(sorted(libraries.schemes)))
         given = message.get("context")
         arguments = given.get("arguments") if isinstance(given, Mapping) else None
+        scheme = _scheme_of(uri)
+        if scheme is not None and scheme in libraries.schemes:
+            # What the listing hides, completion hides (as FastMCP's own handler does).
+            target = await context.fastmcp_context.fastmcp._completion_target(
+                "ref/resource", _lowered(uri)
+            )
+            if target is None:
+                return _completed([])
         values = await libraries.complete(
             uri,
             str(argument.get("name", "")),
@@ -188,7 +196,22 @@ class _Complete(Middleware):
         )
         if values is None:
             return await call_next(context)
-        return mcp_types.CompleteResult(completion=normalize_completion(values))
+        return _completed(values)
+
+
+def _completed(values: list[str]) -> dict:
+    """The completion as the dict the SDK's runner hands back for FastMCP's own, so an
+    outer ``AuthMiddleware`` can empty it."""
+    return mcp_types.CompleteResult(completion=normalize_completion(values)).model_dump(
+        by_alias=True, mode="json", exclude_none=True
+    )
+
+
+def _lowered(uri: str) -> str:
+    """``uri`` stripped, with its scheme in lowercase as the listing spells it."""
+    uri = uri.strip()
+    scheme = _scheme_of(uri)
+    return uri if scheme is None else scheme + uri[len(scheme) :]
 
 
 def _no_completion(ref: Any, argument: Any, context: Any) -> None:
@@ -423,19 +446,19 @@ class Libraries:
         found = [cls for cls, (taken, _) in self._added.items() if taken == scheme]
         if not found:
             return None
-        node = None
-        shape = None
-        for cls in found:
-            shape = describe(cls)
-            for each in shape.nodes:
-                if (
-                    each.listed
-                    and each.variables
-                    and _template(scheme, each.path) == uri.strip()
-                ):
-                    node = each
-                    break
-        if node is None or shape is None or argument not in node.variables:
+        # A scheme belongs to one library, so its class is the only one to look in.
+        shape = describe(found[0])
+        node = next(
+            (
+                each
+                for each in shape.nodes
+                if each.listed
+                and each.variables
+                and _template(scheme, each.path) == _lowered(uri)
+            ),
+            None,
+        )
+        if node is None or argument not in node.variables:
             return []
         above = shape._nearest(node)
         if above is None or any(name not in context for name in above.variables):
@@ -707,11 +730,18 @@ class _Row(Resource):
     _row: mcp_types.Resource = PrivateAttr()
 
     def to_mcp_resource(self, **overrides: Any) -> mcp_types.Resource:
-        if not overrides:
-            return self._row
-        data = self._row.model_dump(by_alias=True, exclude_none=True)
+        # From self, so a transform's change (a namespace, a name) reaches the row; the
+        # media type is the one rule kept from the declaration (M-6).
+        data = {
+            "uri": str(self.uri),
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "mimeType": self._row.mime_type,
+            "meta": self.meta,
+        }
         data.update(overrides)
-        return mcp_types.Resource(**data)
+        return mcp_types.Resource(**{k: v for k, v in data.items() if v is not None})
 
     async def _read(self) -> ResourceResult:
         raise _Miss(str(self.uri))
@@ -735,11 +765,18 @@ class _RowTemplate(ResourceTemplate):
     _row: mcp_types.ResourceTemplate = PrivateAttr()
 
     def to_mcp_template(self, **overrides: Any) -> mcp_types.ResourceTemplate:
-        if not overrides:
-            return self._row
-        data = self._row.model_dump(by_alias=True, exclude_none=True)
+        data = {
+            "uriTemplate": self.uri_template,
+            "name": self.name,
+            "title": self.title,
+            "description": self.description,
+            "mimeType": self._row.mime_type,
+            "meta": self.meta,
+        }
         data.update(overrides)
-        return mcp_types.ResourceTemplate(**data)
+        return mcp_types.ResourceTemplate(
+            **{k: v for k, v in data.items() if v is not None}
+        )
 
     async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
         raise _Miss(uri)
@@ -820,9 +857,9 @@ class LibraryProvider(Provider):
         from declarations, no hook run."""
         out = []
         for each in self._libraries.listing().templates:
-            names = re.findall(r"\{(\w+)\*?\}", each.uriTemplate)
+            names = re.findall(r"\{(\w+)\*?\}", each.uri_template)
             row = _RowTemplate(
-                uri_template=each.uriTemplate,
+                uri_template=each.uri_template,
                 name=each.name,
                 description=each.description,
                 parameters={

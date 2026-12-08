@@ -307,3 +307,9 @@ def test_a_stale_resources_page_is_listed(tmp_path, capsys):
     capsys.readouterr()
     assert main([*argv, "--check"]) == 1
     assert "Resources.md" in capsys.readouterr().err
+
+
+def test_an_anchor_keeps_no_punctuation_of_a_scheme():
+    from kubed.mcp.docs import _anchor
+
+    assert _anchor("a+b.c") == "abc"

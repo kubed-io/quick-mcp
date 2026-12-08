@@ -298,9 +298,6 @@ def _endpoints_page(document: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
-_KINDS = {"collection": "collection", "item": "item", "special": "special"}
-
-
 def _resources_page(mcp: QuickMCP) -> str:
     """Every library's nodes as declared: a page documents, it does not list, so an
     unlisted special shows, marked. The docstring is the class's own, never a base's."""
@@ -336,7 +333,7 @@ def _resources_page(mcp: QuickMCP) -> str:
             out += [doc, ""]
         rows = []
         for node in shape.nodes:
-            kind = _KINDS[node.kind]
+            kind = node.kind
             if not node.listed:
                 kind += ", unlisted"
             mime = _listed_mime(node)

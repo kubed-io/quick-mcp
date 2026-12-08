@@ -293,7 +293,7 @@ async def test_only_the_collections_are_listed():
             ("a2a://inbox", "inode/directory"),
         ]
         templates = await client.list_resource_templates()
-        assert [t.uriTemplate for t in templates] == [
+        assert [t.uri_template for t in templates] == [
             "a2a://agents/{namespace}/{name}",
             "a2a://tasks/{task_id}",
             "a2a://inbox/{message_id}",
@@ -392,13 +392,13 @@ async def test_hotline_lists_and_completes_for_its_caller():
             ("a2a://agents", "inode/directory"),
             ("a2a://inbox", "inode/directory"),
         ]
-        assert [t.uriTemplate for t in templates] == [
+        assert [t.uri_template for t in templates] == [
             "a2a://agents/{namespace}/{name}",
             "a2a://tasks/{task_id}",
             "a2a://inbox/{message_id}",
         ]
         assert not [r for r in rows if "_next" in str(r.uri)]
-        assert not [t for t in templates if "_next" in t.uriTemplate]
+        assert not [t for t in templates if "_next" in t.uri_template]
         agent = "a2a://agents/{namespace}/{name}"
         got = await complete(client, agent, "name", "", {"namespace": "ns"})
         assert got.values == ["alpha"]
