@@ -795,18 +795,21 @@ def _reserved(uri: object) -> bool:
     return bool(sep) and scheme.lower() in _FILE_KINDS
 
 
-def _own_reserved(server: FastMCP) -> str | None:
-    """The URI or URI template of the server's first own resource or template under a
-    reserved scheme, or None (PLUG-72). Read synchronously: ``add_plugin`` is sync,
-    and is called inside running event loops."""
+def _own_resource(
+    server: FastMCP, matches: Callable[[str], bool], rule: str
+) -> str | None:
+    """The URI or URI template of the server's first own resource or template whose
+    string ``matches``, or None. Read synchronously: ``add_plugin`` and ``add_library``
+    are sync, and are called inside running event loops. Without a store to read it
+    warns that the server's own resources are not checked against ``rule``."""
     # FastMCP lists a provider's components only by awaiting, and has no public sync
     # read. This is the one place quick-mcp touches LocalProvider's private store.
     components = getattr(server.local_provider, "_components", None)
     if components is None:
         log.warning(
             "FastMCP's LocalProvider has no _components: the server's own resources "
-            "are not checked against %s (PLUG-72)",
-            _RESERVED_TEXT,
+            "are not checked against %s",
+            rule,
         )
         return None
     for component in components.values():
@@ -816,9 +819,15 @@ def _own_reserved(server: FastMCP) -> str | None:
             uri = component.uri_template
         else:
             continue
-        if _reserved(uri):
+        if matches(uri):
             return uri
     return None
+
+
+def _own_reserved(server: FastMCP) -> str | None:
+    """The URI or URI template of the server's first own resource or template under a
+    reserved scheme, or None (PLUG-72)."""
+    return _own_resource(server, _reserved, f"{_RESERVED_TEXT} (PLUG-72)")
 
 
 def _own_tool(server: FastMCP) -> str | None:
