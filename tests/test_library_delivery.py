@@ -538,11 +538,26 @@ async def test_completion_returns_a_repeated_value_once():
 
 
 async def test_completion_ignores_rows_of_another_templated_node():
+    class Shelf(Library):
+        scheme = "shelf"
+
+        @collection("books")
+        def books(self, caller):
+            return [Entry("books/a"), Entry("books/b/_raw")]
+
+        @item("books/{title}")
+        def book(self, caller, title):
+            return title
+
+        @special("books/{title}/_raw")
+        def raw(self, caller, title):
+            return title
+
     mcp = QuickMCP("t")
-    mcp.add_library(Roster())
+    mcp.add_library(Shelf())
     async with Client(mcp.server) as client:
-        got = await complete(client, ROSTER, "name", "_")
-    assert got.values == []
+        got = await complete(client, "shelf://books/{title}", "title")
+    assert got.values == ["a"]
 
 
 async def test_an_uppercase_scheme_completes_as_it_reads():
