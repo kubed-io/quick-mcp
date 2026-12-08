@@ -65,13 +65,16 @@ def _current_server() -> FastMCP | None:
 def _writer(prefix: str, schemes: tuple[str, ...]) -> re.Pattern[str]:
     """The pattern ``_write`` finds an address to write by, for ``prefix``."""
     target = _target(prefix)
+    never = "(?!)"  # an alternative for a scheme ``schemes`` lacks: matches nothing
     kept = "|".join(re.escape(s) for s in schemes if s != "skill")
+    kept = rf"(?=(?:{kept})://)" if kept else never
+    skill = "skill" in schemes
     return re.compile(
         r"(?<![A-Za-z0-9+.-])(?:"
-        rf"(?P<old>{re.escape(prefix)}skill://)"
-        rf"|(?P<kept>{re.escape(prefix)})(?=(?:{kept})://)"
-        rf"|(?P<skill>skill://)(?!{re.escape(target)}/)"
-        rf"|(?=(?:{kept})://)"
+        rf"(?P<old>{re.escape(prefix) + 'skill://' if skill else never})"
+        rf"|(?P<kept>{re.escape(prefix)}){kept}"
+        rf"|(?P<skill>{'skill://' if skill else never})(?!{re.escape(target)}/)"
+        rf"|{kept}"
         ")"
     )
 

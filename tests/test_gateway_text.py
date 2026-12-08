@@ -314,6 +314,13 @@ def test_a_library_scheme_takes_the_plus_form(text, expected):  # GW-13
     assert _write(expected, "kb+", LIB) == expected
 
 
+def test_only_the_schemes_given_are_written():
+    # a library-only list leaves a plugin's skill:// alone, an empty one writes nothing
+    got = _write("skill://x kb+skill://y mail://a", "kb+", ("mail",))
+    assert got == "skill://x kb+skill://y kb+mail://a"
+    assert _write("a ://x skill://y", "kb+", ()) == "a ://x skill://y"
+
+
 def test_without_the_library_its_scheme_is_text():
     assert _write("mail://a", "kb+", SCHEMES) == "mail://a"
     text = "mail://a"

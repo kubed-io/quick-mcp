@@ -7,11 +7,12 @@ import base64
 import json
 
 import pytest
-from fastmcp import FastMCP
+from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.resources import Resource
 from fastmcp.server.providers import Provider
-from gateway_server import over_http
+from fastmcp_tasks.client import call_tool_task
+from gateway_server import kit, over_http
 from mcp_types import ResourceLink, TextContent
 from plugin_server import write
 from pydantic import ValidationError
@@ -21,7 +22,13 @@ from test_handshake import MODES
 import kubed.mcp.plugins
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _WriteThePrefix
-from kubed.mcp.gateway import SCHEMES, _schemes_of, prefixed, unprefixed
+from kubed.mcp.gateway import (
+    SCHEMES,
+    _current_server,
+    _schemes_of,
+    prefixed,
+    unprefixed,
+)
 from kubed.mcp.protocol import MCPError
 from kubed.mcp.resources import (
     Entry,
@@ -31,6 +38,7 @@ from kubed.mcp.resources import (
     resource_link,
     special,
 )
+from kubed.mcp.tasks import TasksComponent
 
 pytestmark = pytest.mark.unit
 
@@ -110,6 +118,36 @@ async def test_the_public_helpers_know_the_requests_server():
     assert seen == ["kb+mail://inbox/a", "mail://inbox/a"]
     assert prefixed("mail://inbox/a", "kb+") == "mail://inbox/a"
     assert unprefixed("kb+mail://inbox/a", "kb+") == "kb+mail://inbox/a"
+
+
+async def test_the_current_server_is_found_by_the_context():
+    _, mcp = mailed()
+    seen: list = []
+
+    @mcp.tool
+    def probe() -> str:
+        seen.append(_current_server())
+        return "ok"
+
+    async with Client(mcp.server) as client:  # in memory: a context, no HTTP request
+        await client.call_tool("probe", {})
+    assert seen == [mcp.server]
+
+
+async def test_the_current_server_is_found_by_the_request_with_no_context(tmp_path):
+    mcp = kit(tmp_path)
+    mcp.add_library(Mail())
+    seen: list[str] = []
+
+    def probe(site, text):  # runs in a build made at the read seam: no FastMCP context
+        seen.append(prefixed("mail://inbox/a", "kb+"))
+        return text
+
+    mcp.add_rewriter(probe)
+    async with over_http(mcp, header="kb+") as client:
+        await client.read_resource("skill://lib/guide/SKILL.md")
+    assert seen
+    assert set(seen) == {"kb+mail://inbox/a"}
 
 
 # ---- incoming addresses (GW-4, RES-13) ---------------------------------------------
@@ -365,6 +403,11 @@ def toolful() -> QuickMCP:
         return "see mail://inbox/a and skill://lib/guide/SKILL.md"
 
     @mcp.tool
+    def lookalikes() -> str:
+        """Addresses that are not the library's."""
+        return "xmail://a n8n+mail://a a.mail://a mail://a"
+
+    @mcp.tool
     def link() -> list:
         """Links."""
         return [
@@ -396,6 +439,9 @@ async def test_a_tools_text_names_library_addresses_prefixed():
     async with over_http(mcp) as client:
         got = await client.call_tool("hint", {})
     assert got.content[0].text == "see mail://inbox/a and skill://lib/guide/SKILL.md"
+    async with over_http(mcp, header="kb+") as client:
+        got = await client.call_tool("lookalikes", {})
+    assert got.content[0].text == "xmail://a n8n+mail://a a.mail://a kb+mail://a"
 
 
 async def test_a_tools_resource_link_uri_is_prefixed():
@@ -404,6 +450,25 @@ async def test_a_tools_resource_link_uri_is_prefixed():
     link, text = got.content
     assert (str(link.uri), link.name) == ("kb+mail://inbox/a", "a")
     assert text.text == "kb+mail://inbox/a"
+
+
+def tasked() -> QuickMCP:
+    mcp = QuickMCP("t", components=[TasksComponent()], environ={})
+    mcp.add_library(Mail())
+
+    @mcp.tool(task=True)
+    async def answer() -> int:
+        return 42
+
+    return mcp
+
+
+async def test_a_task_tool_runs_behind_a_prefix():  # a CreateTaskResult passes the middleware
+    async with over_http(tasked(), header="kb+") as client:
+        task = await call_tool_task(client, "answer")
+        assert (await task.result()).data == 42
+    async with over_http(tasked(), header="kb+") as client:
+        assert (await client.call_tool("answer", {})).data == 42
 
 
 async def test_a_tools_structured_content_is_untouched():
@@ -573,7 +638,10 @@ def test_resource_link_off_a_request_is_plain():
 async def test_resource_link_writes_a_skill_address_in_the_skills_form():
     async with over_http(linking(), header="kb+") as client:
         link, _ = (await client.call_tool("guide", {})).content
-    assert str(link.uri) == "skill://kb/lib/guide/SKILL.md"
+    assert (str(link.uri), link.name) == (
+        "skill://kb/lib/guide/SKILL.md",
+        "lib/guide/SKILL.md",
+    )
 
 
 def test_resource_link_refuses_bad_annotations():
