@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Inbox.peek` lists a box's messages without taking them, and `Inbox.pending` lists the ids a reader holds.
+
 ## [0.11.0] - 2026-12-08
 
 ### Added
