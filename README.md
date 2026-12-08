@@ -5,7 +5,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![FastMCP](https://img.shields.io/badge/FastMCP-4-8a2be2)](https://gofastmcp.com/)
 
-> **Pre-release.** `QuickMCP`, its container, the facade over FastMCP and serving a Claude-format plugin are in.
+> **0.11.0.** Plugins and delivery, the gateway form, rules, config, the CLI, logging, OpenAPI and
+> health, docs generation, the store, bus and inbox, and tasks are in.
 
 ---
 
@@ -19,13 +20,14 @@ a server's plugins  ──▶  kubed-mcp  ──▶  FastMCP  ──▶  hosts
 
 ---
 
-## 🧱 What it will be
+## 🧱 What it is
 
 - **One way of serving plugins.** Skills, agents, commands and rules, the same way every time, whatever put them there.
 - **The protocol, handled.** Modes, directory reads and the [Skills extension](https://modelcontextprotocol.io/extensions/skills/overview), where FastMCP has no support of its own yet.
 - **Extension points.** Python entry points, found by name, so an implementation can live in another package.
+- **The plumbing around them.** Config from a file, env vars and flags; a store, bus, inbox and tasks on Redis or memory; probes, OpenAPI, generated reference pages, a CLI and one log format.
 
-It is built for [mcp-kb](https://github.com/kubed-io/mcp-kb) and [selenium-flow](https://github.com/kubed-io/selenium-flow), and open to anyone serving plugins over MCP.
+Built on it: [Hotline](https://github.com/kubed-io/hotline/wiki), [selenium-flow](https://github.com/kubed-io/selenium-flow/wiki) and [mcp-kb](https://github.com/kubed-io/mcp-kb/wiki). Open to anyone serving plugins over MCP. The [wiki](https://github.com/kubed-io/quick-mcp/wiki) is the manual.
 
 ---
 
@@ -49,7 +51,7 @@ mcp.add_plugin("plugin/")  # its skills, commands, agents and rules
 @mcp.tool
 async def navigate(url: str, grid: Inject[Grid]) -> dict: ...
 
-mcp.run()  # TRANSPORT, HOST, PORT and LOG_LEVEL, or --transport, --host, --port and --log-level
+mcp.run()  # TRANSPORT, HOST and PORT, or --transport, --host and --port
 ```
 
 Profiles cost CPU: the [Telemetry Guide](https://github.com/kubed-io/quick-mcp/wiki/Telemetry-Guide) says how much, and how to lower it.
