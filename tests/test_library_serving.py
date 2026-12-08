@@ -9,6 +9,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.server.middleware import Middleware
 from gateway_server import over_http
+from library_server import Notes, served
 from mcp.shared.exceptions import MCPError
 from plugin_server import ENTRY, copy
 from skill_server import BOTH, request
@@ -16,7 +17,6 @@ from skill_server import BOTH, request
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
 from kubed.mcp.resources import Entry, Library, NotFound, collection, item, special
-from tests.library_server import Notes, served
 
 pytestmark = pytest.mark.unit
 

@@ -6,11 +6,11 @@ import logging
 import weakref
 
 import pytest
+from library_server import Notes, served
 
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
 from kubed.mcp.resources import Library, LibraryError
-from tests.library_server import Notes, served
 
 pytestmark = pytest.mark.unit
 
