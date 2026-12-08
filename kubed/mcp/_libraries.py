@@ -180,6 +180,21 @@ class Folder:
     templates: list[dict]
 
 
+@dataclass(frozen=True)
+class Listing:
+    """What a server's libraries show in ``resources/list`` and
+    ``resources/templates/list``, made from their declarations alone (RES-9)."""
+
+    resources: tuple[mcp_types.Resource, ...]
+    templates: tuple[mcp_types.ResourceTemplate, ...]
+
+
+def _listed_mime(node: _Node) -> str | None:
+    """The media type a node is listed with: a folder for a collection, else the type
+    it declares, which is absent when it declares none."""
+    return INODE_DIRECTORY if node.kind == "collection" else node.mime_type
+
+
 class Libraries:
     """What a server's libraries are: added, checked and recorded. It serves no read."""
 
@@ -307,6 +322,26 @@ class Libraries:
                 AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
             )
         _name_the_index(server)
+
+    def listing(self) -> Listing:
+        """The rows of every library, in the order added and then declared: each
+        listed node with no variable, a collection, a special or a fixed item (Decided
+        1). No hook runs, and the request's delivery inputs change nothing here. The
+        templates are Task 4's."""
+        resources: list[mcp_types.Resource] = []
+        for cls, (scheme, _) in self._added.items():
+            for node in describe(cls).nodes:
+                if node.variables or not node.listed:
+                    continue
+                resources.append(
+                    mcp_types.Resource(
+                        uri=f"{scheme}://{node.path}",
+                        name=node.name,
+                        description=node.description,
+                        mimeType=_listed_mime(node),
+                    )
+                )
+        return Listing(tuple(resources), ())
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -547,6 +582,23 @@ class _NodeResource(Resource):
         return await self._libraries.read(self._cls, self._node, str(self.uri), None)
 
 
+class _Row(Resource):
+    """A row of ``resources/list``, listing-only: it is the wire row as declared, and a
+    read never reaches it, since FastMCP finds a resource through ``_get_resource``."""
+
+    _row: mcp_types.Resource = PrivateAttr()
+
+    def to_mcp_resource(self, **overrides: Any) -> mcp_types.Resource:
+        if not overrides:
+            return self._row
+        data = self._row.model_dump(by_alias=True, exclude_none=True)
+        data.update(overrides)
+        return mcp_types.Resource(**data)
+
+    async def _read(self) -> ResourceResult:
+        raise _Miss(str(self.uri))
+
+
 class _NodeTemplate(ResourceTemplate):
     """An item or special with variables, read through the registry."""
 
@@ -617,6 +669,16 @@ class LibraryProvider(Provider):
         """The rows of folder ``uri`` (``skills.Folders``), or None."""
         folder = await self._libraries.folder(uri)
         return None if folder is None else folder.rows
+
+    async def _list_resources(self) -> list[Resource]:
+        """Every library's rows (RES-9), from declarations: no hook runs, and the
+        request's inputs and the cap do not apply (DLV-8, DLV-17)."""
+        rows = []
+        for each in self._libraries.listing().resources:
+            row = _Row(uri=each.uri, name=each.name, description=each.description)
+            row._row = each
+            rows.append(row)
+        return rows
 
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None

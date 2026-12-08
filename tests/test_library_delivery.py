@@ -1,0 +1,209 @@
+"""A library's rows in the listings a client reads (RES-9, RES-10, DLV-6, DLV-8)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+from gateway_server import kit, over_http
+
+from kubed.mcp import QuickMCP
+from kubed.mcp.resources import Entry, Library, collection, item, special
+
+pytestmark = pytest.mark.unit
+
+OFF = {"X-MCP-Resources": "off"}
+
+
+class Mail(Library):
+    """The mail.
+
+    Read it all.
+    """
+
+    scheme = "mail"
+
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+        self.raising: Exception | None = None
+
+    @collection("inbox", description="The mail.")
+    def inbox(self, caller):
+        self.calls.append(("inbox",))
+        if self.raising is not None:
+            raise self.raising
+        return [
+            Entry("inbox/a", "a"),
+            Entry("inbox/b"),
+            Entry("inbox/_count"),
+            Entry("inbox/_next"),
+            Entry("inbox/a"),
+        ]
+
+    @item(
+        "inbox/{message_id}", description="One message.", mime_type="application/json"
+    )
+    def message(self, caller, message_id):
+        self.calls.append(("message", message_id))
+        return None if message_id == "zz" else {"id": message_id}
+
+    @special("inbox/_count", description="How many.")
+    def count(self, caller):
+        self.calls.append(("count",))
+        return "2"
+
+    @special("inbox/_next", description="Takes the next one.", listed=False)
+    def cursor(self, caller):
+        self.calls.append(("cursor",))
+
+    @collection("{owner}/files", description="An owner's files.")
+    def files(self, caller, owner):
+        self.calls.append(("files", owner))
+        if owner != "alice":
+            return None
+        return [Entry("alice/files/a.md"), Entry("alice/files/docs/b.md")]
+
+    @item("{owner}/files/{+path}", description="A file.")
+    def file(self, caller, owner, path):
+        self.calls.append(("file", owner, path))
+        return path
+
+    @special("{owner}/_next", listed=False)
+    def owner_next(self, caller, owner):
+        self.calls.append(("owner_next", owner))
+        return owner
+
+    @special("_status", description="The status.")
+    def status(self, caller):
+        self.calls.append(("status",))
+        return "ok"
+
+    @item("schema", description="The schema.", mime_type="application/schema+json")
+    def schema(self, caller):
+        self.calls.append(("schema",))
+        return {}
+
+
+class Post(Library):
+    scheme = "post"
+
+    @collection("box")
+    def box(self, caller):
+        return [Entry("box/1")]
+
+    @item("box/{n}")
+    def letter(self, caller, n):
+        return n
+
+
+def mailed(*more: Library) -> tuple[Mail, QuickMCP]:
+    mcp = QuickMCP("t")
+    mail = mcp.add_library(Mail())
+    for library in more:
+        mcp.add_library(library)
+    return mail, mcp
+
+
+def wire(rows) -> list[dict]:
+    """Resources and templates as the wire has them, less their ``_meta``."""
+    out = []
+    for row in rows:
+        dumped = row.model_dump(mode="json", by_alias=True, exclude_none=True)
+        dumped.pop("_meta", None)
+        out.append(dumped)
+    return out
+
+
+MAIL_ROWS = [
+    {
+        "uri": "mail://inbox",
+        "name": "inbox",
+        "description": "The mail.",
+        "mimeType": "inode/directory",
+    },
+    {"uri": "mail://inbox/_count", "name": "count", "description": "How many."},
+    {"uri": "mail://_status", "name": "status", "description": "The status."},
+    {
+        "uri": "mail://schema",
+        "name": "schema",
+        "description": "The schema.",
+        "mimeType": "application/schema+json",
+    },
+]
+POST_ROWS = [{"uri": "post://box", "name": "box", "mimeType": "inode/directory"}]
+
+
+async def test_resources_list_shows_collections_listed_specials_and_fixed_items():
+    _, mcp = mailed(Post())
+    async with Client(mcp.server) as client:
+        got = wire(await client.list_resources())
+    assert got == MAIL_ROWS + POST_ROWS
+
+
+async def test_listing_runs_no_hook():
+    mail, mcp = mailed()
+    async with over_http(mcp, headers=OFF) as client:
+        await client.list_resources()
+        await client.list_resource_templates()
+        await client.call_tool("list_resources", {})
+    assert mail.calls == []
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-MCP-Listed": "none"},
+        {"X-MCP-Via": "local"},
+        {"X-MCP-Via": "extension"},
+        {"X-MCP-Max": "1"},
+    ],
+)
+async def test_the_delivery_inputs_do_not_apply_to_a_library(headers):
+    _, mcp = mailed(Post())
+    async with over_http(mcp, headers=headers) as client:
+        rows = wire(await client.list_resources())
+    ours = [r for r in rows if r["uri"].startswith(("mail://", "post://"))]
+    assert ours == MAIL_ROWS + POST_ROWS
+
+
+async def test_the_cap_never_counts_a_library_row(tmp_path):
+    mcp = kit(tmp_path)
+    mcp.add_library(Mail())
+    async with over_http(mcp, headers={"X-MCP-Max": "1"}) as client:
+        uris = [r["uri"] for r in wire(await client.list_resources())]
+    assert uris == ["skill://lib/guide/SKILL.md"] + [r["uri"] for r in MAIL_ROWS]
+
+
+@pytest.mark.parametrize("prefix", [None, "kb+"])
+async def test_list_resources_lists_the_library_rows(prefix):
+    _, mcp = mailed()
+    lead = prefix or ""
+    async with over_http(mcp, header=prefix, headers=OFF) as client:
+        names = [tool.name for tool in await client.list_tools()]
+        got = await client.call_tool("list_resources", {})
+        plain = wire(await client.list_resources())
+    assert "list_resources" in names
+    rows = json.loads(got.content[0].text)["resources"]
+    assert [r["uri"] for r in rows] == [lead + r["uri"] for r in MAIL_ROWS]
+    assert [r["uri"] for r in plain] == [r["uri"] for r in MAIL_ROWS]
+
+
+async def test_every_row_reads_as_its_kind():
+    _, mcp = mailed()
+    async with over_http(mcp, headers=OFF) as client:
+        count = await client.call_tool("read_resource", {"uri": "mail://inbox/_count"})
+        schema = await client.call_tool("read_resource", {"uri": "mail://schema"})
+        with pytest.raises(ToolError) as folder:
+            await client.call_tool("read_resource", {"uri": "mail://inbox"})
+    assert count.content[0].text == "2"
+    assert json.loads(schema.content[0].text) == {}
+    assert "mail://inbox/_index.md" in str(folder.value)
+
+
+async def test_a_server_with_no_library_lists_as_before(tmp_path):
+    mcp = kit(tmp_path)
+    async with Client(mcp.server) as client:
+        uris = [r["uri"] for r in wire(await client.list_resources())]
+    assert uris == ["skill://lib/guide/SKILL.md"]

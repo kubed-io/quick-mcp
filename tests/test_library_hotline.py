@@ -283,10 +283,16 @@ async def test_a_value_comes_from_the_query_too():
         assert await read(client, "q://echo") == "from-query"
 
 
-async def test_nothing_is_listed():
+async def test_only_the_collections_are_listed():
+    # No template is listed yet (RES-9, #180's later task); the items are found by
+    # their collections.
     _, mcp = served()
     async with over_http(mcp, headers=RED) as client:
-        assert await client.list_resources() == []
+        rows = await client.list_resources()
+        assert [(r.uri, r.mime_type) for r in rows] == [
+            ("a2a://agents", "inode/directory"),
+            ("a2a://inbox", "inode/directory"),
+        ]
         assert await client.list_resource_templates() == []
 
 

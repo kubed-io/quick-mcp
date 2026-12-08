@@ -378,9 +378,13 @@ async def test_the_hook_may_be_sync_or_async():
         assert (await read(client, "mixed://m/async/1")).text == "async 1"
 
 
-async def test_nothing_is_listed_in_177():
+async def test_a_library_lists_its_rows_and_no_template_yet():
     async with Client(served(Notes()).server) as client:
-        assert await client.list_resources() == []
+        rows = await client.list_resources()
+        assert [(str(r.uri), r.mime_type) for r in rows] == [
+            ("notes://notes", "inode/directory"),
+            ("notes://notes/_next", None),
+        ]
         assert await client.list_resource_templates() == []
     plain = QuickMCP("t")
     assert not any(
@@ -475,7 +479,10 @@ async def test_a_server_with_only_a_library_serves_the_two_tools():
         listed = await client.call_tool("list_resources", {})
     assert not names & {"list_resources", "read_resource"}
     assert result.content[0].text == "note 8"
-    assert json.loads(listed.content[0].text) == {"resources": []}
+    assert [r["uri"] for r in json.loads(listed.content[0].text)["resources"]] == [
+        "notes://notes",
+        "notes://notes/_next",
+    ]
 
 
 WORDING = (
