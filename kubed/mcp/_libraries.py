@@ -265,6 +265,16 @@ class Libraries:
                 f"{name}, but {_serves_itself(name)}: remove the server's {name} "
                 "(DLV-7)"
             )
+        if not self._serving:
+            # Before the record: a library whose folders cannot be bound is refused
+            # whole, as the checks above refuse it.
+            try:
+                self._bind_folders(server, cls)
+            except ValueError as exc:
+                raise LibraryError(
+                    f"library {_who(cls)} is not added: {DIRECTORY_READ} cannot be "
+                    f"bound: {exc}"
+                ) from exc
         self._added[cls] = (scheme, source)
         if instance is not None:
             self._container.provide(cls, instance)
@@ -277,7 +287,6 @@ class Libraries:
             assert plugins is not None
             plugins.serve_tools()
             server.add_middleware(_WriteThePrefix(self))
-            self._bind_folders(server, cls)
 
     def _bind_folders(self, server: FastMCP, cls: type[Library]) -> None:
         """Bind ``resources/directory/read`` and name the index of a folder's miss,

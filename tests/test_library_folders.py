@@ -11,13 +11,21 @@ from fastmcp.server.middleware import Middleware
 from library_server import Notes, served
 from mcp.shared.exceptions import MCPError
 from plugin_server import copy
-from skill_server import read_directory
+from skill_server import ExtensionParams, read_directory
 
 from kubed.mcp import QuickMCP
 from kubed.mcp._libraries import _LIBRARIES
 from kubed.mcp.protocol import AdvertiseLegacyExtensions
-from kubed.mcp.resources import Entry, Library, NotFound, collection, item, special
-from kubed.mcp.skills import NameTheIndex
+from kubed.mcp.resources import (
+    Entry,
+    Library,
+    LibraryError,
+    NotFound,
+    collection,
+    item,
+    special,
+)
+from kubed.mcp.skills import DIRECTORY_READ, NameTheIndex
 
 pytestmark = pytest.mark.unit
 
@@ -497,6 +505,36 @@ async def test_a_refused_library_adds_no_extension():
         list(server.middleware),
         list(server.providers),
     ) == before
+
+
+def test_an_unbindable_library_adds_nothing():
+    # The server's directory read was bound by hand (#178's review): FastMCP refuses
+    # the library's extension, so the library is refused whole, as every other check
+    # refuses it, and the scheme stays free.
+    mcp = QuickMCP("t")
+    server = mcp.server
+
+    async def handler(ctx, params):
+        return {"resources": []}
+
+    server._mcp_server.add_request_handler(DIRECTORY_READ, ExtensionParams, handler)
+    before = (
+        list(server._extensions),
+        list(server.middleware),
+        list(server.providers),
+    )
+    cannot = r"library .*Box is not added: resources/directory/read cannot be bound: "
+    with pytest.raises(LibraryError, match=cannot):
+        mcp.add_library(Box())
+    assert mcp.libraries == ()
+    assert (
+        list(server._extensions),
+        list(server.middleware),
+        list(server.providers),
+    ) == before
+    with pytest.raises(LibraryError, match=cannot):
+        mcp.add_library(Box())
+    mcp.resource("box://x")(lambda: "x")
 
 
 @pytest.mark.parametrize("order", ["plugin first", "library first"])
