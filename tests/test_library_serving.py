@@ -386,7 +386,7 @@ async def test_a_library_lists_its_rows_and_templates():
             ("notes://notes/_next", None),
         ]
         templates = await client.list_resource_templates()
-        assert [(t.uriTemplate, t.name) for t in templates] == [
+        assert [(t.uri_template, t.name) for t in templates] == [
             ("notes://notes/{note_id}", "note")
         ]
     plain = QuickMCP("t")
