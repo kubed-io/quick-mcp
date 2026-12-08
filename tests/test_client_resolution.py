@@ -238,3 +238,70 @@ async def test_resolve_client_outside_a_call_is_refused():
 def test_a_resolved_built_by_hand_has_a_default_client():
     resolved = Resolved(resources="on", listed=frozenset(), via="mcp", prefix=None)
     assert resolved.client == Client()
+
+
+async def test_add_client_names_a_new_client_over_http():
+    mcp = server()
+    mcp.add_client("acme", client_info=("acme-",), user_agent=("acme-agent",))
+    async with over_http(
+        mcp, client_info=Implementation(name="acme-cli", version="2")
+    ) as client:
+        got = (await client.call_tool("who")).data
+    assert (got["name"], got["raw_name"]) == ("acme", "acme-cli")
+    async with over_http(mcp, headers={"User-Agent": "acme-agent/3"}) as client:
+        got = (await client.call_tool("who")).data
+    assert (got["name"], got["source"]) == ("acme", "user_agent")
+
+
+async def test_add_client_replaces_a_weak_user_agent_row():
+    mcp = server()
+    mcp.add_client("mine", user_agent=("go-http-client",))
+    async with over_http(mcp, headers={"User-Agent": "Go-http-client/1.1"}) as client:
+        got = (await client.call_tool("who")).data
+    assert got["name"] == "mine"
+    other = server()
+    async with over_http(other, headers={"User-Agent": "Go-http-client/1.1"}) as client:
+        assert (await client.call_tool("who")).data["name"] == "antigravity"
+
+
+async def test_add_client_row_applies_to_delivery_for_a_known_name():
+    mcp = server()
+    mcp.add_client("mine", client_info=("claude-code",))
+
+    @mcp.delivery_default
+    def fn(info):
+        return None
+
+    async with over_http(
+        mcp, client_info=Implementation(name="claude-code", version="1")
+    ) as client:
+        assert (await client.call_tool("who")).data["name"] == "mine"
+
+
+async def test_ignore_client_skips_a_proxy():
+    mcp = server()
+    mcp.ignore_client("my-proxy")
+    agent = "claude-code/2.1.337"
+    async with over_http(
+        mcp,
+        client_info=Implementation(name="my-proxy-1", version="1"),
+        headers={"User-Agent": agent},
+    ) as client:
+        got = (await client.call_tool("who")).data
+    assert (got["name"], got["source"], got["raw_name"]) == (
+        "claude",
+        "user_agent",
+        None,
+    )
+
+
+async def test_a_bad_row_is_a_valueerror_and_adds_nothing():
+    mcp = server()
+    with pytest.raises(ValueError):
+        mcp.add_client("Bad Name")
+    with pytest.raises(ValueError):
+        mcp.ignore_client("")
+    async with over_http(
+        mcp, client_info=Implementation(name="claude-code", version="1")
+    ) as client:
+        assert (await client.call_tool("who")).data["name"] == "claude"
