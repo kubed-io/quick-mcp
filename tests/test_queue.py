@@ -418,8 +418,9 @@ def _racy(engine):
 
     class Racy(Inbox):
         async def _group(self, client, key):
-            await super()._group(client, key)
+            made = await super()._group(client, key)
             await client.delete(key)
+            return made
 
     return Racy(engine, prefix=f"t{uuid4().hex[:12]}")
 
