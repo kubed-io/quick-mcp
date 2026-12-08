@@ -21,6 +21,7 @@ FACADES = (
     "kubed.mcp.bus",
     "kubed.mcp.queue",
     "kubed.mcp.request",
+    "kubed.mcp.resources",
     "kubed.mcp.skills",
     "kubed.mcp.openapi",
     "kubed.mcp.health",
@@ -96,6 +97,7 @@ SOURCES = {
     "kubed.mcp.bus": {},
     "kubed.mcp.queue": {},
     "kubed.mcp.redis": {},
+    "kubed.mcp.resources": {},
     "kubed.mcp.store": {"StoreSettings": "kubed.mcp._builtins"},
     "kubed.mcp.tasks": {"Docket": "docket"},
     "kubed.mcp.skills": {
@@ -150,6 +152,18 @@ OWN = {
     },
     "kubed.mcp.bus": {"Bus"},
     "kubed.mcp.queue": {"Inbox"},
+    "kubed.mcp.resources": {
+        "Caller",
+        "Entry",
+        "Library",
+        "LibraryError",
+        "NotFound",
+        "RESERVED_SCHEMES",
+        "collection",
+        "item",
+        "libraries_group",
+        "special",
+    },
     "kubed.mcp.redis": {"Redis", "RedisSettings"},
     "kubed.mcp.store": {
         "Engine",
@@ -353,6 +367,7 @@ def test_a_submodule_still_imports_from_the_package() -> None:
         ("kubed.mcp.bus", set(), {"_builtins", "store", "entrypoints"}),
         ("kubed.mcp.queue", set(), {"store", "entrypoints"}),
         ("kubed.mcp.entrypoints", set(), set()),
+        ("kubed.mcp.resources", set(), {"entrypoints"}),
     ],
 )
 def test_the_config_modules_import_only_pydantic_and_the_standard_library(
@@ -411,6 +426,25 @@ def test_importing_the_queue_loads_no_server_library() -> None:  # FAC-11
         "import sys\n"
         "import kubed.mcp.queue\n"
         "bad = [m for m in ('fastmcp', 'redis', 'burner_redis')\n"
+        "       if m in sys.modules]\n"
+        "assert not bad, bad"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def test_importing_the_resources_loads_no_server_library() -> None:  # FAC-11
+    code = (
+        "import sys\n"
+        "from kubed.mcp.resources import Library, collection, describe\n"
+        "class Notes(Library):\n"
+        "    scheme = 'notes'\n"
+        "    @collection('notes')\n"
+        "    def notes(self, caller): return []\n"
+        "describe(Notes)\n"
+        "bad = [m for m in ('fastmcp', 'mcp', 'mcp_types', 'redis', 'burner_redis')\n"
         "       if m in sys.modules]\n"
         "assert not bad, bad"
     )

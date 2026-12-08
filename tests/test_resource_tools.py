@@ -414,16 +414,16 @@ async def test_an_inner_read_after_serve_answers_from_the_outer_set(tmp_path):
 
 def reason(name: str) -> str:
     return (
-        f"the server has its own tool {name}, but a server with a plugin serves {name} "
-        "itself, over every resource, the plugins' and its own (DLV-6): remove the "
-        f"server's {name} (DLV-7)"
+        f"the server has its own tool {name}, but a server with a plugin or a library "
+        f"serves {name} itself, over every resource (DLV-6): remove the server's "
+        f"{name} (DLV-7)"
     )
 
 
 def refused(name: str) -> str:
     return (
-        f"{name}: a server with a plugin serves {name} itself, over every resource, the "
-        "plugins' and its own (DLV-6), so the server's own is refused (DLV-7)"
+        f"{name}: a server with a plugin or a library serves {name} itself, over every "
+        "resource (DLV-6), so the server's own is refused (DLV-7)"
     )
 
 

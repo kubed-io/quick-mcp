@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `kubed.mcp.resources`: a server declares a resource library, one scheme with its items and specials answered per request, and adds it with `mcp.add_library` or an entry point.
 - `Inbox.peek` lists a box's messages without taking them, and `Inbox.pending` lists the ids a reader holds.
 
 ## [0.11.0] - 2026-12-08
