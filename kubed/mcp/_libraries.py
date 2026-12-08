@@ -39,6 +39,7 @@ from .resources import (
 )
 from .resources import Node as _Node
 from .skills import (
+    DIRECTORY_READ,
     INDEX_JSON,
     INDEX_MD,
     INODE_DIRECTORY,
@@ -214,11 +215,12 @@ class Libraries:
         try:
             server.add_extension(_LibraryFolders())
         except RuntimeError:
-            log.warning(
-                "resources/directory/read is not bound for library %s: "
-                "it was added after serving started",
-                _who(cls),
-            )
+            if not any(DIRECTORY_READ in b for b in server._extension_methods.values()):
+                log.warning(
+                    "resources/directory/read is not bound for library %s: "
+                    "it was added after serving started",
+                    _who(cls),
+                )
         else:
             server.add_middleware(
                 AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
@@ -357,7 +359,7 @@ class Libraries:
             return None
         cls, node, variables = at
         try:
-            listed = await self._listing(cls, node, variables)
+            return await self._folder(cls, node, variables)
         except Exception:
             log.error(
                 "the collection %r of library %s failed",
@@ -368,6 +370,11 @@ class Libraries:
             raise MCPError(
                 code=INTERNAL_ERROR, message="Internal server error"
             ) from None
+
+    async def _folder(
+        self, cls: type[Library], node: _Node, variables: dict[str, Any] | None
+    ) -> Folder | None:
+        listed = await self._listing(cls, node, variables)
         if listed is None:
             return None
         shape = describe(cls)
@@ -415,13 +422,12 @@ class Libraries:
                 continue
             path = fill(member.path)
             if "{" in path:
-                templates.append(
-                    {
-                        "uriTemplate": _template(scheme, path),
-                        "name": member.name,
-                        "description": member.description,
-                    }
-                )
+                template = {
+                    "uriTemplate": _template(scheme, path),
+                    "name": member.name,
+                    "description": member.description,
+                }
+                templates.append({k: v for k, v in template.items() if v is not None})
             elif path not in seen:
                 rows.append(row(path, member.name, None, None))
         return Folder(rows, templates)

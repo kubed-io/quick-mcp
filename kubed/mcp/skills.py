@@ -344,9 +344,10 @@ def _index_md(children: list[dict], templates: Sequence[dict] = ()) -> str:
     """One line per child, then one per template: a description's own newlines (YAML
     ``|``) collapse."""
     return "".join(
-        f"{c['uri']}: {' '.join(c.get('description', '').split())}\n" for c in children
+        f"{c['uri']}: {' '.join((c.get('description') or '').split())}\n"
+        for c in children
     ) + "".join(
-        f"{t['uriTemplate']}: {' '.join(t.get('description', '').split())}\n"
+        f"{t['uriTemplate']}: {' '.join((t.get('description') or '').split())}\n"
         for t in templates
     )
 

@@ -8,7 +8,7 @@ import logging
 import pytest
 from fastmcp import Client
 from fastmcp.server.middleware import Middleware
-from library_server import served
+from library_server import Notes, served
 from mcp.shared.exceptions import MCPError
 from plugin_server import copy
 from skill_server import read_directory
@@ -98,6 +98,8 @@ async def test_kubed_names_are_never_an_items_value(name):
             f"box://alice/files/x/{name}",
             f"box://alice/{name}",
             "box://inbox/_manifest",
+            "box://alice/_manifest?x=1",
+            "box://alice/_manifest#frag",
         ):
             with pytest.raises(MCPError) as caught:
                 await client.read_resource(uri)
@@ -532,3 +534,67 @@ async def test_a_library_added_while_serving_warns_that_directory_read_is_unboun
         with pytest.raises(MCPError) as caught:
             await read_directory(client, uri="box://inbox")
         assert caught.value.error.code == -32601
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.message == FOLDER_MISS
+    assert FOLDERS not in mcp.server._extensions
+    assert holders(mcp.server) == []
+
+
+async def test_a_library_added_while_serving_with_a_plugin_does_not_warn(
+    tmp_path, caplog
+):
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(copy(tmp_path), namespace=None)
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.resources")
+    async with Client(mcp.server) as client:
+        mcp.add_library(Box())
+        assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+        page = await read_directory(client, uri="box://inbox")
+        assert page["resources"]
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("box://inbox")
+        assert caught.value.error.message == FOLDER_MISS
+
+
+# ---- an undescribed node and a malformed entry ----
+
+
+async def test_an_index_of_undescribed_nodes_reads():
+    notes = Notes()
+    async with Client(served(notes).server) as client:
+        text = await read(client, "notes://notes/_index.md")
+        assert "notes://notes/{note_id}" in text
+        result = await client.call_tool(
+            "read_resource", {"uri": "notes://notes/_index.md"}, raise_on_error=False
+        )
+        assert not result.is_error
+        assert "notes://notes/{note_id}" in result.content[0].text
+        assert "NoneType" not in result.content[0].text
+        rows = json.loads(await read(client, "notes://notes/_index.json"))
+        assert [r["uri"] for r in rows] == ["notes://notes/_next"]
+
+
+async def test_a_malformed_entry_is_masked_on_every_road(caplog):
+    box = Box()
+    box.listing = [Entry("inbox/a", name=5)]
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.resources")
+    async with Client(served(box).server) as client:
+        for uri in ("box://inbox/_index.md", "box://inbox"):
+            with pytest.raises(MCPError) as caught:
+                await client.read_resource(uri)
+            assert caught.value.error.code == -32603
+            assert caught.value.error.message == "Internal server error"
+            assert "validation" not in str(caught.value)
+        with pytest.raises(MCPError) as caught:
+            await read_directory(client, uri="box://inbox")
+        assert caught.value.error.message == "Internal server error"
+        assert "validation" not in str(caught.value)
+        for uri in ("box://inbox", "box://inbox/_index.md"):
+            result = await client.call_tool(
+                "read_resource", {"uri": uri}, raise_on_error=False
+            )
+            assert result.is_error
+            assert "Internal server error" in result.content[0].text
+            assert "validation" not in result.content[0].text
+    assert [r for r in caplog.records if r.levelno == logging.ERROR]
