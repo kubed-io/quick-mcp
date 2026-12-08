@@ -524,7 +524,9 @@ async def test_a_library_added_while_serving_warns_that_directory_read_is_unboun
     mcp = QuickMCP("t")
     caplog.set_level(logging.WARNING, logger="kubed.mcp.resources")
     async with Client(mcp.server) as client:
+        advertisers = count(mcp.server, AdvertiseLegacyExtensions)
         mcp.add_library(Box())
+        assert count(mcp.server, AdvertiseLegacyExtensions) == advertisers
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warnings) == 1
         text = warnings[0].getMessage()
