@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -12,7 +13,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.resources import Resource
 from fastmcp.server.providers import Provider
 from fastmcp_tasks.client import call_tool_task
-from gateway_server import kit, over_http
+from gateway_server import over_http
 from mcp_types import ResourceLink, TextContent
 from plugin_server import write
 from pydantic import ValidationError
@@ -20,7 +21,7 @@ from skill_server import request
 from test_handshake import MODES
 
 import kubed.mcp.plugins
-from kubed.mcp import QuickMCP
+from kubed.mcp import QuickMCP, gateway
 from kubed.mcp._libraries import _WriteThePrefix
 from kubed.mcp.gateway import (
     SCHEMES,
@@ -134,20 +135,18 @@ async def test_the_current_server_is_found_by_the_context():
     assert seen == [mcp.server]
 
 
-async def test_the_current_server_is_found_by_the_request_with_no_context(tmp_path):
-    mcp = kit(tmp_path)
-    mcp.add_library(Mail())
-    seen: list[str] = []
+def test_the_current_server_is_found_by_the_request_with_no_context(monkeypatch):
+    # Every road a client reaches has a FastMCP context, so the request branch is pinned
+    # by taking the context away: only the app a request carries names the server.
+    _, mcp = mailed()
+    app = SimpleNamespace(state=SimpleNamespace(fastmcp_server=mcp.server))
 
-    def probe(site, text):  # runs in a build made at the read seam: no FastMCP context
-        seen.append(prefixed("mail://inbox/a", "kb+"))
-        return text
+    def no_context():
+        raise RuntimeError("no context")
 
-    mcp.add_rewriter(probe)
-    async with over_http(mcp, header="kb+") as client:
-        await client.read_resource("skill://lib/guide/SKILL.md")
-    assert seen
-    assert set(seen) == {"kb+mail://inbox/a"}
+    monkeypatch.setattr(gateway, "get_context", no_context)
+    monkeypatch.setattr(gateway, "get_http_request", lambda: SimpleNamespace(app=app))
+    assert _current_server() is mcp.server
 
 
 # ---- incoming addresses (GW-4, RES-13) ---------------------------------------------
