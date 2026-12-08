@@ -56,7 +56,7 @@ def test_cpu_seconds_counts_this_process() -> None:
 def test_options_are_read_as_json_first() -> None:
     assert profile_cost.parse_option("sample_rate=20") == ("sample_rate", 20)
     assert profile_cost.parse_option("gil_only=false") == ("gil_only", False)
-    assert profile_cost.parse_option("tenant_id=team-a") == ("tenant_id", "team-a")
+    assert profile_cost.parse_option("team_id=team-a") == ("team_id", "team-a")
     with pytest.raises(ValueError):
         profile_cost.parse_option("sample_rate")
 

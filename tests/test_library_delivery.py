@@ -419,24 +419,24 @@ async def test_another_reference_with_no_own_handler_is_empty():
 
 
 async def test_the_caller_reaches_the_collection_hook():
-    class Tenanted(Library):
+    class Owned(Library):
         scheme = "tn"
 
         @collection("rows")
         def rows(self, caller):
-            tenant = caller.headers.get("x-tenant", ("none",))[0]
-            return [Entry(f"rows/{tenant}-1"), Entry(f"rows/{tenant}-2")]
+            owner = caller.headers.get("x-owner", ("none",))[0]
+            return [Entry(f"rows/{owner}-1"), Entry(f"rows/{owner}-2")]
 
         @item("rows/{n}")
         def row(self, caller, n):
             return n
 
     mcp = QuickMCP("t")
-    mcp.add_library(Tenanted())
+    mcp.add_library(Owned())
     seen = {}
-    for tenant in ("red", "blue"):
-        async with over_http(mcp, headers={"X-Tenant": tenant}) as client:
-            seen[tenant] = (await complete(client, "tn://rows/{n}", "n")).values
+    for owner in ("red", "blue"):
+        async with over_http(mcp, headers={"X-Owner": owner}) as client:
+            seen[owner] = (await complete(client, "tn://rows/{n}", "n")).values
     assert seen == {"red": ["red-1", "red-2"], "blue": ["blue-1", "blue-2"]}
 
 

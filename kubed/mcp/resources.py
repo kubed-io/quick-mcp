@@ -362,7 +362,7 @@ def describe(cls: type[Library]) -> Shape:
 def libraries_group(name: str) -> Group | None:
     """The entry-point group of one server's libraries, or None for a name with none.
 
-    ``Hotline`` is ``resources.hotline.kubed.io``; each server is its own project, so
+    ``Notes`` is ``resources.notes.kubed.io``; each server is its own project, so
     one environment holding two servers never loads one's libraries into the other.
     """
     project = re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-.")

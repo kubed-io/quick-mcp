@@ -88,10 +88,10 @@ def test_a_server_that_has_none_imports_none(tmp_path, monkeypatch):
 
 
 def test_the_entry_name_is_the_scheme(tmp_path, monkeypatch):
-    _notes(tmp_path, monkeypatch, entry="a2a")
+    _notes(tmp_path, monkeypatch, entry="other")
     with pytest.raises(TypeError) as err:
         QuickMCP("t")
-    for part in (GROUP, "a2a", "demo-notes"):
+    for part in (GROUP, "other", "demo-notes"):
         assert part in str(err.value)
 
 
