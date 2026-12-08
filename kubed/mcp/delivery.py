@@ -17,7 +17,7 @@ import re
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast, get_args
 from weakref import WeakKeyDictionary
@@ -27,6 +27,7 @@ from fastmcp.server.middleware import Middleware
 from mcp_types import Implementation
 
 from kubed.mcp._builtins import DeliverySettings
+from kubed.mcp.client import Client, _Clients
 from kubed.mcp.request import (
     Values,
     _warn_once,
@@ -73,11 +74,13 @@ Found = tuple[str, str]  # (raw value, source)
 @dataclass(frozen=True)
 class _Asked:
     """What a level reads: the request's (query, headers), its client, and what
-    ``delivery_default`` answered for it, asked once per resolution."""
+    ``delivery_default`` answered for it, asked once per resolution. ``named`` is the
+    resolved client (CLT-1), which the known-clients table reads."""
 
     values: tuple[Values, Values] | None
     client: Implementation | None = None
     answer: object | None = None
+    named: Client = field(default_factory=Client)
 
 
 Level = Callable[[_Asked], Found | None]
@@ -114,10 +117,9 @@ class _Partial:
     max: str | None = None
 
 
-# kubed-mcp's known clients, by a prefix of clientInfo.name, the longest winning
-# (DLV-15).
+# kubed-mcp's known clients, by the resolved client's short name (DLV-15).
 _KNOWN_CLIENTS: Mapping[str, _Partial] = MappingProxyType(
-    {"Visual Studio Code": _Partial(resources="off")}
+    {"vscode": _Partial(resources="off")}
 )
 
 
@@ -298,6 +300,7 @@ class Resolved:
     extensions: frozenset[str] | None = None
     max: int | None = 100
     skills: SkillCount | None = None
+    client: Client = field(default_factory=Client)
 
 
 # A server's instructions for a request, given what it resolved, or None (DLV-11).
@@ -413,15 +416,10 @@ def _known_level(entry: _Input) -> Level:
     """What kubed-mcp's table of known clients gives ``entry`` (DLV-15)."""
 
     def level(asked: _Asked) -> Found | None:
-        name = getattr(asked.client, "name", None)
-        if not isinstance(name, str):
-            return None
-        keys = [key for key in _KNOWN_CLIENTS if name.startswith(key)]
-        if not keys:
-            return None
-        key = max(keys, key=len)
-        raw = getattr(_KNOWN_CLIENTS[key], entry.attr or "", None)
-        return None if raw is None else (raw, f"known client {key}")
+        name = asked.named.name
+        row = None if name is None else _KNOWN_CLIENTS.get(name)
+        raw = getattr(row, entry.attr or "", None)
+        return None if raw is None else (raw, f"known client {name}")
 
     return level
 
@@ -450,29 +448,39 @@ def _meta_client_info(context: Any) -> object:
     return meta.get(_CLIENT_INFO) if isinstance(meta, Mapping) else None
 
 
+def _client_infos(
+    context: Any | None,
+) -> tuple[Implementation | None, Implementation | None]:
+    """The clientInfo of the request ``context`` is for, as (request's, session's).
+
+    On ``initialize`` the request's is its params' ``clientInfo`` and there is no
+    session's yet. On any other request the request's is its ``_meta``'s and the
+    session's the one from its ``initialize``; off a request (``context`` None) only
+    the session's. A lookup that fails, or a value that is no clientInfo, counts as
+    none (CLT-3).
+    """
+
+    def read(lookup: Callable[[], object]) -> Implementation | None:
+        try:
+            return _valid_client(lookup())
+        except Exception:  # noqa: BLE001 - a lookup that fails counts as none (DLV-14)
+            return None
+
+    if context is not None and context.method == "initialize":
+        return read(lambda: context.message.params.client_info), None
+    if context is not None:
+        return read(lambda: _meta_client_info(context)), read(_session_client_info)
+    return None, read(_session_client_info)
+
+
 def _client_info(context: Any | None) -> Implementation | None:
     """The clientInfo of the request ``context`` is for, or None (DLV-14).
 
     On ``initialize`` it is its params' ``clientInfo``. On any other request it is its
     ``_meta``'s, then its session's, and off a request (``context`` None) its
-    session's. A lookup that fails, or a value that is no clientInfo, counts as none,
-    and the next source is tried.
+    session's.
     """
-    lookups: list[Callable[[], object]] = []
-    if context is not None and context.method == "initialize":
-        lookups.append(lambda: context.message.params.client_info)
-    elif context is not None:
-        lookups += [lambda: _meta_client_info(context), _session_client_info]
-    else:
-        lookups.append(_session_client_info)
-    for lookup in lookups:
-        try:
-            found = _valid_client(lookup())
-        except Exception:  # noqa: BLE001 - a lookup that fails counts as none (DLV-14)
-            continue
-        if found is not None:
-            return found
-    return None
+    return next((i for i in _client_infos(context) if i is not None), None)
 
 
 def _extension_ids(capabilities: Any) -> frozenset[str] | None:
@@ -524,6 +532,7 @@ class _Resolver:
         delivery: DeliverySettings | None = None,
     ) -> None:
         self.header_prefix = header_prefix
+        self.clients = _Clients(header_prefix)
         self.default: DeliveryDefault | None = None
         self.levels: dict[str, list[Level]] = {}
         for entry in _INPUTS.values():
@@ -551,6 +560,7 @@ class _Resolver:
         extensions: frozenset[str] | None = None,
         *,
         warn: bool = True,
+        heard: tuple[Implementation | None, Implementation | None] | None = None,
     ) -> Resolved:
         """What ``values``, from ``client``, resolve each input to; ``warn`` False walks
         silently. ``delivery_default`` is asked once, whatever the walks reach.
@@ -560,7 +570,12 @@ class _Resolver:
         answers past that: an ``X-MCP-Listed`` from a later level does not (DLV-9).
         """
 
-        asked = _Asked(values, client, self._answer(client, warn))
+        who = self.clients.resolve(
+            values,
+            *(heard if heard is not None else (client, None)),
+            warn=self._client_warning if warn else None,
+        )
+        asked = _Asked(values, client, self._answer(client, warn), who)
 
         def walk(name: str) -> Any:
             entry = _INPUTS[name]
@@ -576,7 +591,19 @@ class _Resolver:
             prefix=walk("Resource-Prefix"),
             extensions=extensions,
             max=walk("Max"),
+            client=who,
         )
+
+    @staticmethod
+    def _client_warning(source: str, value: str) -> None:
+        """An explicit client value that is no token, warned once (CLT-4)."""
+        if _warn_once(source, value):
+            log.warning(
+                "%s %r is ignored, and the next source answers: "
+                "a client name is a token of a-z, 0-9, '.', '_' and '-', up to 32",
+                source,
+                value[:64],
+            )
 
     def _answer(self, client: Implementation | None, warn: bool) -> _Partial | None:
         """``delivery_default``'s answer for ``client``, each value a raw one or None.
@@ -646,6 +673,28 @@ _RESOLVERS: WeakKeyDictionary[FastMCP, _Resolver] = WeakKeyDictionary()
 _BARE = _Resolver()
 
 
+def _tag_span(client: Client) -> None:
+    """Put ``client`` on the current span (TEL-29): the short name, what it sent and the
+    step that named it, each when set. Never raises, and does nothing for a span that is
+    not recording."""
+    try:
+        from opentelemetry import trace
+
+        span = trace.get_current_span()
+        if not span.is_recording():
+            return
+        for key, value in (
+            ("mcp.client.name", client.name),
+            ("mcp.client.raw_name", client.raw_name),
+            ("mcp.client.version", client.version),
+            ("kubed.client.source", client.source if client.name else None),
+        ):
+            if value is not None:
+                span.set_attribute(key, value)
+    except Exception:  # telemetry never fails a request
+        log.debug("the client could not be put on the span", exc_info=True)
+
+
 class _ResolveScope(Middleware):
     """Resolves the inputs once for a request and keeps the answer for all of it.
 
@@ -662,12 +711,15 @@ class _ResolveScope(Middleware):
             return await call_next(context)
         # The handshake's session has no id yet: it would warn under no session, and
         # again under the one it opens, so it resolves without warning.
+        heard = _client_infos(context)
         resolved = self._resolver.resolve(
             request_values(),
-            _client_info(context),
+            next((i for i in heard if i is not None), None),
             _extensions(context),
             warn=context.method != "initialize",
+            heard=heard,
         )
+        _tag_span(resolved.client)
         token = _RESOLVED.set((self._resolver, resolved))
         try:
             return await call_next(context)
@@ -688,19 +740,23 @@ def _resolve_at_the_seam(resolver: _Resolver, ctx: Any) -> Resolved:
         found = ctx.params.get("_meta")
         return found.get(_CLIENT_INFO) if isinstance(found, Mapping) else None
 
-    client: Implementation | None = None
-    for lookup in (meta, lambda: ctx.session.client_params.client_info):
+    def read(lookup: Callable[[], object]) -> Implementation | None:
         try:
-            client = _valid_client(lookup())
+            return _valid_client(lookup())
         except Exception:  # noqa: BLE001 - a lookup that fails counts as none (DLV-14)
-            continue
-        if client is not None:
-            break
+            return None
+
+    heard = (read(meta), read(lambda: ctx.session.client_params.client_info))
+    client = next((i for i in heard if i is not None), None)
     try:
         extensions = _extension_ids(ctx.session.client_capabilities)
     except Exception:  # noqa: BLE001 - a lookup that fails is none (DLV-11)
         extensions = None
-    return resolver.resolve(request_values(), client, extensions, warn=True)
+    resolved = resolver.resolve(
+        request_values(), client, extensions, warn=True, heard=heard
+    )
+    _tag_span(resolved.client)
+    return resolved
 
 
 def _resolved() -> Resolved:
@@ -721,7 +777,13 @@ def _resolved() -> Resolved:
             served = getattr(get_http_request().app.state, "fastmcp_server", None)
             if served is not None:
                 resolver = _RESOLVERS.get(served, _BARE)
-    return resolver.resolve(request_values(), _client_info(None), _extensions(None))
+    heard = _client_infos(None)
+    return resolver.resolve(
+        request_values(),
+        next((i for i in heard if i is not None), None),
+        _extensions(None),
+        heard=heard,
+    )
 
 
 def _delivered() -> Resolved | None:
