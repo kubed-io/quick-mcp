@@ -2,8 +2,9 @@
 
 An ``Inbox`` sends JSON messages to named boxes and gives each to one reader, on
 burner-redis (``memory``) or Redis (``redis``). A box is a stream with one consumer
-group. ``peek`` lists a box without taking from it. A message stays until it is
-acknowledged, deleted, or pushed out by ``max_len``.
+group. ``peek`` lists a box without taking from it, and ``pending`` lists what a
+reader holds. A message stays until it is acknowledged, deleted, or pushed out by
+``max_len``.
 It imports no engine at module level: the engine's ``check()`` runs when an ``Inbox`` is
 built, and needs ``kubed-mcp[store]``.
 """
@@ -27,6 +28,7 @@ __all__ = ["Inbox"]
 _log = logging.getLogger("kubed.mcp.queue")
 
 _GROUP = "readers"
+_PAGE = 1000  # the pending entries one call lists
 _SUFFIX = "inbox"
 _ID = re.compile(r"(\d+)-(\d+)", re.ASCII)
 _MAX_ID = 2**64 - 1
@@ -106,8 +108,8 @@ def _is(error: Exception, word: str) -> bool:
 
 
 class Inbox:
-    """Send, take, peek, acknowledge and delete messages in boxes, under ``prefix``, on
-    ``engine``.
+    """Send, take, peek, list pending, acknowledge and delete messages in boxes, under
+    ``prefix``, on ``engine``.
 
     A message is a JSON value that is not None. ``take`` gives each message to one
     reader, oldest first; ``ack`` removes it for good. Every method asks the engine for
@@ -394,6 +396,32 @@ class Inbox:
                 messages += found
                 start = _after(_text(entries[-1][0]))
         return messages
+
+    async def pending(self, box: str, reader: str) -> list[str]:
+        """The ids ``reader`` holds from ``box``, taken and not yet acknowledged,
+        oldest first. It makes nothing: ``[]`` for a box, group or reader that doesn't
+        exist. A message ``max_len`` pushed out stays listed until acknowledged."""
+        key = self._key(_name("box", box))
+        who = _name("reader", reader)
+        ids: list[str] = []
+        async with _guarded(self._engine, "inbox"):
+            client = await self._engine.client()
+            start = "-"
+            while True:
+                try:
+                    rows = await client.xpending_range(
+                        key, _GROUP, start, "+", _PAGE, consumername=who
+                    )
+                except Exception as error:
+                    if _is(error, "NOGROUP"):
+                        return []
+                    raise
+                ids += [
+                    _text(row.get(b"message_id", row.get("message_id"))) for row in rows
+                ]
+                if len(rows) < _PAGE:
+                    return ids
+                start = _after(ids[-1])
 
     async def delete(self, box: str) -> bool:
         """Remove ``box`` and its messages; True when it existed."""
