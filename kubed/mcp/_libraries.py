@@ -2,12 +2,33 @@
 
 from __future__ import annotations
 
+import inspect
+import logging
+import re
 import weakref
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from fastmcp.resources import Resource, ResourceContent, ResourceResult
+from fastmcp.resources.template import ResourceTemplate, match_uri_template
+from fastmcp.server.providers import Provider
+from fastmcp.utilities.versions import VersionSpec
+from mcp_types import INVALID_PARAMS
+from pydantic import PrivateAttr
+
+from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
-from .plugins import _own_resource
-from .resources import Library, LibraryError, describe, libraries_group
+from .plugins import _own_resource, _own_tool, _serves_itself
+from .resources import (
+    _VARIABLE,
+    Entry,
+    Library,
+    LibraryError,
+    NotFound,
+    describe,
+    libraries_group,
+)
+from .resources import Node as _Node
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
@@ -20,6 +41,8 @@ if TYPE_CHECKING:
 _LIBRARIES: weakref.WeakKeyDictionary[FastMCP, Libraries] = weakref.WeakKeyDictionary()
 
 _ADDED = "add_library"
+
+log = logging.getLogger("kubed.mcp.resources")
 
 
 def _scheme_of(uri: object) -> str | None:
@@ -50,6 +73,7 @@ class Libraries:
         self._added: dict[
             type[Library], tuple[str, str]
         ] = {}  # cls -> (scheme, source)
+        self._serving = False
 
     @property
     def classes(self) -> tuple[type[Library], ...]:
@@ -112,11 +136,24 @@ class Libraries:
                 f"library {_who(cls)} is not added: the server has its own resource "
                 f"at {own}, and {scheme}:// is the library's"
             )
+        name = _own_tool(server)
+        if name is not None:
+            raise LibraryError(
+                f"library {_who(cls)} is not added: the server has its own tool "
+                f"{name}, but {_serves_itself(name)}: remove the server's {name} "
+                "(DLV-7)"
+            )
         self._added[cls] = (scheme, source)
         if instance is not None:
             self._container.provide(cls, instance)
         else:
             self._container.register(cls, Recipe(cls, SINGLETON))
+        if not self._serving:
+            self._serving = True
+            server.add_provider(LibraryProvider(self))
+            plugins = self._plugins()
+            assert plugins is not None
+            plugins.serve_tools()
 
     def check_own(self, uri: object) -> None:
         """Refuses ``uri`` for the server's own resource when it is under a scheme a
@@ -130,3 +167,180 @@ class Libraries:
                     f"{uri}: {scheme}:// is reserved for library {_who(cls)} in a "
                     "server that has it"
                 )
+
+    def _node(
+        self, uri: str, kinds: tuple[str, ...]
+    ) -> tuple[type[Library], _Node, dict[str, Any] | None] | None:
+        """The node a URI is at, with its variables (None for a node with none): a
+        concrete node first, then the template with the most literal characters,
+        then declaration order (Decided 1). Found by pattern; no hook runs."""
+        scheme, sep, rest = uri.strip().partition("://")
+        scheme = scheme.lower()
+        if not sep:
+            return None
+        found: list[tuple[int, int, type[Library], _Node, dict[str, Any] | None]] = []
+        for cls, (taken, _) in self._added.items():
+            if taken != scheme:
+                continue
+            for node in describe(cls).nodes:
+                if node.kind not in kinds:
+                    continue
+                if not node.variables:
+                    if rest.split("?", 1)[0].split("#", 1)[0] == node.path:
+                        return cls, node, None
+                    continue
+                values = match_uri_template(
+                    f"{scheme}://{rest}", _template(scheme, node.path)
+                )
+                if values is not None:
+                    literal = len(_VARIABLE.sub("", node.path))
+                    found.append((-literal, node.order, cls, node, values))
+        if not found:
+            return None
+        _, _, cls, node, values = min(found, key=lambda each: each[:2])
+        return cls, node, values
+
+    async def _invoke(
+        self, cls: type[Library], node: _Node, variables: dict[str, Any] | None
+    ) -> Any:
+        """The hook's value for one request: the library built by the container (a
+        singleton, so once), the hook called and awaited when it returns an
+        awaitable. The caller is Task 5's."""
+        try:
+            library = await self._container.resolve(cls)
+        except Exception as exc:
+            log.error(
+                "library %s cannot be built: %s: %s", _who(cls), type(exc).__name__, exc
+            )
+            raise
+        value = getattr(library, node.attr)(
+            None, **{k: str(v) for k, v in (variables or {}).items()}
+        )
+        if inspect.isawaitable(value):
+            value = await value
+        return value
+
+    async def read(
+        self,
+        cls: type[Library],
+        node: _Node,
+        uri: str,
+        variables: dict[str, Any] | None,
+    ) -> ResourceResult:
+        """One read: the hook runs here and nowhere else, and a None or a NotFound is
+        the standard miss (Decided 1)."""
+        try:
+            value = await self._invoke(cls, node, variables)
+        except NotFound:
+            value = None
+        if value is None:
+            raise MCPError(
+                code=INVALID_PARAMS,
+                message=f"Resource not found: {uri!r}",
+                data={"uri": uri},
+            )
+        return ResourceResult([ResourceContent(value, mime_type=node.mime_type)])
+
+    async def entries(self, uri: str) -> list[Entry] | None:
+        """The collection at ``uri``, listed by its hook for this request, or None
+        when no collection is there. Nothing is cached; #178 renders folders from it."""
+        at = self._node(uri, ("collection",))
+        if at is None:
+            return None
+        cls, node, variables = at
+        listed = await self._invoke(cls, node, variables)
+        out = list(listed)
+        for each in out:
+            if not isinstance(each, Entry):
+                raise TypeError(
+                    f"the collection {node.path!r} of library {_who(cls)} lists "
+                    f"{type(each).__name__}, not Entry"
+                )
+        return out
+
+
+def _template(scheme: str, path: str) -> str:
+    """The node's address as FastMCP spells a template: ``{+name}``, a value that
+    takes slashes, is its ``{name*}``."""
+
+    def spell(found: re.Match[str]) -> str:
+        return "{" + found.group(2) + ("*" if found.group(1) else "") + "}"
+
+    return f"{scheme}://{_VARIABLE.sub(spell, path)}"
+
+
+def _declared(node: _Node) -> dict[str, Any]:
+    return {
+        "name": node.name,
+        "description": node.description,
+        "mime_type": node.mime_type or "text/plain",
+    }
+
+
+class _NodeResource(Resource):
+    """A node with no variables, read through the registry."""
+
+    _libraries: Libraries = PrivateAttr()
+    _cls: type[Library] = PrivateAttr()
+    _node: _Node = PrivateAttr()
+
+    async def _read(self) -> ResourceResult:
+        return await self._libraries.read(self._cls, self._node, str(self.uri), None)
+
+
+class _NodeTemplate(ResourceTemplate):
+    """An item or special with variables, read through the registry."""
+
+    _libraries: Libraries = PrivateAttr()
+    _cls: type[Library] = PrivateAttr()
+    _node: _Node = PrivateAttr()
+
+    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:
+        return await self._libraries.read(self._cls, self._node, uri, params)
+
+
+class LibraryProvider(Provider):
+    """The server's one provider of its libraries' items and specials. It finds a
+    node by pattern and never calls a hook: the hook runs in ``_read`` (Found)."""
+
+    def __init__(self, libraries: Libraries) -> None:
+        super().__init__()
+        self._libraries = libraries
+
+    async def get_tasks(self) -> list:
+        return []  # see plugins._Prompts.get_tasks
+
+    async def _get_resource(
+        self, uri: str, version: VersionSpec | None = None
+    ) -> Resource | None:
+        at = self._libraries._node(uri, ("item", "special"))
+        if at is None or at[2] is not None:
+            return None
+        cls, node, _ = at
+        resource = _NodeResource(uri=uri, **_declared(node))
+        resource._libraries, resource._cls, resource._node = self._libraries, cls, node
+        return resource
+
+    async def _get_resource_template(
+        self, uri: str, version: VersionSpec | None = None
+    ) -> ResourceTemplate | None:
+        at = self._libraries._node(uri, ("item", "special"))
+        if at is None or at[2] is None:
+            return None
+        cls, node, _ = at
+        scheme = describe(cls).scheme
+        template = _NodeTemplate(
+            uri_template=_template(scheme, node.path),
+            parameters={
+                "type": "object",
+                "properties": {v: {"type": "string"} for v in node.variables},
+                "required": list(node.variables),
+            },
+            **_declared(node),
+        )
+        template._libraries, template._cls, template._node = (
+            self._libraries,
+            cls,
+            node,
+        )
+        return template

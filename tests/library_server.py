@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.resources import Library, collection, item, special
+from kubed.mcp.resources import Library, NotFound, collection, item, special
 
 
 class Notes(Library):
@@ -20,6 +20,12 @@ class Notes(Library):
     @item("notes/{note_id}")
     def note(self, caller, note_id):
         self.calls.append(("note", note_id))
+        if note_id == "none":
+            return None
+        if note_id == "lost":
+            raise NotFound(note_id)
+        if note_id == "boom":
+            raise RuntimeError("secret detail")
         return f"note {note_id}"
 
     @special("notes/_next")

@@ -850,8 +850,8 @@ def _own_tool(server: FastMCP) -> str | None:
 def _serves_itself(name: str) -> str:
     """Why the server's own ``name`` is refused, as both of DLV-7's messages say it."""
     return (
-        f"a server with a plugin serves {name} itself, over every resource, the "
-        "plugins' and its own (DLV-6)"
+        f"a server with a plugin or a library serves {name} itself, over every "
+        "resource (DLV-6)"
     )
 
 
@@ -2027,6 +2027,15 @@ class Plugins:
                 "that has one"
             )
 
+    def serve_tools(self) -> None:
+        """Serves ``list_resources`` and ``read_resource``, once: the first plugin
+        brings them, and so does the first library (DLV-6). The caller has refused the
+        server's own tool of either name (``_check_first``, ``Libraries.add``)."""
+        if self._tools is not None:
+            return
+        self._tools = _ResourceTools(lambda: self._pointer)
+        self._server.add_provider(self._tools)
+
     def check_own_tool(self, name: str | None) -> None:
         """Refuses ``name`` for the server's own tool once it has a plugin, when the
         plugin layer serves a tool by that name itself (DLV-7)."""
@@ -2720,9 +2729,7 @@ class Plugins:
         if self._files is None:
             self._files = _Files(self)
             self._server.add_provider(self._files)
-        if self._tools is None:
-            self._tools = _ResourceTools(lambda: self._pointer)
-            self._server.add_provider(self._tools)
+        self.serve_tools()
         if self._agents is None:
             self._agents = _Agents(self)
             self._server.add_extension(self._agents)

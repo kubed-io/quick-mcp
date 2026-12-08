@@ -182,7 +182,10 @@ def test_without_the_store_a_library_is_added_with_a_warning(caplog):
     del mcp.server.local_provider._components
     with caplog.at_level(logging.WARNING, logger="kubed.mcp.plugins"):
         mcp.add_library(Notes())
-    assert caplog.text.count("LocalProvider has no _components") == 1
+    # Once for the library's resource check, once for its tool check (DLV-7).
+    assert caplog.text.count("LocalProvider has no _components") == 2
+    assert caplog.text.count("own resources are not checked") == 1
+    assert caplog.text.count("own tools are not checked") == 1
     assert mcp.libraries == (Notes,)
 
 
