@@ -23,6 +23,7 @@ from mcp.shared.exceptions import MCPError
 
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
+from .gateway import _schemes_of, _write
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .protocol import AdvertiseLegacyExtensions
 from .request import request_values
@@ -316,7 +317,15 @@ class Libraries:
                 message=f"Resource not found: {uri!r}",
                 data={"uri": uri},
             )
-        return ResourceResult([ResourceContent(value, mime_type=node.mime_type)])
+        content = ResourceContent(value, mime_type=node.mime_type)
+        if isinstance(content.content, str):
+            content.content = self._written(content.content)
+        return ResourceResult([content])
+
+    def _written(self, text: str) -> str:
+        """``text`` with its addresses in the request's prefix form (GW-5): every
+        scheme the server serves."""
+        return _write(text, _resolved().prefix, _schemes_of(self._server()))
 
     async def _listing(
         self,
@@ -489,7 +498,13 @@ class _IndexResource(Resource):
                 data={"uri": uri},
             )
         index = _index_of(uri, folder.rows, folder.templates)
-        return ResourceResult([ResourceContent(index.text, mime_type=index.mime_type)])
+        return ResourceResult(
+            [
+                ResourceContent(
+                    self._libraries._written(index.text), mime_type=index.mime_type
+                )
+            ]
+        )
 
 
 _INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}

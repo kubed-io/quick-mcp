@@ -3,6 +3,9 @@ GW-13, RES-13, RES-14)."""
 
 from __future__ import annotations
 
+import base64
+import json
+
 import pytest
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -188,3 +191,73 @@ async def test_without_a_prefix_a_library_address_still_loses_its_dot_segments()
         with pytest.raises(MCPError):
             await request(client, "resources/read", uri="mail://alice/files/a%2Fb")
     assert got["contents"][0]["text"].startswith("message a")
+
+
+# ---- the library layer's own text (RES-13, GW-5, GW-8) -------------------------------
+
+
+async def _texts(header, uri):
+    _, mcp = mailed()
+    async with over_http(mcp, header=header) as client:
+        got = await request(client, "resources/read", uri=uri)
+    return got["contents"]
+
+
+async def test_an_index_names_prefixed_addresses():
+    base = "kb+mail://inbox"
+    md, js = (
+        await _texts("kb+", f"{base}/_index.md"),
+        await _texts("kb+", f"{base}/_index.json"),
+    )
+    assert md[0]["text"] == (
+        "kb+mail://inbox/a: One message.\nkb+mail://inbox/b: One message.\n"
+        "kb+mail://inbox/{message_id}: One message.\n"
+    )
+    assert [r["uri"] for r in json.loads(js[0]["text"])] == [
+        "kb+mail://inbox/a",
+        "kb+mail://inbox/b",
+    ]
+    plain = await _texts(None, "mail://inbox/_index.md")
+    assert plain[0]["text"].startswith("mail://inbox/a: One message.\n")
+    plain = await _texts(None, "mail://inbox/_index.json")
+    assert [r["uri"] for r in json.loads(plain[0]["text"])] == [
+        "mail://inbox/a",
+        "mail://inbox/b",
+    ]
+
+
+async def test_directory_read_rows_stay_plain():
+    _, mcp = mailed()
+    async with over_http(mcp, header="kb+") as client:
+        got = await request(client, "resources/directory/read", uri="kb+mail://inbox")
+    assert [r["uri"] for r in got["resources"]] == [
+        "mail://inbox/a",
+        "mail://inbox/b",
+    ]
+
+
+@pytest.mark.parametrize("sent", ["kb+mail://inbox/a", "mail://inbox/a"])
+async def test_a_hooks_text_is_prefixed(sent):
+    got = await _texts("kb+", sent)
+    assert got[0]["text"] == "message a; next kb+mail://inbox/_next"
+    assert got[0]["uri"] == sent
+    got = await _texts(None, "mail://inbox/a")
+    assert got[0]["text"] == "message a; next mail://inbox/_next"
+
+
+async def test_a_hook_that_wrote_its_own_prefix_is_not_written_again():
+    got = await _texts("kb+", "kb+mail://inbox/own")
+    assert got[0]["text"] == "see kb+mail://inbox/_next"
+
+
+async def test_a_hooks_json_is_written_and_its_bytes_are_not():
+    got = await _texts("kb+", "kb+mail://inbox/json")
+    assert got[0]["mimeType"] == "application/json"
+    assert json.loads(got[0]["text"]) == {"next": "kb+mail://inbox/_next"}
+    got = await _texts("kb+", "kb+mail://inbox/bytes")
+    assert base64.b64decode(got[0]["blob"]) == b"mail://inbox/_next"
+
+
+async def test_a_hooks_skill_address_takes_the_skills_form():
+    got = await _texts("kb+", "kb+mail://inbox/skill")
+    assert got[0]["text"] == "see skill://kb/lib/guide/SKILL.md"
