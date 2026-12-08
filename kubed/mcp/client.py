@@ -11,6 +11,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+__all__ = ["Client", "current"]
+
 Source = Literal["explicit", "request", "session", "user_agent", "none"]
 
 _TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
@@ -207,3 +209,10 @@ class _Clients:
             if warn is not None:
                 warn(label, raw[:_WARN_MAX])
         return None
+
+
+def current() -> Client:
+    """The ``Client`` of the request being served, resolved once (CLT-11)."""
+    from kubed.mcp.delivery import _resolved
+
+    return _resolved().client

@@ -41,6 +41,7 @@ from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
 from ._shutdown import _listen_ender, _stop_hook
+from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
     _CALL,
@@ -501,6 +502,7 @@ class QuickMCP:
             header_prefix, cast(DeliverySettings, self._provided[DeliverySettings])
         )
         _RESOLVERS[self.server] = self._resolver
+        self.transient(Client, current)
         self.server.middleware.insert(1, _ResolveScope(self._resolver))
         # Inside the resolution, outside everything that reads plugins.
         self.server.middleware.insert(2, _PinScope(self._plugins))
