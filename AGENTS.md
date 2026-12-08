@@ -5,8 +5,9 @@ Agent context for `kubed-mcp`. Read this before working in this repo.
 A Python library, published on PyPI as `kubed-mcp` and imported as `kubed.mcp`: an opinionated
 platform on top of FastMCP that mcp-kb and selenium-flow share. It owns how a server serves plugins
 (skills, agents, commands, rules), the MCP protocol details that come with it, and the extension points
-loaded through Python entry points. Today it holds `QuickMCP`, its container, the facade over
-FastMCP and the plugin layer (`mcp.add_plugin`).
+loaded through Python entry points. As of 0.11.0 it also gives a server its config, telemetry,
+delivery and gateway prefix, a store, bus, inbox and tasks, probes, OpenAPI and generated reference
+pages, a CLI and logging. The Specification index lists every area.
 
 ## Read first
 
@@ -40,7 +41,7 @@ These kubed-io servers build on this package. The agent flow reads them from
 | --- | --- |
 | [kubed-io/selenium-flow](https://github.com/kubed-io/selenium-flow) | the server base, `protocol`, `request`, `skills`, `plugins` and `auth` |
 | [kubed-io/mcp-kb](https://github.com/kubed-io/mcp-kb) | the server base, `protocol`, `skills` and `request` |
-| [kubed-io/hotline](https://github.com/kubed-io/hotline) | the server base and `telemetry`; its own `/health` moves to the built-in probes |
+| [kubed-io/hotline](https://github.com/kubed-io/hotline) | the server base, the store, bus, inbox and tasks, telemetry, OpenAPI, the CLI and the built-in probes |
 
 A change to a public name reaches every one of them. An epic's release candidates reach them through
 the agent flow: the first rc opens an "Upgrade `kubed-mcp`" issue in each, linked to the epic, whose agent

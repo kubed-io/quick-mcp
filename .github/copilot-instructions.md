@@ -3,7 +3,7 @@
 ## Purpose & scope
 
 You are reviewing pull requests for a **Python library**: `kubed-mcp`, imported as `kubed.mcp`, an
-opinionated platform on top of FastMCP that mcp-kb and selenium-flow share. It owns how a server
+opinionated platform on top of FastMCP that the kubed-io servers listed in `.github/downstream.json` share. It owns how a server
 serves plugins, the MCP protocol details that come with it, and extension points loaded through
 Python entry points. It ships as a Python distribution on PyPI, with no image and no deployment
 manifest. Its servers take FastMCP through it, so a re-exported name is a public contract.
@@ -32,7 +32,7 @@ diff as a blocker.**
 | Path | Holds |
 |---|---|
 | `kubed/mcp/` | the library |
-| `tests/` | pytest, with no network |
+| `tests/` | pytest, with no network but the Redis `STORE_TEST_REDIS_URL` names |
 | `docs/` | the GitHub wiki, as a submodule |
 
 `kubed/` is a **PEP 420 namespace package and has no `__init__.py`**, which is what lets `kubed.mcp`
@@ -41,7 +41,7 @@ install beside `kubed.mcp_kb` and `kubed.selenium_flow`. A PR that adds one is a
 ## Review priorities (highest first)
 
 1. **Public API** — servers import this package, so a renamed, retyped or removed public name is a
-   breaking change. It needs a **BREAKING:** changelog line and the matching change in both servers;
+   breaking change. It needs a **BREAKING:** changelog line and the matching change in every downstream repo `.github/downstream.json` lists;
    carrying the old shape for compatibility is not required.
 2. **Entry-point groups** — a group is an interface and its members live in other packages. A change
    to a group's contract without versioning is a finding. A new group needs a real use case: an
