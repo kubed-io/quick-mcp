@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Go-http-client` or `node` User-Agent is guessed as `antigravity` or `gemini` (`source` is
   `user_agent`), only when the request carried no `clientInfo` but a gateway's.
 - `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
+- Every leading part of a plugin's namespace is a folder of its prompts, agents and rules: `prompt://superpowers/_index.json` lists `superpowers/ultrapowers`.
 
 ### Fixed
 

@@ -507,17 +507,18 @@ async def test_a_nested_file_makes_its_folders(tmp_path):
     assert db_md == "prompt://kit/db/migrate.md: Migrate.\n"
 
 
-async def test_a_namespace_above_is_a_folder_only_with_a_plugin_under_it(tmp_path):
+async def test_a_namespace_above_is_a_folder_with_or_without_a_plugin_under_it(
+    tmp_path,
+):
+    # PLUG-79: a leading part of a namespace is a folder, with a plugin under it or not.
     tools = kit_with(tmp_path, "tools", {"commands/a.md": command_md()})
     top = kit_with(tmp_path, "top", {"commands/b.md": command_md()})
     async with Client(served((tools, "kit/tools")).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await read_directory(client, uri="prompt://kit")
+        above = await rows_of(client, "prompt://kit")
         under = await rows_of(client, "prompt://kit/tools")
-    assert (caught.value.error.code, caught.value.error.message) == (
-        INVALID_PARAMS,
-        "Directory not found",
-    )
+    assert [(r["uri"], r["description"]) for r in above] == [
+        ("prompt://kit/tools", "A folder of prompts in kit/tools")
+    ]
     assert [r["uri"] for r in under] == ["prompt://kit/tools/a.md"]
 
     async with Client(served((tools, "kit/tools"), (top, "kit")).server) as client:

@@ -1060,16 +1060,23 @@ def _as_served(file: _File, text: str | None) -> str:
 
 
 def _folders_in(material: _Material) -> tuple[str, str, list[tuple[str, int]]]:
-    """The scheme and namespace of ``material``'s file, and each folder it sits in as
-    its URI and its depth below the namespace, the namespace's own first (PLUG-68)."""
+    """The scheme and namespace of ``material``'s file, and each folder above it as its
+    URI and its depth below the namespace, from the first segment down (PLUG-68,
+    PLUG-79): a leading part of the namespace has a negative depth, the namespace's own
+    folder 0."""
     file = material.file
     scheme = file.uri.partition("://")[0]
     namespace = material.served.plugin.namespace
+    segments = namespace.split("/")
+    leading = [
+        (_file_uri(scheme, "/".join(segments[:n]), ()), n - len(segments))
+        for n in range(1, len(segments))
+    ]
     folders = [
         (_file_uri(scheme, namespace, file.place[:depth]), depth)
         for depth in range(len(file.place))
     ]
-    return scheme, namespace, folders
+    return scheme, namespace, leading + folders
 
 
 def _read_place(material: _Material) -> tuple[str, ...]:
@@ -1083,30 +1090,40 @@ def _read_place(material: _Material) -> tuple[str, ...]:
 
 
 def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
-    """Each folder of ``materials``, as its children's rows sorted by URI (PLUG-68).
+    """Each folder of ``materials``, as its children's rows sorted by URI (PLUG-68,
+    PLUG-79, PLUG-80).
 
-    A folder is every one a file sits in, from its namespace down. A namespace's
-    folder is also a row in the folder above it, when that is a folder, named by the
-    namespace alone. A folder two plugins share takes its row from the first.
+    A folder is every one a file sits in, from the first segment of its namespace
+    down, and each is a row in the folder above it, named by its path below the
+    scheme. A folder inside a namespace is described as a folder in that namespace,
+    the first plugin's when two share it; a leading part above every namespace it
+    holds, as a folder in its own path.
     """
-    rows: dict[str, dict] = {}  # each folder's own row, the first plugin's
+    rows: dict[str, dict] = {}  # each folder's own row
+    leading: dict[str, dict] = {}  # each leading part's row, unless a folder inside
     children: dict[str, dict[str, dict]] = {}  # folder -> child URI -> row
     for material in materials:
         file = material.file
         scheme, namespace, folders = _folders_in(material)
+        kind = _FILE_KINDS[scheme]
         for uri, depth in folders:
-            if uri in rows:
-                continue
-            children[uri] = {}
-            name = _joined(namespace, *file.place[:depth])
-            about = f"A folder of {_FILE_KINDS[scheme]} in {namespace}"
-            rows[uri] = skills._folder(uri, name, about)
+            children.setdefault(uri, {})
+            if depth < 0:
+                name = "/".join(namespace.split("/")[:depth])
+                leading.setdefault(
+                    uri, skills._folder(uri, name, f"A folder of {kind} in {name}")
+                )
+            elif uri not in rows:
+                name = _joined(namespace, *file.place[:depth])
+                rows[uri] = skills._folder(
+                    uri, name, f"A folder of {kind} in {namespace}"
+                )
         parent = file.uri.rpartition("/")[0]
         children[parent].setdefault(file.uri, dict(material.row))
-    for uri, row in rows.items():
+    for uri, row in {**leading, **rows}.items():
         parent = uri.rpartition("/")[0]
         if parent in children:
-            # A file and a folder at one URI keep the file's row, pending a spec ruling.
+            # A file and a folder never share an address: the set refuses it (PLUG-80).
             children[parent].setdefault(uri, row)
     return {
         uri: tuple(sorted(found.values(), key=lambda row: row["uri"]))
@@ -1757,8 +1774,9 @@ class _Rewrite:
             material, depth = first[folder]
             parts = PurePosixPath(material.file.path).parent.parts
             # The place as read ends in a suffix of the file's folder, and depth is
-            # below its length, so this drops what is there and never more.
-            below = len(_read_place(material)) - 1 - depth
+            # below its length, so this drops what is there and never more. A leading
+            # part's site is its plugin's namespace folder (PLUG-80).
+            below = len(_read_place(material)) - 1 - max(depth, 0)
             path = _joined(*parts[: len(parts) - below])
             for name in (skills.INDEX_MD, skills.INDEX_JSON):
                 uri = f"{folder}/{name}"

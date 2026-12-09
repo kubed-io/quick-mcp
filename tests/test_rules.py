@@ -410,11 +410,12 @@ async def test_the_namespace_is_the_rules_folder(tmp_path):
         "description": "A folder of rules in grafana/loki",
     }
     assert folder in [{k: r.get(k) for k in folder} for r in rows]
+    # A leading part of a namespace is a folder too (RUL-19).
     only = served((loki, "grafana/loki"))
     async with Client(only.server) as client:
-        with pytest.raises(Exception, match="not found"):
-            await read_directory(client, uri="rule://grafana")
+        rows = (await read_directory(client, uri="rule://grafana"))["resources"]
         assert (await read_directory(client, uri="rule://grafana/loki"))["resources"]
+    assert rows == [folder]
 
 
 async def test_a_folder_of_rules_answers_without_a_skill(tmp_path):
