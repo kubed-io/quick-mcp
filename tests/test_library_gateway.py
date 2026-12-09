@@ -22,11 +22,11 @@ from test_handshake import MODES
 
 import kubed.mcp.plugins
 from kubed.mcp import QuickMCP, gateway
-from kubed.mcp._libraries import _WriteThePrefix
 from kubed.mcp.gateway import (
     SCHEMES,
     _current_server,
     _schemes_of,
+    _WriteThePrefix,
     prefixed,
     unprefixed,
 )
@@ -434,7 +434,9 @@ async def test_a_tools_text_names_library_addresses_prefixed():
     mcp = toolful()
     async with over_http(mcp, header="kb+") as client:
         got = await client.call_tool("hint", {})
-    assert got.content[0].text == "see kb+mail://inbox/a and skill://lib/guide/SKILL.md"
+    assert got.content[0].text == (
+        "see kb+mail://inbox/a and skill://kb/lib/guide/SKILL.md"
+    )
     async with over_http(mcp) as client:
         got = await client.call_tool("hint", {})
     assert got.content[0].text == "see mail://inbox/a and skill://lib/guide/SKILL.md"
@@ -538,10 +540,11 @@ async def test_instructions_name_library_addresses_prefixed(mode):
     assert got.instructions == "Start at kb+mail://inbox/_index.md."
 
 
-def test_a_server_with_no_library_has_no_writer():
-    def writers(mcp):
-        return [m for m in mcp.server.middleware if isinstance(m, _WriteThePrefix)]
+def writers(mcp):
+    return [m for m in mcp.server.middleware if isinstance(m, _WriteThePrefix)]
 
+
+def test_a_server_with_no_library_has_no_writer():
     class Bad(Library):
         scheme = "skill"
 
@@ -559,6 +562,16 @@ def test_a_server_with_no_library_has_no_writer():
     with pytest.raises(ValueError):
         other.add_library(Bad())
     assert writers(other) == []
+
+
+def test_a_plugin_brings_the_one_writer_a_library_shares(tmp_path):  # GW-10
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(
+        write(tmp_path / "kit", {"commands/ask.md": "Ask."}), namespace="lib"
+    )
+    assert len(writers(mcp)) == 1
+    mcp.add_library(Mail())
+    assert len(writers(mcp)) == 1
 
 
 # ---- resource_link (RES-11) ----------------------------------------------------------
