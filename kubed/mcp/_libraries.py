@@ -576,10 +576,20 @@ class Libraries:
     ) -> None:
         """Return when the value is no longer about to change: the waits hook, awaited
         when it is ``async``, then what it returned. One wait covers both, so a hook
-        that awaits the change itself is still cut to the cap and ended by the stop."""
+        that awaits the change itself is still cut to the cap and ended by the stop.
+        An awaitable that ends in another awaitable is a ``TypeError`` (RES-18): most
+        likely an ``async`` hook a plain decorator hid, its real wait never run."""
         pending = await self._pending(cls, node, variables, caller)
-        if pending is not None:
-            await unshared(pending)
+        if pending is None:
+            return
+        ended = await unshared(pending)
+        if inspect.isawaitable(ended):
+            if inspect.iscoroutine(ended):
+                ended.close()  # never run, so never "never awaited"
+            raise TypeError(
+                f"the waits hook {node.waits} of library {_who(cls)} gave an "
+                f"awaitable that ends in {type(ended).__name__}, another awaitable"
+            )
 
     def _stop_event(self) -> asyncio.Event | None:
         """The event set when the server begins to stop; None when nothing stops it."""

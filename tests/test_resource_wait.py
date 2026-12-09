@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import signal
@@ -543,6 +544,40 @@ async def test_a_wait_that_fails_is_an_internal_error_and_logged(fault, caplog):
     assert ("job", "a") not in jobs.calls  # the read hook not run
     if fault == "awaited-raise":
         assert jobs.released.is_set()
+
+
+def passed_on(hook):
+    """A plain decorator: what it wraps is async, the wrapper is not."""
+
+    @functools.wraps(hook)
+    def wrapper(*args, **kwargs):
+        return hook(*args, **kwargs)
+
+    return wrapper
+
+
+class Decorated(Jobs):
+    """An ``async`` waits hook behind a plain decorator, so it is taken as a sync one
+    whose value is the wait, and that wait ends in the real awaitable."""
+
+    @passed_on
+    async def settled(self, caller, job_id):
+        self._record(caller, "settled", job_id)
+        return self._waiting(job_id)
+
+
+async def test_a_wait_that_ends_in_another_awaitable_is_an_internal_error(caplog):
+    jobs = Decorated()
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.resources")
+    async with Client(served(jobs).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await asyncio.wait_for(client.read_resource("jobs://jobs/a?wait=30s"), 5)
+    assert caught.value.error.code == -32603
+    assert caught.value.error.message == "Internal server error"
+    (record,) = failed(caplog)
+    assert record.exc_info is not None
+    assert jobs.calls == [("settled", "a")]  # the read hook not run
+    assert not jobs.subscribed.is_set()  # the inner wait never started
 
 
 # ---- RES-16, RES-21: a Future or Task the library returns is its own ----------------
