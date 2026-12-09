@@ -9,9 +9,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from docs_app import make
+from docs_app import Mail, make
+from library_server import Jobs
 from plugin_server import DEMO
 
+from kubed.mcp import QuickMCP
 from kubed.mcp.docs import _PAGES, _pages
 from kubed.mcp.openapi import OpenAPI
 
@@ -231,3 +233,94 @@ def test_a_writer_module_missing_below_a_dotted_prefix_is_not_a_page_writer(
 ):
     assert run(tmp_path, "--pages", "kubed.nope.mod:w") == 2
     assert "kubed.nope.mod:w is not a page writer" in capsys.readouterr().err
+
+
+async def test_resources_page_only_with_a_library():
+    assert tuple(await _pages(make(), APP)) == _PAGES
+    pages = await _pages(make(libraries=True), APP)
+    assert tuple(pages) == (
+        "Tools.md",
+        "Resources.md",
+        "Configuration.md",
+        "Endpoints.md",
+    )
+    first = pages["Resources.md"].splitlines()[0]
+    assert "from the server's resource libraries" in first
+
+
+async def test_resources_page_shows_every_node():
+    text = await page("Resources.md", make(libraries=True))
+    who = f"{Mail.__module__}.Mail"
+    want = f"""# Resources
+
+Each collection is a folder: read its `_index.md` to list it, or its `_index.json`.
+
+| Scheme | Library | Description |
+| --- | --- | --- |
+| [`mail://`](#mail) | `{who}` | The mail. |
+| [`bare://`](#bare) | `{Mail.__module__}.Bare` |  |
+
+## mail://
+
+The mail.
+
+Read it all.
+
+| Address | Kind | Media type | Description |
+| --- | --- | --- | --- |
+| `mail://inbox` | collection | `inode/directory` | The mail. |
+| `mail://inbox/{{message_id}}` | item | `application/json` | One message. |
+| `mail://inbox/_next` | special, unlisted |  | Takes the next one. |
+
+## bare://
+
+| Address | Kind | Media type | Description |
+| --- | --- | --- | --- |
+| `bare://x/{{y}}` | item |  |  |
+"""
+    assert want in text
+
+
+async def test_a_waiting_items_address_is_written_with_wait():
+    mcp = QuickMCP("docs", environ={}, distribution=None)
+    mcp.add_library(Jobs())
+    text = await page("Resources.md", mcp)
+    assert "| `jobs://jobs/{job_id}{?wait}` | item |" in text
+    assert "| `jobs://current{?wait}` | item |" in text
+    assert "| `jobs://jobs/{job_id}/log` | item |" in text
+
+
+async def test_an_inherited_docstring_is_not_the_librarys():
+    text = await page("Resources.md", make(libraries=True))
+    assert f"| [`bare://`](#bare) | `{Mail.__module__}.Bare` |  |" in text
+    assert "Base of a resource library" not in text
+
+
+async def test_the_resource_tools_are_listed_with_a_library():
+    text = await page("Tools.md", make(libraries=True))
+    assert "## list_resources" in text and "## read_resource" in text
+    assert "## list_resources" not in await page("Tools.md")
+
+
+def test_a_writer_may_not_write_resources_md_beside_a_library(tmp_path, capsys):
+    flags = ["--pages", "docs_app:resources"]
+    argv = ["docs_app:with_libraries", "--write", "--wiki", str(tmp_path)]
+    assert main([*argv, *flags]) == 2
+    assert "page Resources.md is written twice" in capsys.readouterr().err
+    assert run(tmp_path, *flags) == 0
+    assert (tmp_path / "Resources.md").read_text().endswith("\nx\n")
+
+
+def test_a_stale_resources_page_is_listed(tmp_path, capsys):
+    argv = ["docs_app:with_libraries", "--wiki", str(tmp_path)]
+    assert main([*argv, "--write"]) == 0
+    (tmp_path / "Resources.md").write_text("edited\n")
+    capsys.readouterr()
+    assert main([*argv, "--check"]) == 1
+    assert "Resources.md" in capsys.readouterr().err
+
+
+def test_an_anchor_keeps_no_punctuation_of_a_scheme():
+    from kubed.mcp.docs import _anchor
+
+    assert _anchor("a+b.c") == "abc"

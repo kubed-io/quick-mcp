@@ -13,20 +13,28 @@ and for a read made inside another request.
 from __future__ import annotations
 
 import re
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
-from typing import Any, TypeVar
+from contextlib import suppress
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, TypeVar
 
+import mcp_types
 from fastmcp.exceptions import NotFoundError
 from fastmcp.server.middleware import Middleware
+from fastmcp.tools import ToolResult
 
 from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
+from kubed.mcp.request import get_context, get_http_request
 from kubed.mcp.skills import FolderNotFound
 from mcp.shared.exceptions import MCPError
+
+if TYPE_CHECKING:
+    from fastmcp import FastMCP
 
 _T = TypeVar("_T")
 
 SCHEMES = ("skill", "prompt", "agent", "rule")
-_SCHEME_ALTS = "|".join(map(re.escape, SCHEMES))
 
 
 def _target(prefix: str) -> str:
@@ -34,11 +42,51 @@ def _target(prefix: str) -> str:
     return prefix[:-1]
 
 
-def prefixed(text: str, prefix: str | None) -> str:
-    """``text`` with each address of a served scheme written in ``prefix``'s form.
+def _schemes_of(server: FastMCP | None) -> tuple[str, ...]:
+    """The schemes ``server`` serves: the plugins' (``SCHEMES``), then its libraries',
+    sorted. None, or a server with no library, has the plugins' alone (GW-11)."""
+    # _libraries imports plugins, which imports this module.
+    from kubed.mcp._libraries import _LIBRARIES
+
+    libraries = None if server is None else _LIBRARIES.get(server)
+    if libraries is None:
+        return SCHEMES
+    return (*SCHEMES, *sorted(libraries.schemes - set(SCHEMES)))
+
+
+def _current_server() -> FastMCP | None:
+    """The server of the current request: the context's, else the one FastMCP keeps on
+    the app of an HTTP request, else None."""
+    with suppress(RuntimeError):  # no context
+        return get_context().fastmcp
+    with suppress(RuntimeError):  # no request
+        return getattr(get_http_request().app.state, "fastmcp_server", None)
+    return None
+
+
+@lru_cache(maxsize=128)
+def _writer(prefix: str, schemes: tuple[str, ...]) -> re.Pattern[str]:
+    """The pattern ``_write`` finds an address to write by, for ``prefix``."""
+    target = _target(prefix)
+    never = "(?!)"  # an alternative for a scheme ``schemes`` lacks: matches nothing
+    kept = "|".join(re.escape(s) for s in schemes if s != "skill")
+    kept = rf"(?=(?:{kept})://)" if kept else never
+    skill = "skill" in schemes
+    return re.compile(
+        r"(?<![A-Za-z0-9+.-])(?:"
+        rf"(?P<old>{re.escape(prefix) + 'skill://' if skill else never})"
+        rf"|(?P<kept>{re.escape(prefix)}){kept}"
+        rf"|(?P<skill>{'skill://' if skill else never})(?!{re.escape(target)}/)"
+        rf"|{kept}"
+        ")"
+    )
+
+
+def _write(text: str, prefix: str | None, schemes: tuple[str, ...]) -> str:
+    """``text`` with each address of ``schemes`` written in ``prefix``'s form.
 
     Behind a gateway the form is GW-13's: ``skill://x`` is ``skill://<target>/x``, as
-    agentgateway 1.8 lists it, and ``prompt://``, ``agent://`` and ``rule://`` take the
+    agentgateway 1.8 lists it, and every other scheme, a library's too, takes the
     prefix, ``<prefix>prompt://x``. The pre-1.8 ``<prefix>skill://x`` is rewritten to
     the new form. An address already in either current form is left alone, so the
     result is idempotent, and so is another target's. With no prefix it is ``text``
@@ -48,15 +96,6 @@ def prefixed(text: str, prefix: str | None) -> str:
         return text
     _valid(prefix)
     target = _target(prefix)
-    kept = "|".join(re.escape(s) for s in SCHEMES if s != "skill")
-    pattern = re.compile(
-        r"(?<![A-Za-z0-9+.-])(?:"
-        rf"(?P<old>{re.escape(prefix)}skill://)"
-        rf"|(?P<kept>{re.escape(prefix)})(?=(?:{kept})://)"
-        rf"|(?P<skill>skill://)(?!{re.escape(target)}/)"
-        rf"|(?=(?:{kept})://)"
-        ")"
-    )
 
     def write(found: re.Match[str]) -> str:
         if found["old"] or found["skill"]:
@@ -65,11 +104,20 @@ def prefixed(text: str, prefix: str | None) -> str:
             return found[0]
         return prefix
 
-    return pattern.sub(write, text)
+    return _writer(prefix, schemes).sub(write, text)
 
 
-def unprefixed(uri: str, prefix: str | None = None) -> str:
-    """``uri`` less ``prefix``, the inverse of ``prefixed`` for one address.
+def prefixed(text: str, prefix: str | None) -> str:
+    """``text`` with each address of a scheme this server serves written in
+    ``prefix``'s form (``_write``): the plugins' and, in a request, its libraries'.
+    Off a request it is the plugins' alone (GW-11)."""
+    if prefix is None:
+        return text
+    return _write(text, prefix, _schemes_of(_current_server()))
+
+
+def _take(uri: str, prefix: str | None, schemes: tuple[str, ...]) -> str:
+    """``uri`` less ``prefix``, the inverse of ``_write`` for one address.
 
     Both forms of GW-13 are taken off: ``<prefix><scheme>://x`` and
     ``skill://<target>/x`` are ``<scheme>://x``. ``uri`` itself is returned for any
@@ -84,10 +132,17 @@ def unprefixed(uri: str, prefix: str | None = None) -> str:
     if uri.startswith(gateway):
         return "skill://" + uri[len(gateway) :]
     if uri.startswith(prefix) and uri[len(prefix) :].startswith(
-        tuple(f"{scheme}://" for scheme in SCHEMES)
+        tuple(f"{scheme}://" for scheme in schemes)
     ):
         return uri[len(prefix) :]
     return uri
+
+
+def unprefixed(uri: str, prefix: str | None = None) -> str:
+    """``uri`` less ``prefix`` (``_take``), over the schemes of the request's server."""
+    if prefix is None:
+        return uri
+    return _take(uri, prefix, _schemes_of(_current_server()))
 
 
 def _valid(prefix: str) -> str:
@@ -104,30 +159,92 @@ def prefix() -> str | None:
     return _resolved().prefix
 
 
+# ---- what the server's tools send (GW-10, RES-14) ---------------------------------
+
+
+class _WriteThePrefix(Middleware):
+    """Writes the request's prefix into what the server's tools send (GW-10, RES-14).
+
+    A gateway rewrites the structured fields of a tool result and never its text, so a
+    tool that names ``skill://lib/guide/SKILL.md`` or ``mail://inbox/a`` would send the
+    model to an address the gateway does not serve. The text of a result, a
+    ``ResourceLink``'s ``uri`` and a tool's description are written by GW-5's rule in
+    every scheme the server serves, the plugins' and its libraries'. A result's
+    ``structured_content`` is never written, and a description is written on a copy,
+    never on the registered tool. The first plugin or library adds it
+    (``Plugins.serve_tools``).
+    """
+
+    def __init__(self, server: FastMCP) -> None:
+        # Weak: the server holds this middleware.
+        self._server = weakref.ref(server)
+
+    def _write(self, text: str, prefix: str) -> str:
+        return _write(text, prefix, _schemes_of(self._server()))
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        result = await call_next(context)
+        prefix = _resolved().prefix
+        # A task-augmented call answers with a CreateTaskResult: nothing to write yet.
+        if not isinstance(result, ToolResult) or prefix is None:
+            return result
+        content = []
+        for block in result.content:
+            if isinstance(block, mcp_types.TextContent):
+                text = self._write(block.text, prefix)
+                block = block.model_copy(update={"text": text})
+            elif isinstance(block, mcp_types.ResourceLink):
+                uri = self._write(str(block.uri), prefix)
+                block = block.model_copy(update={"uri": uri})
+            content.append(block)
+        return result.model_copy(update={"content": content})
+
+    async def on_list_tools(self, context: Any, call_next: Any) -> Any:
+        tools = await call_next(context)
+        prefix = _resolved().prefix
+        if prefix is None:
+            return tools
+        return [
+            tool.model_copy(
+                update={"description": self._write(tool.description, prefix)}
+            )
+            if tool.description
+            else tool
+            for tool in tools
+        ]
+
+
 # ---- incoming addresses (GW-4) -----------------------------------------------------
 
-# An address of a served scheme, with or without a prefix before it.
-_SERVED = re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?({_SCHEME_ALTS})://")
 # The methods besides resources/read that name a plugin address.
 _EXTENSION_METHODS = ("skills/get", "rules/get", "resources/directory/read")
 
 
-def _plain(uri: str, prefix: str | None) -> str:
+@lru_cache(maxsize=128)
+def _served(schemes: tuple[str, ...]) -> re.Pattern[str]:
+    """An address of one of ``schemes``, with or without a prefix before it."""
+    alts = "|".join(map(re.escape, schemes))
+    return re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?({alts})://")
+
+
+def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> str:
     """The address the providers are asked for ``uri``, by GW-4's steps.
 
     An address of another scheme, of another prefix, or prefixed on a request with
-    none, is ``uri`` as sent. One that resolves to nothing is ``<scheme>://%2F``, an
-    address no provider serves. Dot segments are resolved in the path, keeping a query
-    or fragment as sent.
+    none, is ``uri`` as sent. One that resolves to nothing, a ``%2F`` in its path
+    included, is ``<scheme>://%2F``, an address no provider serves. Dot segments are
+    resolved in the path, keeping a query or fragment as sent, ``%2F`` and all.
     """
-    served = _SERVED.match(uri)
+    served = _served(schemes).match(uri)
     if served is None:
         return uri
     scheme = f"{served[1]}://"
     nowhere = f"{scheme}%2F"
-    if "%2f" in uri.lower():
+    # An escaped "/" counts in the path alone, which ends at the first "?" or "#": a
+    # query's value may carry one (GW-14).
+    if "%2f" in re.split(r"[?#]", uri[served.end() :], maxsplit=1)[0].lower():
         return nowhere
-    uri = unprefixed(uri, prefix)
+    uri = _take(uri, prefix, schemes)
     if not uri.startswith(scheme):
         return uri
     rest = uri[len(scheme) :]
@@ -165,6 +282,11 @@ def _as_sent(exc: Exception, passed: str, sent: str) -> Exception | None:
     return None
 
 
+def _server_of(context: Any) -> FastMCP | None:
+    """The server of a middleware context; None when it has no FastMCP context."""
+    return getattr(getattr(context, "fastmcp_context", None), "fastmcp", None)
+
+
 class _TakeThePrefix(Middleware):
     """Asks every provider for the plain address of what a client sent (GW-4).
 
@@ -184,7 +306,7 @@ class _TakeThePrefix(Middleware):
             message = context.message.model_copy(update={"uri": passed})
             return call_next(context.copy(message=message))
 
-        return await _taken(sent, ask)
+        return await _taken(sent, ask, _schemes_of(_server_of(context)))
 
     async def on_request(self, context: Any, call_next: Any) -> Any:
         if context.method not in _EXTENSION_METHODS:
@@ -201,13 +323,17 @@ class _TakeThePrefix(Middleware):
                 return call_next(context)
             return call_next(context.copy(message={**message, "uri": passed}))
 
-        return await _taken(sent, ask)
+        return await _taken(sent, ask, _schemes_of(_server_of(context)))
 
 
-async def _taken(sent: str, ask: Callable[[str], Awaitable[_T]]) -> _T:
+async def _taken(
+    sent: str,
+    ask: Callable[[str], Awaitable[_T]],
+    schemes: tuple[str, ...] = SCHEMES,
+) -> _T:
     """``ask`` for the plain address of ``sent`` (GW-4): ``sent`` itself when it has
     nothing to take off, and otherwise a miss names the address as sent."""
-    passed = _plain(sent, prefix())
+    passed = _plain(sent, prefix(), schemes)
     if passed == sent:
         return await ask(sent)
     try:

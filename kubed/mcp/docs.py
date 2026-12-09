@@ -1,4 +1,5 @@
-"""The wiki pages a server's docs are generated as: Tools, Configuration, Endpoints.
+"""The wiki pages a server's docs are generated as: Tools, Resources (with a resource
+library), Configuration, Endpoints.
 
 Each page is read from the server itself, in a stable order and with no date, so a
 second run writes the same text. A sensitive item never shows a default.
@@ -11,6 +12,7 @@ import asyncio
 import importlib
 import inspect
 import json
+import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -108,12 +110,12 @@ async def _tools(mcp: QuickMCP) -> list[Tool]:
     The names come from FastMCP's provider listing, which has no session, request or
     middleware shaping (``mcp.list_tools()`` is shaped per caller). Each is read with
     ``get_tool``, so a server transform shows; a disabled tool, which ``get_tool``
-    does not return, is kept as listed. A server with a plugin has the two resource
-    tools too.
+    does not return, is kept as listed. A server with a plugin or a library has the
+    two resource tools too.
     """
     listed = await mcp.server.local_provider.list_tools()
     found = {t.name: (await mcp.get_tool(t.name)) or t for t in listed}
-    if mcp.plugins:
+    if mcp.plugins or mcp.libraries:
         for name in _RESOURCE_TOOLS:
             if name not in found and (tool := await mcp.get_tool(name)) is not None:
                 found[name] = tool
@@ -296,8 +298,63 @@ def _endpoints_page(document: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
+def _resources_page(mcp: QuickMCP) -> str:
+    """Every library's nodes as declared: a page documents, it does not list, so an
+    unlisted special shows, marked. The docstring is the class's own, never a base's."""
+    from ._libraries import _listed_mime, _listed_template
+    from .resources import describe
+
+    libraries = []
+    for cls in mcp.libraries:
+        raw = cls.__dict__.get("__doc__")
+        doc = inspect.cleandoc(raw) if raw else ""
+        libraries.append((cls, describe(cls), doc))
+    out = [
+        "# Resources",
+        "",
+        "Each collection is a folder: read its `_index.md` to list it, or its "
+        "`_index.json`.",
+        "",
+    ]
+    out += _table(
+        ["Scheme", "Library", "Description"],
+        [
+            [
+                f"[`{shape.scheme}://`](#{_anchor(shape.scheme)})",
+                f"`{cls.__module__}.{cls.__qualname__}`",
+                _first_line(doc),
+            ]
+            for cls, shape, doc in libraries
+        ],
+    )
+    for _cls, shape, doc in libraries:
+        out += ["", f"## {shape.scheme}://", ""]
+        if doc:
+            out += [doc, ""]
+        rows = []
+        for node in shape.nodes:
+            kind = node.kind
+            if not node.listed:
+                kind += ", unlisted"
+            mime = _listed_mime(node)
+            rows.append(
+                [
+                    f"`{_listed_template(shape.scheme, node)}`",
+                    kind,
+                    f"`{mime}`" if mime else "",
+                    node.description or "",
+                ]
+            )
+        out += _table(["Address", "Kind", "Media type", "Description"], rows)
+    return "\n".join(out) + "\n"
+
+
+def _anchor(scheme: str) -> str:
+    return re.sub(r"[^a-z0-9_-]", "", scheme)
+
+
 async def _pages(mcp: QuickMCP, app: str) -> dict[str, str]:
-    """The three pages, by file name."""
+    """The pages, by file name: Resources only for a server with a library."""
     from .openapi import OpenAPI
 
     api = OpenAPI(mcp)
@@ -312,6 +369,12 @@ async def _pages(mcp: QuickMCP, app: str) -> dict[str, str]:
             _endpoints_page(await api.written()),
         ),
     }
+    if mcp.libraries:
+        bodies = {
+            "Tools.md": bodies["Tools.md"],
+            "Resources.md": ("the server's resource libraries", _resources_page(mcp)),
+            **{k: v for k, v in bodies.items() if k != "Tools.md"},
+        }
     return {
         page: f"{_opening(app, page, source)}\n\n{body}"
         for page, (source, body) in bodies.items()

@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `kubed.mcp.resources`: a server declares a resource library, one scheme with its items and specials answered per request, and adds it with `mcp.add_library` or an entry point.
+- A library's collections read as folders, with `_index.md`, `_index.json` and `resources/directory/read`, and `special(..., listed=False)` keeps a special out of them.
+- `Inbox.peek` lists a box's messages without taking them, and `Inbox.pending` lists the ids a reader holds.
+- Behind a gateway prefix, a library's addresses read with it and are written with it in its indexes, its text, tool results, tool descriptions and instructions; `resource_link` builds a tool-result link that carries it.
+- A library's collections, fixed items, listed specials and templates are listed (an unlisted special is not), `completion/complete` offers a template's values from its collection, and `python -m kubed.mcp.docs` writes a `Resources.md` page for a server with a library.
+- A library's `Entry(..., meta={...})` reaches its row's `_meta` in `_index.json` and `resources/directory/read`.
+- A library hook may return a `ResourceContent` or `ResourceResult`, served with its own media type.
+- `NotFound("reason")` from a library hook puts its reason in the miss the client reads.
+- A query on a library address is a miss that says the address takes no query.
+- A library item declared with `item(..., waits="<method>")` long-polls on `?wait=30s` (`ms`, `s`, `m`), cut to the library's `wait_cap` (30 s), through `resources/read` and `read_resource`.
 - `kubed.mcp.client.current()` and `Inject[Client]` name the calling client (`claude`, `codex`,
   `gemini`, `antigravity`, `vscode`, `cursor`) from an explicit `X-MCP-Client`, its `clientInfo`
   or its `User-Agent`.
@@ -36,12 +46,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Go-http-client` or `node` User-Agent is guessed as `antigravity` or `gemini` (`source` is
   `user_agent`), only when the request carried no `clientInfo` but a gateway's.
 - `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
+- Every leading part of a plugin's namespace is a folder of its prompts, agents and rules: `prompt://superpowers/_index.json` lists `superpowers/ultrapowers`.
+- A plugin prompt's `prompts/list` row carries its `prompt://` address and `uriTemplate` in `_meta["io.kubed/prompt"]`, and an agent's `agents/list` card and `agents/get` carry its `agent://` address in `_meta["io.kubed/agent"].uri`.
+- A plugin prompt's address reads rendered with `?arguments=<JSON>` (`prompt://kit/greet.md?arguments={"who":"x"}`), through `resources/read` and `read_resource`, as `prompts/get` renders it.
+
+### Fixed
+
+- A library miss is no longer logged as an error, and a library whose folders cannot be bound is not half-added.
 
 ### Changed
 
+- Behind a gateway prefix, a `skill://`, `prompt://`, `agent://` or `rule://` address in a tool's result text, its `ResourceLink`s and its description carries the prefix, as a library's does.
 - A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
   tools.
 - VS Code sending an explicit other name (`?client=foo`) no longer gets `resources off`.
+- A plugin is refused when a prompt, agent or rule folder it makes is a file of a plugin in its set, or one of its files is such a folder.
+- An escaped `/` (`%2F`) in a plugin or library address's query or fragment no longer makes it resolve to nothing; in its path it still does.
 
 ## [0.11.0] - 2026-12-08
 

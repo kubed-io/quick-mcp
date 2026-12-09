@@ -574,7 +574,7 @@ async def test_agent_meta_adds_keys_beside_the_layers():  # kb#83
     assert "frontmatter" in detail["_meta"][META_KEY]
     assert detail["_meta"][META_KEY] == layers["_meta"][META_KEY]
     assert set(detail["_meta"]) == {*layers["_meta"], "io.kubed.mcp-kb/agent"}
-    assert set(card) == {"name", "description", "capabilities"}
+    assert set(card) == {"name", "description", "capabilities", "_meta"}
     assert card == plain_card
 
 

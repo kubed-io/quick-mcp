@@ -8,6 +8,7 @@ against each other rather than against the provider's own helpers.
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -36,6 +37,7 @@ from kubed.mcp.skills import (
     FolderNotFound,
     Skill,
     SkillsExtension,
+    _index_of,
     load_skill,
     serve,
 )
@@ -119,6 +121,15 @@ async def test_the_manifest_is_never_a_child_and_still_reads():
         manifest = await read_json(client, f"{ROOT}/_manifest")
     assert not [r for r in root if "_manifest" in r["uri"] or "_index" in r["uri"]]
     assert "references/GUIDE.md" in [f["path"] for f in manifest["files"]]
+
+
+def test_an_index_names_templates_after_its_children():
+    children = [{"uri": "x://f/a", "description": "A"}]
+    templates = [{"uriTemplate": "x://f/{id}", "description": "One\nthing"}]
+    md = _index_of("x://f/_index.md", children, templates)
+    assert md.text == "x://f/a: A\nx://f/{id}: One thing\n"
+    js = _index_of("x://f/_index.json", children, templates)
+    assert js.text == json.dumps(children, indent=2)
 
 
 async def test_an_index_of_no_folder_is_not_found():

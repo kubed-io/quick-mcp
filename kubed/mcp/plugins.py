@@ -48,15 +48,24 @@ from urllib.parse import quote, unquote, urlparse
 import anyio
 import anyio.lowlevel
 from fastmcp import FastMCP
+from fastmcp.exceptions import FastMCPError, to_mcp_error
 from fastmcp.prompts import Message, Prompt, PromptResult
-from fastmcp.resources import Resource, ResourceTemplate, TextResource
+from fastmcp.prompts.base import InputRequiredPromptResult
+from fastmcp.resources import (
+    Resource,
+    ResourceContent,
+    ResourceResult,
+    ResourceTemplate,
+    TextResource,
+)
 from fastmcp.server.extensions import MethodBinding
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
 from fastmcp.tools import Tool
 from fastmcp.utilities.versions import VersionSpec, version_sort_key
-from mcp_types import INTERNAL_ERROR, TextContent
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, ElicitRequest, TextContent
 from opentelemetry import trace
+from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
@@ -795,18 +804,21 @@ def _reserved(uri: object) -> bool:
     return bool(sep) and scheme.lower() in _FILE_KINDS
 
 
-def _own_reserved(server: FastMCP) -> str | None:
-    """The URI or URI template of the server's first own resource or template under a
-    reserved scheme, or None (PLUG-72). Read synchronously: ``add_plugin`` is sync,
-    and is called inside running event loops."""
+def _own_resource(
+    server: FastMCP, matches: Callable[[str], bool], rule: str
+) -> str | None:
+    """The URI or URI template of the server's first own resource or template whose
+    string ``matches``, or None. Read synchronously: ``add_plugin`` and ``add_library``
+    are sync, and are called inside running event loops. Without a store to read it
+    warns that the server's own resources are not checked against ``rule``."""
     # FastMCP lists a provider's components only by awaiting, and has no public sync
     # read. This is the one place quick-mcp touches LocalProvider's private store.
     components = getattr(server.local_provider, "_components", None)
     if components is None:
         log.warning(
             "FastMCP's LocalProvider has no _components: the server's own resources "
-            "are not checked against %s (PLUG-72)",
-            _RESERVED_TEXT,
+            "are not checked against %s",
+            rule,
         )
         return None
     for component in components.values():
@@ -816,9 +828,15 @@ def _own_reserved(server: FastMCP) -> str | None:
             uri = component.uri_template
         else:
             continue
-        if _reserved(uri):
+        if matches(uri):
             return uri
     return None
+
+
+def _own_reserved(server: FastMCP) -> str | None:
+    """The URI or URI template of the server's first own resource or template under a
+    reserved scheme, or None (PLUG-72)."""
+    return _own_resource(server, _reserved, f"{_RESERVED_TEXT} (PLUG-72)")
 
 
 def _own_tool(server: FastMCP) -> str | None:
@@ -841,8 +859,8 @@ def _own_tool(server: FastMCP) -> str | None:
 def _serves_itself(name: str) -> str:
     """Why the server's own ``name`` is refused, as both of DLV-7's messages say it."""
     return (
-        f"a server with a plugin serves {name} itself, over every resource, the "
-        "plugins' and its own (DLV-6)"
+        f"a server with a plugin or a library serves {name} itself, over every "
+        "resource (DLV-6)"
     )
 
 
@@ -882,6 +900,17 @@ class _Files(Provider):
         material = build.files.get(uri)
         if material is not None:
             return material.resource
+        address, queried, query = uri.partition("?")
+        if queried:
+            # Only a prompt's address takes a query, ?arguments= (PLUG-82): any other
+            # address with one is the plain miss.
+            material = build.files.get(address)
+            if material is None or not isinstance(material.item, Prompt):
+                return None
+            rendered = _Rendered(uri=address, name=material.item.name)
+            rendered._server, rendered._prompt = self._plugins._server, material.item
+            rendered._sent, rendered._query = uri, query
+            return rendered
         if not skills._is_index(uri):
             return None
         # A rewritten build holds its indexes, as _Skills reads a skill folder's.
@@ -896,6 +925,118 @@ class _Files(Provider):
             return None
         children = (await self._plugins.pinned()).build.folders.get(uri)
         return None if children is None else copy.deepcopy(list(children))
+
+
+# The reasons of a rendered read's refusals (PLUG-83).
+ONLY_ARGUMENTS = "a prompt address takes only ?arguments="
+NOT_STRINGS = "?arguments= is not a JSON object of strings"
+NOT_FLAT = "it renders more than user text: get it with prompts/get"
+
+
+class _Unrendered(MCPError, FastMCPError):
+    """A rendered read refused: ``-32602`` ``Cannot render '<uri>': <reason>``, the
+    address as sent in ``data``, logged by FastMCP at DEBUG, as a miss is (PLUG-83)."""
+
+    def __init__(self, uri: str, reason: str) -> None:
+        MCPError.__init__(
+            self,
+            code=INVALID_PARAMS,
+            message=f"Cannot render {uri!r}: {reason}",
+            data={"uri": uri},
+        )
+        self.log_level = logging.DEBUG
+
+
+def _arguments_in(query: str) -> str | None:
+    """The value of the first ``arguments=`` of ``query``, as sent; None when it holds
+    anything else, an empty or a nameless part included (PLUG-83)."""
+    found: str | None = None
+    for part in query.split("&"):
+        name, equals, value = part.partition("=")
+        if name != "arguments" or not equals:
+            return None
+        if found is None:
+            found = value
+    return found
+
+
+def _given(value: str) -> dict[str, str] | None:
+    """The arguments ``value`` gives, percent-decoded once (a ``+`` stays one) and read
+    as a JSON object of strings or nulls, less those null or ``""`` (PLUG-26); None
+    for any other value."""
+    try:
+        data = json.loads(unquote(value))
+    except (ValueError, RecursionError):  # nested past the decoder's depth
+        return None
+    if not isinstance(data, dict) or not all(
+        v is None or isinstance(v, str) for v in data.values()
+    ):
+        return None
+    return {k: v for k, v in data.items() if v not in (None, "")}
+
+
+def _asked_for(result: InputRequiredPromptResult) -> list[str]:
+    """The names a render asking for input asks for: each form's properties."""
+    names: dict[str, None] = {}
+    for asked in (result.input_required.input_requests or {}).values():
+        if isinstance(asked, ElicitRequest):
+            schema = getattr(asked.params, "requested_schema", None) or {}
+            names.update(dict.fromkeys(schema.get("properties") or {}))
+    return list(names)
+
+
+def _internal() -> MCPError:
+    """What a rendered read that broke answers, as ``prompts/get`` does (PLUG-83)."""
+    return MCPError(code=INTERNAL_ERROR, message="Internal server error")
+
+
+class _Rendered(Resource):
+    """A prompt's address read with a query: rendered as ``prompts/get`` renders it,
+    in the same request, or refused (PLUG-82, PLUG-83). Never listed, never kept."""
+
+    _server: FastMCP = PrivateAttr()
+    _prompt: Prompt = PrivateAttr()
+    _sent: str = PrivateAttr()
+    _query: str = PrivateAttr()
+
+    async def _read(self) -> ResourceResult:
+        sent, prompt = self._sent, self._prompt
+        value = _arguments_in(self._query)
+        if value is None:
+            raise skills._Miss(sent, ONLY_ARGUMENTS)
+        given = _given(value)
+        if given is None:
+            raise _Unrendered(sent, NOT_STRINGS)
+        declared = [a.name for a in prompt.arguments or []]
+        missing = [
+            a.name for a in prompt.arguments or [] if a.required and a.name not in given
+        ]
+        if missing:
+            raise _Unrendered(sent, f"missing {', '.join(missing)}")
+        try:
+            # Through the server's middleware and view, so each prompt renders in its
+            # own dialect, then is prefixed (GW-7).
+            result = await self._server.render_prompt(prompt.name, given)
+        except (MCPError, FastMCPError) as exc:
+            # What prompts/get refuses the caller is named; anything else is internal,
+            # its original logged by FastMCP with the read.
+            error = to_mcp_error(exc).error
+            if error.code == INVALID_PARAMS:
+                raise _Unrendered(sent, error.message) from None
+            raise _internal() from exc
+        except Exception as exc:
+            raise _internal() from exc
+        if isinstance(result, InputRequiredPromptResult):
+            # A resource read is not interactive: the input asked for is missing.
+            asked = _asked_for(result) or [n for n in declared if n not in given]
+            raise _Unrendered(sent, f"missing {', '.join(asked) or 'input'}")
+        texts = []
+        for message in result.messages:
+            if message.role != "user" or not isinstance(message.content, TextContent):
+                raise _Unrendered(sent, NOT_FLAT)
+            texts.append(message.content.text)
+        content = ResourceContent("\n\n".join(texts), mime_type="text/markdown")
+        return ResourceResult([content])
 
 
 class _Agents(AgentsExtension):
@@ -1017,8 +1158,8 @@ def _material(
 
     The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70, RUL-10): a
     prompt's ``io.kubed/prompt``, a rule's ``io.kubed/rule``, or everything
-    ``agents/get`` gives as an agent's ``_meta``, its served name added to
-    ``io.kubed/agent``. The row is that alone:
+    ``agents/get`` gives as an agent's ``_meta``, its served name and its address
+    added to ``io.kubed/agent`` (PLUG-85). The row is that alone:
     ``to_mcp_resource(_meta=...)`` leaves out the ``fastmcp`` key FastMCP's
     ``get_meta`` always adds, and the tests that compare a row's whole ``_meta`` guard
     that override.
@@ -1032,7 +1173,7 @@ def _material(
         meta[META_KEY] = {"name": item.name, **meta[META_KEY]}
     else:
         description = item.description
-        meta = index_meta(item, text)
+        meta = index_meta(item, text, file.uri)
     resource = _FileResource(
         uri=file.uri,
         name=item.name,
@@ -1045,22 +1186,55 @@ def _material(
     return _Material(served, file, text, resource, row, item)
 
 
+def _addressed_prompt(prompt: Prompt, uri: str, text: str) -> Prompt:
+    """``prompt``, read from ``text`` at ``uri``, as it is served: its ``_meta`` gains
+    the ``io.kubed/prompt`` its file's row has, its address included, beside any meta
+    of its own (PLUG-85)."""
+    meta = {**(prompt.meta or {}), **index_meta(prompt, text, uri)}
+    return prompt.model_copy(update={"meta": meta})
+
+
+def _addressed_agent(agent: Agent, uri: str) -> Agent:
+    """``agent`` as it is served at ``uri``: its card's ``_meta["io.kubed/agent"]`` is
+    its address, and its definition's gains it (PLUG-85)."""
+    card = copy.deepcopy(agent.card)
+    detail = copy.deepcopy(agent.detail)
+    card["_meta"] = {META_KEY: {"uri": uri}}
+    detail.setdefault("_meta", {}).setdefault(META_KEY, {})["uri"] = uri
+    return Agent(name=agent.name, card=card, detail=detail)
+
+
 def _as_served(file: _File, text: str | None) -> str:
     """What ``file`` reads as: the bytes read unless a build changed its text (None)."""
     return file.data.decode("utf-8") if text is None else text
 
 
 def _folders_in(material: _Material) -> tuple[str, str, list[tuple[str, int]]]:
-    """The scheme and namespace of ``material``'s file, and each folder it sits in as
-    its URI and its depth below the namespace, the namespace's own first (PLUG-68)."""
+    """The scheme and namespace of ``material``'s file, and each folder above it as its
+    URI and its depth below the namespace, from the first segment down (PLUG-68,
+    PLUG-79): a leading part of the namespace has a negative depth, the namespace's own
+    folder 0."""
     file = material.file
     scheme = file.uri.partition("://")[0]
     namespace = material.served.plugin.namespace
-    folders = [
-        (_file_uri(scheme, namespace, file.place[:depth]), depth)
-        for depth in range(len(file.place))
+    return scheme, namespace, _folders_at(scheme, namespace, file.place)
+
+
+def _folders_at(
+    scheme: str, namespace: str, place: Sequence[str]
+) -> list[tuple[str, int]]:
+    """Each folder above a file at ``place`` under ``namespace``, as ``_folders_in``
+    gives them."""
+    segments = namespace.split("/")
+    leading = [
+        (_file_uri(scheme, "/".join(segments[:n]), ()), n - len(segments))
+        for n in range(1, len(segments))
     ]
-    return scheme, namespace, folders
+    folders = [
+        (_file_uri(scheme, namespace, place[:depth]), depth)
+        for depth in range(len(place))
+    ]
+    return leading + folders
 
 
 def _read_place(material: _Material) -> tuple[str, ...]:
@@ -1074,30 +1248,40 @@ def _read_place(material: _Material) -> tuple[str, ...]:
 
 
 def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
-    """Each folder of ``materials``, as its children's rows sorted by URI (PLUG-68).
+    """Each folder of ``materials``, as its children's rows sorted by URI (PLUG-68,
+    PLUG-79, PLUG-80).
 
-    A folder is every one a file sits in, from its namespace down. A namespace's
-    folder is also a row in the folder above it, when that is a folder, named by the
-    namespace alone. A folder two plugins share takes its row from the first.
+    A folder is every one a file sits in, from the first segment of its namespace
+    down, and each is a row in the folder above it, named by its path below the
+    scheme. A folder inside a namespace is described as a folder in that namespace,
+    the first plugin's when two share it; a leading part above every namespace it
+    holds, as a folder in its own path.
     """
-    rows: dict[str, dict] = {}  # each folder's own row, the first plugin's
+    rows: dict[str, dict] = {}  # each folder's own row
+    leading: dict[str, dict] = {}  # each leading part's row, unless a folder inside
     children: dict[str, dict[str, dict]] = {}  # folder -> child URI -> row
     for material in materials:
         file = material.file
         scheme, namespace, folders = _folders_in(material)
+        kind = _FILE_KINDS[scheme]
         for uri, depth in folders:
-            if uri in rows:
-                continue
-            children[uri] = {}
-            name = _joined(namespace, *file.place[:depth])
-            about = f"A folder of {_FILE_KINDS[scheme]} in {namespace}"
-            rows[uri] = skills._folder(uri, name, about)
+            children.setdefault(uri, {})
+            if depth < 0:
+                name = "/".join(namespace.split("/")[:depth])
+                leading.setdefault(
+                    uri, skills._folder(uri, name, f"A folder of {kind} in {name}")
+                )
+            elif uri not in rows:
+                name = _joined(namespace, *file.place[:depth])
+                rows[uri] = skills._folder(
+                    uri, name, f"A folder of {kind} in {namespace}"
+                )
         parent = file.uri.rpartition("/")[0]
         children[parent].setdefault(file.uri, dict(material.row))
-    for uri, row in rows.items():
+    for uri, row in {**leading, **rows}.items():
         parent = uri.rpartition("/")[0]
         if parent in children:
-            # A file and a folder at one URI keep the file's row, pending a spec ruling.
+            # A file and a folder never share an address: the set refuses it (PLUG-80).
             children[parent].setdefault(uri, row)
     return {
         uri: tuple(sorted(found.values(), key=lambda row: row["uri"]))
@@ -1454,7 +1638,8 @@ def _enter(
             )
         if entry.renamed or keys:
             # A renamed file's uri and place were set with its name, above.
-            file = replace(file, item=served_as(file.item, entry.name, keys), meta=keys)
+            agent = _addressed_agent(served_as(file.item, entry.name, keys), file.uri)
+            file = replace(file, item=agent, meta=keys)
         agents.append(file)
         files.append(entry)
 
@@ -1549,6 +1734,7 @@ class _Prefixed(Prompt):
 
     inner: Prompt
     prefix: str
+    schemes: tuple[str, ...] = gateway.SCHEMES
 
     async def _render(self, arguments: dict[str, Any] | None = None) -> PromptResult:
         # FastMCP serves a prompt by its _render, so the inner prompt's own _render and
@@ -1564,7 +1750,7 @@ class _Prefixed(Prompt):
         content = message.content
         if not isinstance(content, TextContent):
             return message
-        text = gateway.prefixed(content.text, self.prefix)
+        text = gateway._write(content.text, self.prefix, self.schemes)
         return message.model_copy(
             update={"content": content.model_copy(update={"text": text})}
         )
@@ -1675,7 +1861,7 @@ class _Rewrite:
         if isinstance(prompt, str):
             self._failed(served, None, file.path, what, prompt)
             return None
-        return prompt, new
+        return _addressed_prompt(prompt, file.uri, new), new
 
     def agent(self, served: _Served, file: _File) -> tuple[Agent, str | None] | None:
         """An agent, rewritten, and its text when that changed (else None): the one
@@ -1700,7 +1886,7 @@ class _Rewrite:
             reason = f"its name is now {agent.name!r}, not {file.read_name!r}"
             self._failed(served, None, file.path, what, reason)
             return None
-        return served_as(agent, item.name, file.meta), new
+        return _addressed_agent(served_as(agent, item.name, file.meta), file.uri), new
 
     def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
         """A rule, rewritten, and its text when that changed (else None): the one read
@@ -1747,8 +1933,9 @@ class _Rewrite:
             material, depth = first[folder]
             parts = PurePosixPath(material.file.path).parent.parts
             # The place as read ends in a suffix of the file's folder, and depth is
-            # below its length, so this drops what is there and never more.
-            below = len(_read_place(material)) - 1 - depth
+            # below its length, so this drops what is there and never more. A leading
+            # part's site is its plugin's namespace folder (PLUG-80).
+            below = len(_read_place(material)) - 1 - max(depth, 0)
             path = _joined(*parts[: len(parts) - below])
             for name in (skills.INDEX_MD, skills.INDEX_JSON):
                 uri = f"{folder}/{name}"
@@ -1815,6 +2002,40 @@ def _nested(served: _Served, earlier: Iterable[_Served]) -> str | None:
     return None
 
 
+def _files_and_folders(served: _Served) -> tuple[set[str], dict[str, None]]:
+    """The address of each prompt, agent and rule file ``served`` serves, and each
+    folder they make, in file order (PLUG-79)."""
+    files: set[str] = set()
+    folders: dict[str, None] = {}
+    namespace = served.plugin.namespace
+    for file in (*served.prompts, *served.agents, *served.rules):
+        files.add(file.uri)
+        scheme = file.uri.partition("://")[0]
+        for uri, _ in _folders_at(scheme, namespace, file.place):
+            folders.setdefault(uri)
+    return files, folders
+
+
+def _clash(served: _Served, earlier: Iterable[_Served]) -> str | None:
+    """Why ``served`` may not join a set holding ``earlier`` (PLUG-80), else None: a
+    folder its files make at a file's address, or a file of its at a folder's, of an
+    earlier plugin or its own. Checked in ``earlier``'s order, then against itself, the
+    first direction before the second for each."""
+    files, folders = _files_and_folders(served)
+    for other in (*earlier, served):
+        theirs, their_folders = (
+            (files, folders) if other is served else _files_and_folders(other)
+        )
+        name = other.plugin.name
+        for uri in folders:
+            if uri in theirs:
+                return f"folder {uri} is a file of plugin {name}"
+        for uri in sorted(files):
+            if uri in their_folders:
+                return f"file {uri} is a folder of plugin {name}"
+    return None
+
+
 class PluginSet:
     """A set of plugins built apart from what is served, then served whole (PLUG-50).
 
@@ -1822,7 +2043,8 @@ class PluginSet:
     the server serves now, unread. A clash is checked against the plugins in this set
     alone, so a set that leaves a plugin out may add another that serves the same
     thing. A skill URI, a prompt name or a prompt's address served already refuses
-    the plugin, and so does a namespace nesting with a skill (PLUG-76); an agent
+    the plugin, and so does a namespace nesting with a skill (PLUG-76) or a file at
+    a folder's address (PLUG-80); an agent
     name is renamed or skipped instead, and an agent whose address is served
     skipped, decided as the plugin enters the set (PLUG-64, PLUG-66), so each
     returns the plugin as it entered. A refused plugin raises and leaves the set
@@ -1880,7 +2102,8 @@ class PluginSet:
         """Adds ``served`` to the set as it enters it, and returns that: refused whole
         when a skill, a prompt or a prompt's address of it is owned already, or when
         its namespace and a skill of the set nest (PLUG-76), its agents named and
-        addressed by the set (PLUG-64, PLUG-66)."""
+        addressed by the set (PLUG-64, PLUG-66), and refused when a file and a folder
+        of it and the set, or of its own, share an address (PLUG-80)."""
         for key in _owned(served):
             if key.startswith(("agent:", "rule:")):
                 continue
@@ -1891,6 +2114,9 @@ class PluginSet:
         if (reason := _nested(served, self._served)) is not None:
             raise PluginError(reason)
         entered = _enter(served, self._owners, self._plugins._agent_meta)
+        # Its files as they enter: an agent the set skips or renames makes no folder.
+        if (reason := _clash(entered, self._served)) is not None:
+            raise PluginError(reason)
         self._owners.update(_owned(entered))
         self._served.append(entered)
         return entered
@@ -2018,9 +2244,20 @@ class Plugins:
                 "that has one"
             )
 
+    def serve_tools(self) -> None:
+        """Serves ``list_resources`` and ``read_resource``, and writes the prefix into
+        what every tool sends, once: the first plugin brings them, and so does the
+        first library (DLV-6, GW-10). The caller has refused the server's own tool of
+        either name (``_check_first``, ``Libraries.add``)."""
+        if self._tools is not None:
+            return
+        self._tools = _ResourceTools(lambda: self._pointer)
+        self._server.add_provider(self._tools)
+        self._server.add_middleware(gateway._WriteThePrefix(self._server))
+
     def check_own_tool(self, name: str | None) -> None:
-        """Refuses ``name`` for the server's own tool once it has a plugin, when the
-        plugin layer serves a tool by that name itself (DLV-7)."""
+        """Refuses ``name`` for the server's own tool once it has a plugin or a library,
+        when the plugin layer serves a tool by that name itself (DLV-7)."""
         if self._tools is not None and name in TOOL_NAMES:
             raise ValueError(
                 f"{name}: {_serves_itself(name)}, so the server's own is refused "
@@ -2085,9 +2322,10 @@ class Plugins:
         prefix = self._prefix_of(key)
         if prefix is None:
             return self._rewriters
+        schemes = self._schemes_in(key)
 
         def write(site: Site, text: str) -> str:
-            return gateway.prefixed(text, prefix)
+            return gateway._write(text, prefix, schemes)
 
         write.__name__ = write.__qualname__ = "gateway prefix (GW-5)"  # PLUG-59's log
         return (*self._rewriters, write)
@@ -2095,8 +2333,24 @@ class Plugins:
     def _key(self, state: _State, view: View, prefix: str | None) -> _Key:
         """The build key of ``view`` over ``state`` and the request's ``prefix``: the
         one place a key is made. No prefix is None, so a server behind no gateway
-        keeps the one build it always had (GW-6)."""
-        return (state.generation, view.key, prefix)
+        keeps the one build it always had (GW-6). A prefixed key of a server with
+        libraries holds the schemes it serves as a fourth part, so a library added
+        later is written into the next build; with none the key is as it always was,
+        and a plain build is never touched."""
+        schemes = gateway._schemes_of(self._server)
+        if prefix is None or schemes == gateway.SCHEMES:
+            return (state.generation, view.key, prefix)
+        return (state.generation, view.key, prefix, schemes)
+
+    @staticmethod
+    def _schemes_in(key: _Key) -> tuple[str, ...]:
+        """The schemes part of a key ``_key`` made; a key of three parts, a prefixed
+        one built by hand, has the plugins' alone."""
+        if len(key) < 4:
+            return gateway.SCHEMES
+        schemes = key[3]
+        assert isinstance(schemes, tuple)
+        return schemes
 
     @staticmethod
     def _prefix_of(key: _Key) -> str | None:
@@ -2355,6 +2609,7 @@ class Plugins:
                         **{f: getattr(prompt, f) for f in Prompt.model_fields},
                         inner=prompt,
                         prefix=prefix,
+                        schemes=self._schemes_in(key),
                     )
                 )
                 materials.append(
@@ -2600,7 +2855,7 @@ class Plugins:
                         uri=uri,
                         data=data,
                         text=text,
-                        item=prompt,
+                        item=_addressed_prompt(prompt, uri, text),
                         stem=path.stem,
                         folders=tuple(folders_in),
                         place=place,
@@ -2639,7 +2894,7 @@ class Plugins:
                         uri=uri,
                         data=data,
                         text=text,
-                        item=agent,
+                        item=_addressed_agent(agent, uri),
                         stem=path.stem,
                         folders=tuple(segments),
                         place=place,
@@ -2711,9 +2966,7 @@ class Plugins:
         if self._files is None:
             self._files = _Files(self)
             self._server.add_provider(self._files)
-        if self._tools is None:
-            self._tools = _ResourceTools(lambda: self._pointer)
-            self._server.add_provider(self._tools)
+        self.serve_tools()
         if self._agents is None:
             self._agents = _Agents(self)
             self._server.add_extension(self._agents)

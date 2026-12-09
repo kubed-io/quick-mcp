@@ -77,10 +77,14 @@ def _survives_json(value: object) -> bool:
         return False
 
 
-def index_meta(prompt: Prompt, text: str) -> dict[str, dict[str, Any]]:
+def index_meta(
+    prompt: Prompt, text: str, uri: str | None = None
+) -> dict[str, dict[str, Any]]:
     """What a prompt's row registers it by (PLUG-69): ``{META_KEY: ...}`` with its MCP
     ``name``, its ``arguments`` as ``prompts/list`` gives them, and each invocation
-    key the frontmatter of ``text``, the file as served, sets as written.
+    key the frontmatter of ``text``, the file as served, sets as written. Given its
+    ``uri``, its ``prompt://`` address, it holds that and its ``uriTemplate`` too, the
+    address with ``{?arguments}`` (PLUG-84, PLUG-85).
 
     The keys are read from ``text`` and not the prompt, so a reader's ``Prompt``
     (PLUG-62) has them too. A text with no header, a header that does not parse or is
@@ -103,7 +107,10 @@ def index_meta(prompt: Prompt, text: str) -> dict[str, dict[str, Any]]:
             for key in INVOCATION_KEYS
             if key in header and _survives_json(header[key])
         }
-    return {META_KEY: {"name": prompt.name, "arguments": arguments, **keys}}
+    meta = {"name": prompt.name, "arguments": arguments, **keys}
+    if uri is not None:
+        meta |= {"uri": uri, "uriTemplate": f"{uri}{{?arguments}}"}
+    return {META_KEY: meta}
 
 
 class FilePrompt(Prompt):

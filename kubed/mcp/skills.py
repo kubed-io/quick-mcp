@@ -36,7 +36,7 @@ from urllib.parse import quote
 
 import mcp_types
 from fastmcp import FastMCP
-from fastmcp.exceptions import NotFoundError
+from fastmcp.exceptions import FastMCPError, NotFoundError
 from fastmcp.resources import Resource, TextResource
 from fastmcp.resources.base import ResourceContent, ResourceResult
 from fastmcp.server.context import Context
@@ -65,6 +65,7 @@ from mcp.shared.exceptions import MCPError
 from . import _media
 from .delivery import _delivered
 from .protocol import AdvertiseLegacyExtensions
+from .resources import NotFound
 
 __all__ = [
     "EntryOnlySkillProvider",
@@ -340,15 +341,23 @@ def _folder(uri: str, name: str, description: str) -> dict:
     )
 
 
-def _index_md(children: list[dict]) -> str:
-    """One line per child: a description's own newlines (YAML ``|``) collapse."""
+def _index_md(children: list[dict], templates: Sequence[dict] = ()) -> str:
+    """One line per child, then one per template: a description's own newlines (YAML
+    ``|``) collapse."""
     return "".join(
-        f"{c['uri']}: {' '.join(c.get('description', '').split())}\n" for c in children
+        f"{c['uri']}: {' '.join((c.get('description') or '').split())}\n"
+        for c in children
+    ) + "".join(
+        f"{t['uriTemplate']}: {' '.join((t.get('description') or '').split())}\n"
+        for t in templates
     )
 
 
 _INDEXES = {
-    INDEX_JSON: ("application/json", lambda children: json.dumps(children, indent=2)),
+    INDEX_JSON: (
+        "application/json",
+        lambda children, templates: json.dumps(children, indent=2),
+    ),
     INDEX_MD: ("text/markdown", _index_md),
 }
 
@@ -364,8 +373,11 @@ async def _index_resource(folders: Folders, uri: str) -> Resource | None:
     return _index_of(uri, children)
 
 
-def _index_of(uri: str, children: list[dict]) -> TextResource:
-    """The index file at ``uri``, one of ``_INDEXES``, listing ``children``."""
+def _index_of(
+    uri: str, children: list[dict], templates: Sequence[dict] = ()
+) -> TextResource:
+    """The index file at ``uri``, one of ``_INDEXES``, listing ``children`` and, in the
+    Markdown one, the ``templates`` after them."""
     parent, _, name = uri.rpartition("/")
     mime_type, render = _INDEXES[name]
     return TextResource(
@@ -373,7 +385,7 @@ def _index_of(uri: str, children: list[dict]) -> TextResource:
         name=uri.split("://", 1)[-1],
         description=f"What is in {parent}",
         mime_type=mime_type,
-        text=render(children),
+        text=render(children, templates),
     )
 
 
@@ -401,7 +413,13 @@ class _DirectoryRead:
         return MethodBinding(DIRECTORY_READ, _DirectoryReadParams, self.read)
 
     async def read(self, ctx: Any, params: _DirectoryReadParams) -> dict:
-        children = await self._folders.children(params.uri)
+        try:
+            children = await self._folders.children(params.uri)
+        except NotFound as exc:
+            # A library's folder that says why it is not there (RES-24).
+            raise MCPError(
+                code=INVALID_PARAMS, message=_because("Directory not found", exc.reason)
+            ) from None
         if children is None:
             raise MCPError(code=INVALID_PARAMS, message="Directory not found")
         start = _offset(params.cursor, len(children))
@@ -469,6 +487,27 @@ def _offset(cursor: str | None, total: int) -> int:
     raise MCPError(code=INVALID_PARAMS, message="Invalid directory cursor")
 
 
+def _because(miss: str, reason: str | None) -> str:
+    """``miss``, then ``: <reason>`` when a library gave one (RES-24)."""
+    return f"{miss}: {reason}" if reason else miss
+
+
+class _Miss(MCPError, FastMCPError):
+    """A library read that found nothing: the standard ``-32602`` with the address as
+    data, and the hook's reason after it when it gave one (RES-24), logged by FastMCP at
+    DEBUG. A miss is the caller's, not a fault (#177 M-4); a hook that raises anything
+    else is still an ERROR."""
+
+    def __init__(self, uri: str, reason: str | None = None) -> None:
+        MCPError.__init__(
+            self,
+            code=INVALID_PARAMS,
+            message=_because(f"Resource not found: {uri!r}", reason),
+            data={"uri": uri},
+        )
+        self.log_level = logging.DEBUG
+
+
 class FolderNotFound(MCPError):
     """A read of a folder URI: not found, as a missing URI is, naming the index.
 
@@ -501,7 +540,14 @@ class NameTheIndex(Middleware):
         except NotFoundError:
             uri = str(context.message.uri)
             server = context.fastmcp_context and context.fastmcp_context.fastmcp
-            if server is None or await _children(server.providers, uri) is None:
+            if server is None:
+                raise
+            try:
+                children = await _children(server.providers, uri)
+            except NotFound as exc:
+                # A library's folder that is not there: its reason is the miss's.
+                raise _Miss(uri, exc.reason) from None
+            if children is None:
                 raise
             raise FolderNotFound(uri) from None
 

@@ -39,8 +39,9 @@ from ._builtins import (
 )
 from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
+from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
-from ._shutdown import _listen_ender, _stop_hook
+from ._shutdown import _listen_ender, _Stop, _stop_hook
 from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
@@ -78,6 +79,7 @@ from .plugins import (
     View,
     _PinScope,
 )
+from .resources import Library
 
 T = TypeVar("T")
 P = ParamSpec("P")
@@ -496,6 +498,16 @@ class QuickMCP:
         # QuickMCP.get_tool.
         self.get_tool = self.server.get_tool
         self._plugins = Plugins(self.server, self._container)
+        # The server's stop (APP-15): the listen-ender and the reads that wait share it.
+        self._stop = _Stop()
+        self._libraries = Libraries(
+            self.server,
+            self._container,
+            self._plugins,
+            self.server.name,
+            stop=self._stop,
+        )
+        _LIBRARIES[self.server] = self._libraries
         # The inputs resolve once per request, inside _CallScope and outside the pin, so
         # the build key's prefix is the one this request resolved.
         self._resolver = _Resolver(
@@ -512,12 +524,16 @@ class QuickMCP:
         # The same four, for a resources/read alone, before FastMCP looks its address
         # up: the component scopes above share what they find open (APP-19).
         _open_the_seam(
-            self.server, _ReadScopes(self._container, self._resolver, self._plugins)
+            self.server,
+            _ReadScopes(self._container, self._resolver, self._plugins, self.server),
         )
         # Inside the resolution, so the handshake echoes and is written for this
         # request's; appended, as no other middleware needs to see it first.
         self._instructions: Instructions | None = None
         self.add_middleware(_Describe(lambda: self._instructions, self._plugins))
+        # Installed libraries import here, so a broken one stops construction with the
+        # config still unclaimed.
+        self._libraries.load_installed()
         # Claimed only once every argument has passed: from here on a component may
         # have registered, so the load stays claimed.
         loaded._claim()
@@ -684,16 +700,18 @@ class QuickMCP:
         """FastMCP's ``resource``, with its signature, given what it is given (APP-4),
         except that once the server has a plugin a URI or template under
         ``prompt://``, ``agent://`` or ``rule://`` is refused with a ``ValueError``:
-        those are the plugins' (PLUG-72). FastMCP's own documentation follows."""
+        those are the plugins' (PLUG-72); so is one under a scheme a library serves
+        (RES-5). FastMCP's own documentation follows."""
         self._plugins.check_own(uri)
+        self._libraries.check_own(uri)
         return self.server.resource(uri, *args, **kwargs)
 
     @_signed_as(FastMCP.tool)
     def tool(self, name_or_fn: Any = None, *args: Any, **kwargs: Any) -> Any:
         """FastMCP's ``tool``, with its signature, given what it is given (APP-4),
-        except that once the server has a plugin a tool named ``list_resources`` or
-        ``read_resource`` is refused with a ``ValueError``: the plugin layer serves
-        both itself (DLV-7). FastMCP's own documentation follows."""
+        except that once the server has a plugin or a library a tool named
+        ``list_resources`` or ``read_resource`` is refused with a ``ValueError``: the
+        plugin layer serves both itself (DLV-7). FastMCP's own documentation follows."""
         name = kwargs.get("name")
         if name is None:
             if isinstance(name_or_fn, str):
@@ -749,6 +767,20 @@ class QuickMCP:
         as Claude Code merges them (``read_plugin``).
         """
         return self._plugins.add(address, namespace, manifest)
+
+    def add_library(self, library: Library) -> Library:
+        """Adds ``library``, an instance of a ``Library`` subclass, and returns it.
+
+        A class is a ``TypeError``: an installed class is registered by an entry point.
+        A library without a scheme, with a scheme that is not a lowercase RFC 3986 one
+        without ``+``, with a plugin's (``skill``, ``prompt``, ``agent``, ``rule``) or
+        MCP Apps' (``ui``), with one another library has, or whose scheme the server
+        has a resource of its own under, is refused with a ``LibraryError`` (a
+        ``ValueError``), and nothing of it is kept (RES-4). Once added, ``resource``
+        refuses its scheme (RES-5). The container gives the instance back as
+        ``await mcp.resolve(type(library))``.
+        """
+        return self._libraries.add(library)
 
     def plugin_set(self) -> PluginSet:
         """A new, empty set of plugins, not served until ``serve(set)`` (PLUG-50).
@@ -942,6 +974,11 @@ class QuickMCP:
         """The plugins of the served set, in the order they were added to it."""
         return self._plugins.served
 
+    @property
+    def libraries(self) -> tuple[type[Library], ...]:
+        """The classes of the server's resource libraries, in the order added."""
+        return self._libraries.classes
+
     def singleton(
         self,
         key: type[T],
@@ -1073,7 +1110,8 @@ class QuickMCP:
         if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
-        with _stop_hook() as stop:
+        self._stop.reset()  # each run starts unstopped
+        with _stop_hook(self._stop) as stop:
             self.server.run(
                 transport=transport,
                 host=server.host,

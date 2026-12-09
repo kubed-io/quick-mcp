@@ -46,12 +46,11 @@ class Served:
     port: int
     out: queue.Queue[str] = field(default_factory=queue.Queue)
 
-    def started(self) -> None:
-        """Waits for the ``slow`` tool to say it started, past uvicorn's access log."""
+    def started(self, line: str = "slow: started") -> None:
+        """Waits for the server to print ``line``, past uvicorn's access log: the
+        ``slow`` tool's start by default."""
         deadline = time.monotonic() + WAIT
-        while self.out.get(timeout=max(deadline - time.monotonic(), 0)) != (
-            "slow: started"
-        ):
+        while self.out.get(timeout=max(deadline - time.monotonic(), 0)) != line:
             pass
 
     def stop(self) -> tuple[float, str]:
@@ -214,6 +213,30 @@ class Call:
         return self.result
 
 
+class Read:
+    """A ``resources/read`` of ``uri``, in a thread of its own."""
+
+    def __init__(self, port: int, uri: str) -> None:
+        self.result: dict | None = None
+        self.error: str | None = None
+        self._thread = threading.Thread(
+            target=self._read, args=(port, uri), daemon=True
+        )
+        self._thread.start()
+
+    def _read(self, port: int, uri: str) -> None:
+        try:
+            response = _post(port, "resources/read", {"uri": uri}, **{"Mcp-Name": uri})
+            self.result = json.loads(response.read())
+        except Exception as error:  # noqa: BLE001  # the test reads it
+            self.error = repr(error)
+
+    def end(self) -> dict | None:
+        self._thread.join(WAIT)
+        assert self.error is None, self.error
+        return self.result
+
+
 def assert_stopped_cleanly(
     server: Served, seconds: float, err: str, within: float = 1.5
 ) -> None:
@@ -274,6 +297,17 @@ def test_a_call_past_the_graceful_timeout_is_still_cancelled() -> None:
     assert "Cancel 1 running task(s), timeout graceful shutdown exceeded" in err, err
     assert 1 <= seconds < 3, (seconds, err)
     assert listen.end() == "eof"
+
+
+@pytest.mark.integration
+def test_a_waiting_read_is_answered_when_the_server_stops() -> None:
+    with served("wait") as server:
+        read = Read(server.port, "held://it?wait=60s")
+        server.started("held: waiting")
+        seconds, err = server.stop()
+    assert_stopped_cleanly(server, seconds, err)
+    result = read.end()
+    assert result is not None and result["result"]["contents"][0]["text"] == "held"
 
 
 # -- the listen-ender, in-process --------------------------------------------
@@ -495,3 +529,14 @@ def test_a_stop_before_the_first_listen_starts_its_event_set() -> None:
         return stop.event().is_set()
 
     assert asyncio.run(first()) is True
+
+
+def test_the_hook_records_to_the_stop_it_is_given(monkeypatch) -> None:
+    from kubed.mcp._shutdown import _stop_hook
+
+    monkeypatch.setattr(uvicorn.Server, "handle_exit", lambda self, sig, frame: None)
+    given = _stop()
+    with _stop_hook(given) as stop:
+        assert stop is given
+        uvicorn.Server.handle_exit(object.__new__(uvicorn.Server), signal.SIGTERM, None)
+    assert given.stopping
