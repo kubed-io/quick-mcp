@@ -355,23 +355,25 @@ class Libraries:
         """The rows of every library, in the order added and then declared: each
         listed node with no variable, a collection, a special or a fixed item (Decided
         1); and the template of each listed node with a variable, spelled as FastMCP
-        spells it (Decided 2). No hook runs, and the request's delivery inputs change
-        nothing here."""
+        spells it (Decided 2). A waiting item's template ends in ``{?wait}``, and a
+        fixed waiting item has that template beside its row (RES-17). No hook runs, and
+        the request's delivery inputs change nothing here."""
         resources: list[mcp_types.Resource] = []
         templates: list[mcp_types.ResourceTemplate] = []
         for cls, (scheme, _) in self._added.items():
             for node in describe(cls).nodes:
                 if not node.listed:
                     continue
-                if node.variables:
+                if node.variables or node.waits:
                     templates.append(
                         mcp_types.ResourceTemplate(
-                            uriTemplate=_template(scheme, node.path),
+                            uriTemplate=_listed_template(scheme, node),
                             name=node.name,
                             description=node.description,
                             mimeType=_listed_mime(node),
                         )
                     )
+                if node.variables:
                     continue
                 resources.append(
                     mcp_types.Resource(
@@ -404,7 +406,7 @@ class Libraries:
                 for each in shape.nodes
                 if each.listed
                 and each.variables
-                and _template(scheme, each.path) == _lowered(uri)
+                and _listed_template(scheme, each) == _lowered(uri)
             ),
             None,
         )
@@ -755,15 +757,16 @@ class Libraries:
             if not member.listed:
                 continue
             path = fill(member.path)
-            if "{" in path:
+            fixed = "{" not in path
+            if fixed and path not in seen:
+                rows.append(row(path, member.name, None, None))
+            if not fixed or member.waits:
                 template = {
-                    "uriTemplate": _template(scheme, path),
+                    "uriTemplate": _listed_template(scheme, member, path),
                     "name": member.name,
                     "description": member.description,
                 }
                 templates.append({k: v for k, v in template.items() if v is not None})
-            elif path not in seen:
-                rows.append(row(path, member.name, None, None))
         return Folder(rows, templates)
 
 
@@ -775,6 +778,14 @@ def _template(scheme: str, path: str) -> str:
         return "{" + found.group(2) + ("*" if found.group(1) else "") + "}"
 
     return f"{scheme}://{_VARIABLE.sub(spell, path)}"
+
+
+def _listed_template(scheme: str, node: _Node, path: str | None = None) -> str:
+    """``node``'s template as it is listed and written: ``_template`` of ``path``
+    (its own path when None), then ``{?wait}`` when the item waits (RES-17). The
+    template a read is matched against stays the path alone."""
+    spelled = _template(scheme, node.path if path is None else path)
+    return spelled + "{?wait}" if node.waits else spelled
 
 
 def _declared(node: _Node) -> dict[str, Any]:

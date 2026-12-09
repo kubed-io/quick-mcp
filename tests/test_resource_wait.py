@@ -688,3 +688,86 @@ def test_the_server_and_its_libraries_share_one_stop():
 
     mcp = served(Jobs())
     assert _LIBRARIES[mcp.server]._stop is mcp._stop
+
+
+# ---- RES-17: {?wait} where a waiting item's template is written -----------------------
+
+WAITING = "jobs://jobs/{job_id}{?wait}"
+CURRENT = "jobs://current{?wait}"
+LOG = "jobs://jobs/{job_id}/log"
+
+
+async def complete(client: Client, uri: str, name: str) -> mcp_types.Completion:
+    ref = mcp_types.ResourceTemplateReference(type="ref/resource", uri=uri)
+    return await client.complete(ref, {"name": name, "value": ""})
+
+
+async def test_a_waiting_items_template_is_listed_with_wait():
+    async with Client(served(Jobs()).server) as client:
+        templates = [t.uri_template for t in await client.list_resource_templates()]
+        rows = [str(r.uri) for r in await client.list_resources()]
+    assert templates == [WAITING, CURRENT, LOG]
+    assert "jobs://current" in rows  # a fixed waiting item keeps its row (Q1)
+    assert not [r for r in rows if "{" in r]
+
+
+async def test_a_waiting_items_template_row_keeps_its_name():
+    async with Client(served(Jobs()).server) as client:
+        listed = {t.uri_template: t for t in await client.list_resource_templates()}
+    assert listed[WAITING].name == "job"
+    assert listed[CURRENT].name == "current"
+
+
+async def test_the_index_spells_the_template_as_the_listing_does():
+    async with Client(served(Jobs()).server) as client:
+        md = (await client.read_resource("jobs://jobs/_index.md"))[0].text
+        page = await read_directory(client, uri="jobs://jobs")
+    assert md.splitlines() == [
+        "jobs://jobs/a: ",
+        "jobs://jobs/b: ",
+        "jobs://jobs/_next: ",
+        f"{WAITING}: ",
+        f"{LOG}: ",
+    ]
+    assert not [r for r in page["resources"] if "{" in r["uri"]]
+
+
+async def test_a_fixed_waiting_member_is_its_row_and_its_template_in_the_index():
+    class Desk(Jobs):
+        @collection("desk")
+        def desk(self, caller):
+            return []
+
+        @item("desk/now", waits="settled_now")
+        def now(self, caller):
+            return "now"
+
+        def settled_now(self, caller):
+            return None
+
+    async with Client(served(Desk()).server) as client:
+        md = (await client.read_resource("jobs://desk/_index.md"))[0].text
+        page = await read_directory(client, uri="jobs://desk")
+    assert [r["uri"] for r in page["resources"]] == ["jobs://desk/now"]
+    assert md == "jobs://desk/now: \njobs://desk/now{?wait}: \n"
+
+
+async def test_completion_answers_the_listed_template_and_gives_nothing_for_wait():
+    async with Client(served(Jobs()).server) as client:
+        ids = await complete(client, WAITING, "job_id")
+        waits = await complete(client, WAITING, "wait")
+        fixed = await complete(client, CURRENT, "wait")
+        old = await complete(client, "jobs://jobs/{job_id}", "job_id")
+    assert ids.values == ["a", "b"]
+    assert waits.values == fixed.values == []
+    assert old.values == []  # the path alone is no listed template
+
+
+async def test_the_listing_is_written_with_the_prefix_behind_a_gateway():
+    async with over_http(served(Jobs()), header="kb+") as client:
+        templates = [t.uri_template for t in await client.list_resource_templates()]
+        md = (await client.read_resource("kb+jobs://jobs/_index.md"))[0].text
+        ids = await complete(client, f"kb+{WAITING}", "job_id")
+    assert templates == [WAITING, CURRENT, LOG]  # unprefixed (RES-14)
+    assert f"kb+{WAITING}" in md and f"kb+{LOG}" in md
+    assert ids.values == ["a", "b"]
