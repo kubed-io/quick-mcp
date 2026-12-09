@@ -54,11 +54,14 @@ async def until(
     """Return when ``pending`` ends, ``seconds`` pass or ``stop`` is set, whichever is
     first (RES-18, RES-21); raise what ``pending`` raised.
 
-    However it ends, cancelled included, ``pending`` is cancelled if it is still
-    running and its end awaited, so the library's ``finally`` has run before this
-    returns or raises: an abandoned read leaves no waiter behind.
+    ``pending`` is waited on in a task of its own. A coroutine is run in that task and,
+    however the wait ends, cancelled included, cancelled if it is still running and its
+    end awaited, so the library's ``finally`` has run before this returns or raises: an
+    abandoned read leaves no waiter behind. A Future or Task the library returns is the
+    library's: it is only no longer waited on, never cancelled, so another reader may
+    still wait on it and the library may still resolve it.
     """
-    waited = asyncio.ensure_future(pending)
+    waited = asyncio.ensure_future(_unshared(pending))
     racing: set[asyncio.Future[object]] = {waited}
     stopping = None
     if stop is not None:
@@ -74,3 +77,11 @@ async def until(
             await asyncio.wait((waited,))
     if not waited.cancelled() and (error := waited.exception()) is not None:
         raise error
+
+
+async def _unshared(pending: Awaitable[object]) -> object:
+    """``pending``'s value; a Future or Task is shielded, so cancelling the wait never
+    cancels it."""
+    if asyncio.isfuture(pending):
+        return await asyncio.shield(pending)
+    return await pending

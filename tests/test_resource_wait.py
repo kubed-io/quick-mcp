@@ -508,6 +508,95 @@ async def test_a_wait_that_fails_is_an_internal_error_and_logged(fault, caplog):
         assert jobs.released.is_set()
 
 
+# ---- RES-16, RES-21: a Future or Task the library returns is its own ----------------
+
+
+class Shared(Library):
+    """One Future every reader waits on, resolved by the library when the job ends."""
+
+    scheme = "jobs"
+
+    def __init__(self) -> None:
+        self.state = "working"
+        self.changed: asyncio.Future[None] | None = None
+
+    @item("current", waits="settled")
+    def current(self, caller):
+        return f"job {self.state}"
+
+    def settled(self, caller):
+        if self.state != "working":
+            return None
+        if self.changed is None:
+            self.changed = asyncio.get_running_loop().create_future()
+        return self.changed
+
+    def finish(self) -> None:
+        self.state = "done"
+        assert self.changed is not None
+        self.changed.set_result(None)
+
+
+async def test_a_short_wait_on_a_shared_future_leaves_it_to_the_longer_one():
+    jobs = Shared()
+    async with Client(served(jobs).server) as client:
+        long = asyncio.create_task(client.read_resource("jobs://current?wait=20s"))
+        while jobs.changed is None:
+            await asyncio.sleep(0.01)
+        short = await asyncio.wait_for(
+            client.read_resource("jobs://current?wait=100ms"), 5
+        )
+        assert short[0].text == "job working"
+        await asyncio.sleep(0.1)
+        assert not jobs.changed.cancelled()
+        assert not long.done()  # still waiting
+        jobs.finish()  # the library's own write still succeeds
+        got = await asyncio.wait_for(long, 5)
+    assert got[0].text == "job done"
+
+
+class OwnTask(Library):
+    """The job's own Task is what a reader waits on."""
+
+    scheme = "jobs"
+
+    def __init__(self) -> None:
+        self.state = "working"
+        self.go = asyncio.Event()
+        self.task: asyncio.Task[None] | None = None
+
+    @item("current", waits="settled")
+    def current(self, caller):
+        return f"job {self.state}"
+
+    def settled(self, caller):
+        if self.state != "working":
+            return None
+        if self.task is None:
+            self.task = asyncio.ensure_future(self.work())
+        return self.task
+
+    async def work(self) -> None:
+        await self.go.wait()
+        self.state = "done"
+
+
+async def test_a_wait_on_the_jobs_own_task_leaves_it_running():
+    jobs = OwnTask()
+    async with Client(served(jobs).server) as client:
+        got = await asyncio.wait_for(
+            client.read_resource("jobs://current?wait=100ms"), 5
+        )
+        assert got[0].text == "job working"
+        assert jobs.task is not None
+        await asyncio.sleep(0.05)
+        assert not jobs.task.done()  # neither cancelled nor ended
+        jobs.go.set()
+        await asyncio.wait_for(jobs.task, 5)
+        got = await client.read_resource("jobs://current")
+    assert got[0].text == "job done"
+
+
 # ---- until(): the race, in-process --------------------------------------------------
 
 

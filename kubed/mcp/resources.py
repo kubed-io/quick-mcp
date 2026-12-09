@@ -323,7 +323,9 @@ def item(
 
     ``waits`` names the method a ``?wait=`` read waits on (RES-16), of the same shape:
     it returns None when the value is not about to change, else an awaitable that ends
-    when it has. An ``async`` one is awaited once for that value.
+    when it has. An ``async`` one is awaited once for that value. A coroutine is run
+    for the read and cancelled when the wait ends; a Future or Task the library
+    returns is only no longer waited on, never cancelled, so readers may share one.
     """
     return _decorator("item", template, name, description, mime_type, waits=waits)
 
