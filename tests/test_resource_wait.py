@@ -12,6 +12,7 @@ import mcp_types
 import pytest
 import uvicorn
 from fastmcp import Client
+from fastmcp.server.middleware import Middleware
 from gateway_server import over_http
 from library_server import Jobs, served
 from mcp.shared.exceptions import MCPError
@@ -683,6 +684,37 @@ async def test_a_cancelled_read_over_http_releases_it(mode):
         got = await client.read_resource("jobs://jobs/b")
         assert got[0].text == "job b done see jobs://jobs/b"
     assert ("job", "a") not in jobs.calls
+
+
+class Ended(Middleware):
+    """Notes whether the library's ``finally`` had run when a read ended."""
+
+    def __init__(self, jobs: Jobs) -> None:
+        self.jobs = jobs
+        self.released: list[bool] = []
+        self.ended = asyncio.Event()
+
+    async def on_read_resource(self, context, call_next):
+        try:
+            return await call_next(context)
+        finally:
+            self.released.append(self.jobs.released.is_set())
+            self.ended.set()
+
+
+@pytest.mark.parametrize("over", ["memory", "auto", "legacy"])
+async def test_a_cancelled_read_ends_after_the_librarys_finally_has_run(over):
+    jobs = Jobs()
+    mcp = served(jobs)
+    ended = Ended(jobs)
+    mcp.add_middleware(ended)
+    opened = Client(mcp.server) if over == "memory" else over_http(mcp, mode=over)
+    async with opened as client:
+        read = asyncio.create_task(client.read_resource("jobs://jobs/a?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        read.cancel()  # the SDK cancels the request's anyio scope
+        await asyncio.wait_for(ended.ended.wait(), 5)
+    assert ended.released == [True]
 
 
 # ---- RES-21: a server that stops answers every wait -----------------------------------

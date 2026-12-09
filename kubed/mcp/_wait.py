@@ -11,6 +11,8 @@ import asyncio
 import re
 from typing import TYPE_CHECKING
 
+import anyio
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
@@ -74,9 +76,28 @@ async def until(
             stopping.cancel()
         if not waited.done():
             waited.cancel()
-            await asyncio.wait((waited,))
+            await _ended(waited)
     if not waited.cancelled() and (error := waited.exception()) is not None:
         raise error
+
+
+async def _ended(waited: asyncio.Future[object]) -> None:
+    """Return once ``waited`` is done, its ``finally`` run, however often this is
+    cancelled meanwhile; then raise the cancel, if one came.
+
+    The SDK cancels a request through an anyio scope, which cancels again at every
+    await until the scope is left: the shield keeps it out, and the loop catches a
+    plain task's cancel.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not waited.done():
+        try:
+            with anyio.CancelScope(shield=True):
+                await asyncio.wait((waited,))
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
 
 
 async def _unshared(pending: Awaitable[object]) -> object:

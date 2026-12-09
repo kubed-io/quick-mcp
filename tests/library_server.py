@@ -75,6 +75,7 @@ class Jobs(Library):
         try:
             await event.wait()
         finally:
+            await asyncio.sleep(0)  # a finally that awaits, as an unsubscribe would
             self.released.set()
 
     @collection("jobs")
