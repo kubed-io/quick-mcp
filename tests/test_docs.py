@@ -10,8 +10,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from docs_app import Mail, make
+from library_server import Jobs
 from plugin_server import DEMO
-from test_resource_wait import Jobs
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.docs import _PAGES, _pages
