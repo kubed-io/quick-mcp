@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A library hook may return a `ResourceContent` or `ResourceResult`, served with its own media type.
 - `NotFound("reason")` from a library hook puts its reason in the miss the client reads.
 - A query on a library address is a miss that says the address takes no query.
+- A library item declared with `item(..., waits="<method>")` long-polls on `?wait=30s` (`ms`, `s`, `m`), cut to the library's `wait_cap` (30 s), through `resources/read` and `read_resource`.
 - `kubed.mcp.client.current()` and `Inject[Client]` name the calling client (`claude`, `codex`,
   `gemini`, `antigravity`, `vscode`, `cursor`) from an explicit `X-MCP-Client`, its `clientInfo`
   or its `User-Agent`.

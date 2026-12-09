@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import math
 import re
 import weakref
 from collections.abc import Callable, Mapping
@@ -173,11 +174,15 @@ class _Spec:
     variables: tuple[str, ...]
     order: int
     listed: bool = True
+    waits: str | None = None
 
 
 @dataclass(frozen=True)
 class Node:
-    """One declared node of a library, in declaration order."""
+    """One declared node of a library, in declaration order.
+
+    ``waits`` is the method an item's read waits on, None for a node that never waits.
+    """
 
     kind: Literal["collection", "item", "special"]
     path: str
@@ -188,14 +193,16 @@ class Node:
     variables: tuple[str, ...]
     order: int
     listed: bool = True
+    waits: str | None = None
 
 
 @dataclass(frozen=True)
 class Shape:
-    """A library class described: its scheme and its nodes."""
+    """A library class described: its scheme, its nodes and its longest wait."""
 
     scheme: str
     nodes: tuple[Node, ...]
+    wait_cap: float = 30
 
     def members(self, collection: Node) -> tuple[Node, ...]:
         """The nodes that belong to ``collection``, in declaration order: those under
@@ -275,10 +282,19 @@ def _decorator(
     description: str | None,
     mime_type: str | None,
     listed: bool = True,
+    waits: str | None = None,
 ) -> Callable[[Callable], Callable]:
     variables = _variables(kind, path)
     spec = _Spec(
-        kind, path, name, description, mime_type, variables, next(_ORDER), listed
+        kind,
+        path,
+        name,
+        description,
+        mime_type,
+        variables,
+        next(_ORDER),
+        listed,
+        waits,
     )
 
     def mark(fn: Callable) -> Callable:
@@ -301,9 +317,17 @@ def item(
     name: str | None = None,
     description: str | None = None,
     mime_type: str | None = None,
+    waits: str | None = None,
 ) -> Callable[[Callable], Callable]:
-    """The method reads one item at ``template``: ``(self, caller, **vars)``."""
-    return _decorator("item", template, name, description, mime_type)
+    """The method reads one item at ``template``: ``(self, caller, **vars)``.
+
+    ``waits`` names the method a ``?wait=`` read waits on (RES-16), of the same shape:
+    it returns None when the value is not about to change, else an awaitable that ends
+    when it has. An ``async`` one is awaited once for that value. A coroutine is run
+    for the read and cancelled when the wait ends; a Future or Task the library
+    returns is only no longer waited on, never cancelled, so readers may share one.
+    """
+    return _decorator("item", template, name, description, mime_type, waits=waits)
 
 
 def special(
@@ -322,9 +346,13 @@ def special(
 
 
 class Library:
-    """Base of a resource library: set ``scheme`` and decorate methods."""
+    """Base of a resource library: set ``scheme`` and decorate methods.
+
+    ``wait_cap`` is the longest a ``?wait=`` read waits, in seconds (RES-17).
+    """
 
     scheme: ClassVar[str]
+    wait_cap: ClassVar[float] = 30
 
 
 _cache: weakref.WeakKeyDictionary[type, Shape] = weakref.WeakKeyDictionary()
@@ -370,6 +398,32 @@ def _check_hook(cls: type, attr: str, spec: _Spec) -> None:
         )
 
 
+def _check_waits(cls: type, spec: _Spec) -> None:
+    if spec.waits is None:
+        return
+    if not inspect.isfunction(inspect.getattr_static(cls, spec.waits, None)):
+        raise LibraryError(
+            f"library {_who(cls)} is not added: {spec.path!r} waits on "
+            f"{spec.waits!r}, which is no method of the library"
+        )
+    _check_hook(cls, spec.waits, spec)
+
+
+def _wait_cap(cls: type) -> float:
+    cap = getattr(cls, "wait_cap", None)
+    if (
+        isinstance(cap, bool)
+        or not isinstance(cap, int | float)
+        or not math.isfinite(cap)
+        or cap <= 0
+    ):
+        raise LibraryError(
+            f"library {_who(cls)} is not added: wait_cap is a number of seconds "
+            f"above 0, not {cap!r}"
+        )
+    return cap
+
+
 def _shape_of(path: str) -> str:
     return _VARIABLE.sub("{}", path)
 
@@ -380,6 +434,7 @@ def describe(cls: type[Library]) -> Shape:
     if cached is not None:
         return cached
     scheme = _scheme(cls)
+    wait_cap = _wait_cap(cls)
     found: list[tuple[str, _Spec]] = []
     for attr in dir(cls):
         spec = getattr(inspect.getattr_static(cls, attr), "__kubed_node__", None)
@@ -390,6 +445,7 @@ def describe(cls: type[Library]) -> Shape:
     nodes: list[Node] = []
     for attr, spec in found:
         _check_hook(cls, attr, spec)
+        _check_waits(cls, spec)
         shape = _shape_of(spec.path)
         if shape in shapes:
             raise LibraryError(
@@ -408,9 +464,10 @@ def describe(cls: type[Library]) -> Shape:
                 spec.variables,
                 spec.order,
                 spec.listed,
+                spec.waits,
             )
         )
-    result = Shape(scheme, tuple(nodes))
+    result = Shape(scheme, tuple(nodes), wait_cap)
     _cache[cls] = result
     return result
 

@@ -301,7 +301,7 @@ def _endpoints_page(document: dict[str, Any]) -> str:
 def _resources_page(mcp: QuickMCP) -> str:
     """Every library's nodes as declared: a page documents, it does not list, so an
     unlisted special shows, marked. The docstring is the class's own, never a base's."""
-    from ._libraries import _listed_mime, _template
+    from ._libraries import _listed_mime, _listed_template
     from .resources import describe
 
     libraries = []
@@ -339,7 +339,7 @@ def _resources_page(mcp: QuickMCP) -> str:
             mime = _listed_mime(node)
             rows.append(
                 [
-                    f"`{_template(shape.scheme, node.path)}`",
+                    f"`{_listed_template(shape.scheme, node)}`",
                     kind,
                     f"`{mime}`" if mime else "",
                     node.description or "",

@@ -10,8 +10,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from docs_app import Mail, make
+from library_server import Jobs
 from plugin_server import DEMO
 
+from kubed.mcp import QuickMCP
 from kubed.mcp.docs import _PAGES, _pages
 from kubed.mcp.openapi import OpenAPI
 
@@ -277,6 +279,15 @@ Read it all.
 | `bare://x/{{y}}` | item |  |  |
 """
     assert want in text
+
+
+async def test_a_waiting_items_address_is_written_with_wait():
+    mcp = QuickMCP("docs", environ={}, distribution=None)
+    mcp.add_library(Jobs())
+    text = await page("Resources.md", mcp)
+    assert "| `jobs://jobs/{job_id}{?wait}` | item |" in text
+    assert "| `jobs://current{?wait}` | item |" in text
+    assert "| `jobs://jobs/{job_id}/log` | item |" in text
 
 
 async def test_an_inherited_docstring_is_not_the_librarys():
