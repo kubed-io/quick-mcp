@@ -600,6 +600,55 @@ async def test_a_wait_on_the_jobs_own_task_leaves_it_running():
     assert got[0].text == "job done"
 
 
+class AwaitsItself(Library):
+    """An ``async`` waits hook that awaits the change itself, not returning it."""
+
+    scheme = "jobs"
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.changed = asyncio.Event()
+        self.released = asyncio.Event()
+
+    @item("current", waits="settled")
+    def current(self, caller):
+        return "job working"
+
+    async def settled(self, caller):
+        self.started.set()
+        try:
+            await self.changed.wait()
+        finally:
+            self.released.set()
+
+
+class AwaitsItselfShort(AwaitsItself):
+    wait_cap = 0.5
+
+
+async def test_an_async_hook_that_awaits_the_change_is_cut_to_the_cap():
+    jobs = AwaitsItselfShort()
+    async with Client(served(jobs).server) as client:
+        started = asyncio.get_running_loop().time()
+        got = await asyncio.wait_for(client.read_resource("jobs://current?wait=2m"), 5)
+        took = asyncio.get_running_loop().time() - started
+    assert got[0].text == "job working"
+    assert 0.45 <= took < 1.5
+    assert jobs.released.is_set()
+
+
+async def test_an_async_hook_that_awaits_the_change_ends_at_the_stop():
+    jobs = AwaitsItself()
+    mcp = served(jobs)
+    async with Client(mcp.server) as client:
+        read = asyncio.create_task(client.read_resource("jobs://current?wait=30s"))
+        await asyncio.wait_for(jobs.started.wait(), 5)
+        mcp._stop.record()
+        got = await asyncio.wait_for(read, 2)
+    assert got[0].text == "job working"
+    assert jobs.released.is_set()
+
+
 # ---- until(): the race, in-process --------------------------------------------------
 
 

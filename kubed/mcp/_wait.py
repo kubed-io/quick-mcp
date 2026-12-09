@@ -16,7 +16,7 @@ import anyio
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-__all__ = ["WAIT_SOURCE", "duration", "until", "wait_value"]
+__all__ = ["WAIT_SOURCE", "duration", "unshared", "until", "wait_value"]
 
 WAIT_SOURCE = "query parameter wait"
 
@@ -63,7 +63,7 @@ async def until(
     library's: it is only no longer waited on, never cancelled, so another reader may
     still wait on it and the library may still resolve it.
     """
-    waited = asyncio.ensure_future(_unshared(pending))
+    waited = asyncio.ensure_future(unshared(pending))
     racing: set[asyncio.Future[object]] = {waited}
     stopping = None
     if stop is not None:
@@ -100,7 +100,7 @@ async def _ended(waited: asyncio.Future[object]) -> None:
         raise cancelled
 
 
-async def _unshared(pending: Awaitable[object]) -> object:
+async def unshared(pending: Awaitable[object]) -> object:
     """``pending``'s value; a Future or Task is shielded, so cancelling the wait never
     cancels it."""
     if asyncio.isfuture(pending):

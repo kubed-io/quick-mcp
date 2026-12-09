@@ -25,7 +25,7 @@ from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
-from ._wait import WAIT_SOURCE, duration, until, wait_value
+from ._wait import WAIT_SOURCE, duration, unshared, until, wait_value
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
 from .gateway import _schemes_of, _take, _write
@@ -567,6 +567,20 @@ class Libraries:
             )
         return value
 
+    async def _settled(
+        self,
+        cls: type[Library],
+        node: _Node,
+        variables: dict[str, Any] | None,
+        caller: Caller,
+    ) -> None:
+        """Return when the value is no longer about to change: the waits hook, awaited
+        when it is ``async``, then what it returned. One wait covers both, so a hook
+        that awaits the change itself is still cut to the cap and ended by the stop."""
+        pending = await self._pending(cls, node, variables, caller)
+        if pending is not None:
+            await unshared(pending)
+
     def _stop_event(self) -> asyncio.Event | None:
         """The event set when the server begins to stop; None when nothing stops it."""
         return None if self._stop is None else self._stop.event()
@@ -590,16 +604,15 @@ class Libraries:
         prefix form (RES-13), on a copy: what the hook returned is never changed.
 
         A ``?wait=`` on a waiting item runs its waits hook first, with the same caller,
-        and waits on what it returns until it ends, the wait is over or the server
-        stops; a server already stopping waits no more (RES-16 to RES-21). What the hook
-        or its awaitable raises is answered as the read's own would be."""
+        and waits on the hook and what it returns until they end, the wait is over or
+        the server stops; a server already stopping waits no more (RES-16 to RES-21).
+        What the hook or its awaitable raises is answered as the read's own would be."""
         seconds = self._seconds(cls, node, uri)
         try:
             caller = _caller()
             if seconds is not None and not self._stopping():
-                pending = await self._pending(cls, node, variables, caller)
-                if pending is not None:
-                    await until(pending, seconds, self._stop_event())
+                settled = self._settled(cls, node, variables, caller)
+                await until(settled, seconds, self._stop_event())
             value = await self._invoke(cls, node, variables, caller)
         except NotFound as exc:
             raise _Miss(uri, exc.reason) from None
