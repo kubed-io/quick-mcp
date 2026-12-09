@@ -1067,16 +1067,24 @@ def _folders_in(material: _Material) -> tuple[str, str, list[tuple[str, int]]]:
     file = material.file
     scheme = file.uri.partition("://")[0]
     namespace = material.served.plugin.namespace
+    return scheme, namespace, _folders_at(scheme, namespace, file.place)
+
+
+def _folders_at(
+    scheme: str, namespace: str, place: Sequence[str]
+) -> list[tuple[str, int]]:
+    """Each folder above a file at ``place`` under ``namespace``, as ``_folders_in``
+    gives them."""
     segments = namespace.split("/")
     leading = [
         (_file_uri(scheme, "/".join(segments[:n]), ()), n - len(segments))
         for n in range(1, len(segments))
     ]
     folders = [
-        (_file_uri(scheme, namespace, file.place[:depth]), depth)
-        for depth in range(len(file.place))
+        (_file_uri(scheme, namespace, place[:depth]), depth)
+        for depth in range(len(place))
     ]
-    return scheme, namespace, leading + folders
+    return leading + folders
 
 
 def _read_place(material: _Material) -> tuple[str, ...]:
@@ -1843,6 +1851,40 @@ def _nested(served: _Served, earlier: Iterable[_Served]) -> str | None:
     return None
 
 
+def _files_and_folders(served: _Served) -> tuple[set[str], dict[str, None]]:
+    """The address of each prompt, agent and rule file ``served`` serves, and each
+    folder they make, in file order (PLUG-79)."""
+    files: set[str] = set()
+    folders: dict[str, None] = {}
+    namespace = served.plugin.namespace
+    for file in (*served.prompts, *served.agents, *served.rules):
+        files.add(file.uri)
+        scheme = file.uri.partition("://")[0]
+        for uri, _ in _folders_at(scheme, namespace, file.place):
+            folders.setdefault(uri)
+    return files, folders
+
+
+def _clash(served: _Served, earlier: Iterable[_Served]) -> str | None:
+    """Why ``served`` may not join a set holding ``earlier`` (PLUG-80), else None: a
+    folder its files make at a file's address, or a file of its at a folder's, of an
+    earlier plugin or its own. Checked in ``earlier``'s order, then against itself, the
+    first direction before the second for each."""
+    files, folders = _files_and_folders(served)
+    for other in (*earlier, served):
+        theirs, their_folders = (
+            (files, folders) if other is served else _files_and_folders(other)
+        )
+        name = other.plugin.name
+        for uri in folders:
+            if uri in theirs:
+                return f"folder {uri} is a file of plugin {name}"
+        for uri in sorted(files):
+            if uri in their_folders:
+                return f"file {uri} is a folder of plugin {name}"
+    return None
+
+
 class PluginSet:
     """A set of plugins built apart from what is served, then served whole (PLUG-50).
 
@@ -1850,7 +1892,8 @@ class PluginSet:
     the server serves now, unread. A clash is checked against the plugins in this set
     alone, so a set that leaves a plugin out may add another that serves the same
     thing. A skill URI, a prompt name or a prompt's address served already refuses
-    the plugin, and so does a namespace nesting with a skill (PLUG-76); an agent
+    the plugin, and so does a namespace nesting with a skill (PLUG-76) or a file at
+    a folder's address (PLUG-80); an agent
     name is renamed or skipped instead, and an agent whose address is served
     skipped, decided as the plugin enters the set (PLUG-64, PLUG-66), so each
     returns the plugin as it entered. A refused plugin raises and leaves the set
@@ -1908,7 +1951,8 @@ class PluginSet:
         """Adds ``served`` to the set as it enters it, and returns that: refused whole
         when a skill, a prompt or a prompt's address of it is owned already, or when
         its namespace and a skill of the set nest (PLUG-76), its agents named and
-        addressed by the set (PLUG-64, PLUG-66)."""
+        addressed by the set (PLUG-64, PLUG-66), and refused when a file and a folder
+        of it and the set, or of its own, share an address (PLUG-80)."""
         for key in _owned(served):
             if key.startswith(("agent:", "rule:")):
                 continue
@@ -1919,6 +1963,9 @@ class PluginSet:
         if (reason := _nested(served, self._served)) is not None:
             raise PluginError(reason)
         entered = _enter(served, self._owners, self._plugins._agent_meta)
+        # Its files as they enter: an agent the set skips or renames makes no folder.
+        if (reason := _clash(entered, self._served)) is not None:
+            raise PluginError(reason)
         self._owners.update(_owned(entered))
         self._served.append(entered)
         return entered

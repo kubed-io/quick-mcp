@@ -13,7 +13,7 @@ from plugin_server import agent_md, command_md, served, skill, write
 from skill_server import read_directory, read_json, request
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.plugins import View, _labels, _ReadLabels
+from kubed.mcp.plugins import PluginError, View, _labels, _ReadLabels
 from kubed.mcp.protocol import MCPError
 
 pytestmark = pytest.mark.unit
@@ -282,3 +282,126 @@ async def test_the_folders_read_behind_a_prefix(tmp_path):  # GW-5, GW-8
     (indexed,) = json.loads(index["contents"][0]["text"])
     assert indexed["uri"] == "kb+prompt://superpowers/ultrapowers"
     assert [r["uri"] for r in rows["resources"]] == ["prompt://superpowers/ultrapowers"]
+
+
+# ---- a file and a folder never share an address (PLUG-80) --------------------------
+
+
+def one_file(tmp_path, name: str, path: str, text: str | None = None):
+    """A plugin ``name`` serving one file at ``path``."""
+    if text is None:
+        text = agent_md(None) if path.startswith("agents/") else command_md()
+    return plugin(tmp_path, name, {path: text})
+
+
+def refused(mcp: QuickMCP, root, namespace: str) -> str:
+    with pytest.raises(PluginError) as caught:
+        mcp.add_plugin(root, namespace=namespace)
+    return str(caught.value)
+
+
+def test_a_namespace_at_a_files_address_refuses_its_plugin(tmp_path):
+    a = one_file(tmp_path, "a", "commands/x.md")
+    b = one_file(tmp_path, "b", "commands/y.md")
+    mcp = served((a, "kit"))
+    assert refused(mcp, b, "kit/x.md") == (
+        f"plugin {b} is not served: folder prompt://kit/x.md is a file of plugin a"
+    )
+    assert [p.name for p in mcp.plugins] == ["a"]
+
+
+def test_a_file_at_a_namespaces_address_refuses_its_plugin(tmp_path):
+    a = one_file(tmp_path, "a", "commands/x.md")
+    b = one_file(tmp_path, "b", "commands/y.md")
+    mcp = served((b, "kit/x.md"))
+    assert refused(mcp, a, "kit") == (
+        f"plugin {a} is not served: file prompt://kit/x.md is a folder of plugin b"
+    )
+    assert [p.name for p in mcp.plugins] == ["b"]
+
+
+@pytest.mark.parametrize(
+    ("scheme", "path", "inside"),
+    [
+        ("prompt", "commands/x.md", "commands/x.md/y.md"),
+        ("agent", "agents/x.md", "agents/x.md/y.md"),
+        ("rule", "rules/x.md", "rules/x.md/y.md"),
+    ],
+)
+def test_a_folder_inside_a_namespace_at_a_files_address_refuses(
+    tmp_path, scheme, path, inside
+):
+    text = RULE if scheme == "rule" else None
+    a = one_file(tmp_path, "a", path, text)
+    b = one_file(tmp_path, "b", inside, text)
+    mcp = served((a, "kit"))
+    assert refused(mcp, b, "kit") == (
+        f"plugin {b} is not served: folder {scheme}://kit/x.md is a file of plugin a"
+    )
+
+
+def test_one_scheme_never_clashes_with_another(tmp_path):
+    a = one_file(tmp_path, "a", "commands/x.md")
+    b = one_file(tmp_path, "b", "agents/x.md/y.md")
+    mcp = served((a, "kit"), (b, "kit"))
+    assert [p.name for p in mcp.plugins] == ["a", "b"]
+
+
+def test_a_plugin_colliding_with_itself_is_refused_naming_itself(tmp_path):
+    root = write(
+        tmp_path / "p",
+        {
+            ".claude-plugin/plugin.json": json.dumps(
+                {"name": "p", "commands": ["./commands/", "./extra/x.md"]}
+            ),
+            "commands/extra/x.md/y.md": command_md(),
+            "extra/x.md": command_md(),
+        },
+    )
+    mcp = QuickMCP("t")
+    assert refused(mcp, root, "kit") == (
+        f"plugin {root} is not served: folder prompt://kit/extra/x.md is a file of "
+        "plugin p"
+    )
+
+
+def test_the_set_is_checked_in_order_each_direction_in_turn(tmp_path):
+    # d's file prompt://kit/x.md is b's folder (the second direction), and d's folder
+    # prompt://kit/y.md is a's file (the first): b entered first, so b's is named.
+    b = one_file(tmp_path, "b", "commands/z.md")
+    a = one_file(tmp_path, "a", "commands/y.md")
+    d = plugin(
+        tmp_path,
+        "d",
+        {"commands/x.md": command_md(), "commands/y.md/w.md": command_md()},
+    )
+    mcp = served((b, "kit/x.md"), (a, "kit"))
+    assert refused(mcp, d, "kit") == (
+        f"plugin {d} is not served: file prompt://kit/x.md is a folder of plugin b"
+    )
+    mcp = served((a, "kit"), (b, "kit/x.md"))
+    assert refused(mcp, d, "kit") == (
+        f"plugin {d} is not served: folder prompt://kit/y.md is a file of plugin a"
+    )
+
+
+def test_a_staged_set_refuses_whatever_the_view_admits(tmp_path):
+    a = one_file(tmp_path, "a", "commands/x.md")
+    b = one_file(tmp_path, "b", "commands/y.md")
+    mcp = served((a, "kit"))
+    mcp.plugin_view(lambda: View("none", lambda p: False))
+    staging = mcp.plugin_set()
+    staging.keep(mcp.plugins[0])
+    with pytest.raises(PluginError, match=r"folder prompt://kit/x\.md is a file"):
+        staging.add(b, namespace="kit/x.md")
+    assert [p.name for p in staging.plugins] == ["a"]
+
+
+def test_an_agent_the_set_renames_makes_no_folder(tmp_path):
+    # b's agents/x.md/w.md would make agent://kit/x.md, c's file; but a serves its name,
+    # so b serves it renamed, at agent://kit/kit_x.md_w@b.md, and b is not refused.
+    c = one_file(tmp_path, "c", "agents/x.md")
+    a = one_file(tmp_path, "a", "agents/q.md", agent_md("x.md_w"))
+    b = one_file(tmp_path, "b", "agents/x.md/w.md")
+    mcp = served((c, "kit"), (a, "kit"), (b, "kit"))
+    assert mcp.plugins[2].agents == ("kit_x.md_w@b",)

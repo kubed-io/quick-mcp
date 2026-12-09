@@ -566,29 +566,6 @@ async def test_an_address_is_percent_quoted(tmp_path):
     assert [r["uri"] for r in folder] == ["prompt://kit/caf%C3%A9/x.md"]
 
 
-@pytest.mark.parametrize(
-    ("namespace", "files"),
-    [
-        ("kit/x.md", {"commands/y.md": command_md("Y.")}),
-        ("kit", {"commands/x.md/y.md": command_md("Y.")}),
-    ],
-    ids=["namespace", "folder"],
-)
-async def test_a_file_and_a_folder_at_one_uri_keep_the_files_row(
-    tmp_path, namespace, files
-):
-    # No spec row covers this yet: the file's row is kept, and nothing is refused.
-    first = kit_with(tmp_path, "a", {"commands/x.md": command_md("The file.")})
-    second = kit_with(tmp_path, "b", files)
-    async with Client(served((first, "kit"), (second, namespace)).server) as client:
-        top = await rows_of(client, "prompt://kit")
-        text = await read_text(client, "prompt://kit/x.md")
-    at = [r for r in top if r["uri"] == "prompt://kit/x.md"]
-    assert len(at) == 1
-    assert (at[0]["mimeType"], at[0]["description"]) == ("text/markdown", "The file.")
-    assert text == command_md("The file.")
-
-
 async def test_a_folder_read_names_its_index(tmp_path):
     async with Client(flow(tmp_path).server) as client:
         with pytest.raises(MCPError) as caught:

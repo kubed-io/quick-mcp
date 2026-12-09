@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
   tools.
 - VS Code sending an explicit other name (`?client=foo`) no longer gets `resources off`.
+- A plugin is refused when a prompt, agent or rule folder it makes is a file of a plugin in its set, or one of its files is such a folder.
 
 ## [0.11.0] - 2026-12-08
 
