@@ -9,7 +9,8 @@ name: 🧬 Publish Version
 #             that writes a file or a tag; it emits the tag used downstream.
 #   package → check out that tag and build the sdist + wheel → GHA artifact
 #   pypi    → upload that artifact to PyPI
-#   release → attach the same artifact to the GitHub Release
+#   release → kubed-io/actions/release: the GitHub Release, with the same artifact;
+#             a dry run only summarizes it
 #
 # PyPI uses trusted publishing, which PyPI binds to THIS file name and the
 # `pypi` environment — so the upload is a job here, never inside a called
@@ -322,60 +323,29 @@ jobs:
     - name: Publish to PyPI
       uses: pypa/gh-action-pypi-publish@release/v1
 
+  # kubed-io/actions/release writes the body around the release-notes artifact and attaches every
+  # release-assets-* artifact of the run (package.yml's release-assets-pypi). A dry run runs it
+  # too, with pypi skipped: its summary shows the would-be release, and nothing is released.
   release:
     name: Release
-    needs:
-    - decide
-    - version
-    - package
-    - pypi
-    if: needs.decide.outputs.push == 'true'
+    needs: [decide, version, package, pypi]
+    if: ${{ !cancelled() && needs.package.result == 'success' && (needs.pypi.result == 'success' || (needs.decide.outputs.push != 'true' && needs.pypi.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     permissions:
       contents: write   # create the GitHub Release on the existing tag
     steps:
 
-    - name: Download Package
-      uses: actions/download-artifact@v8
+    - name: Release
+      uses: kubed-io/actions/release@release-action
       with:
-        name: ${{ needs.package.outputs.package }}
-        path: dist
+        tag: ${{ needs.version.outputs.tag }}
+        dry_run: ${{ needs.decide.outputs.push != 'true' }}
+        badges: |
+          test.yml
+          quality.yml
+        footer: |
+          ## Install
 
-    - name: Download the Release Notes
-      uses: actions/download-artifact@v8
-      with:
-        name: release-notes
-        path: notes
-
-    - name: Compose the Release Body
-      env:
-        SERVER: ${{ github.server_url }}
-        REPO: ${{ github.repository }}
-        RUN_ID: ${{ github.run_id }}
-        VERSION: ${{ needs.package.outputs.version }}
-      run: |
-        {
-          echo "[![Publish](${SERVER}/${REPO}/actions/workflows/publish.yml/badge.svg)](${SERVER}/${REPO}/actions/runs/${RUN_ID})"
-          echo "[![Test](${SERVER}/${REPO}/actions/workflows/test.yml/badge.svg)](${SERVER}/${REPO}/actions/workflows/test.yml)"
-          echo "[![Quality](${SERVER}/${REPO}/actions/workflows/quality.yml/badge.svg)](${SERVER}/${REPO}/actions/workflows/quality.yml)"
-          echo
-          cat notes/release-notes.md
-          echo
-          echo "## Install"
-          echo
-          echo '```sh'
-          echo "pip install kubed-mcp==${VERSION}"
-          echo '```'
-        } > body.md
-        cat body.md >> "$GITHUB_STEP_SUMMARY"
-
-    - name: Create Release
-      uses: softprops/action-gh-release@v3.0.4
-      with:
-        name: ${{ needs.version.outputs.tag }}
-        tag_name: ${{ needs.version.outputs.tag }}
-        prerelease: ${{ contains(needs.version.outputs.tag, '-') }}
-        body_path: body.md
-        files: |
-          dist/${{ needs.package.outputs.sdist }}
-          dist/${{ needs.package.outputs.wheel }}
+          ```sh
+          pip install kubed-mcp==${{ needs.version.outputs.version }}
+          ```
