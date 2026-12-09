@@ -706,10 +706,11 @@ class Libraries:
 
     def queried(self, uri: str) -> bool:
         """Whether ``uri`` is an address of a library's scheme that carries a query,
-        which is a miss (RES-25). The one query an item declares, ``?wait=`` alone on a
-        waiting item (RES-16 to RES-21), is let through by ``waits_on``; ``folder``
-        refuses every query, since a folder never waits."""
-        return _scheme_of(uri) in self.schemes and "?" in uri
+        which is a miss (RES-25); a ``?`` in its fragment is not one. The one query an
+        item declares, ``?wait=`` alone on a waiting item (RES-16 to RES-21), is let
+        through by ``waits_on``; ``folder`` refuses every query, since a folder never
+        waits."""
+        return _scheme_of(uri) in self.schemes and "?" in uri.split("#", 1)[0]
 
     async def _folder(
         self, cls: type[Library], node: _Node, variables: dict[str, Any] | None

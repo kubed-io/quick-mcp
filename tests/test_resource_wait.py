@@ -332,6 +332,40 @@ async def test_a_fragment_after_the_wait_is_no_part_of_it():
     assert jobs.calls == [("settled", "b"), ("job", "b")]
 
 
+@pytest.mark.parametrize("plain", ["jobs://current#x", "jobs://jobs/_next#x"])
+async def test_a_query_inside_a_fragment_is_no_query(plain):
+    async def read(uri: str) -> tuple[str, str, list[tuple]]:
+        jobs = Jobs()
+        async with Client(served(jobs).server) as client:
+            got = (await client.read_resource(uri))[0].text
+            tool = await client.call_tool("read_resource", {"uri": uri})
+        return got, tool.content[0].text, jobs.calls
+
+    assert await read(f"{plain}?wait=1s") == await read(plain)
+
+
+async def test_a_query_inside_the_fragment_of_an_item_with_a_path_variable_is_fastmcps():
+    # Pins today's behaviour, a known gap (RES-25): FastMCP re-spells a template read
+    # through forward_uri (fastmcp/resources/template.py), which takes the query
+    # without dropping the fragment, so the ?wait=1s inside #x becomes a real query.
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource("jobs://jobs/a/log#x?wait=1s")
+    assert caught.value.error.message == miss("jobs://jobs/a/log?wait=1s", NO_QUERY)
+    assert jobs.calls == []
+
+
+async def test_a_query_inside_a_folders_fragment_is_no_query():
+    async def rows(uri: str) -> tuple[list[str], list[tuple]]:
+        jobs = Jobs()
+        async with Client(served(jobs).server) as client:
+            page = await read_directory(client, uri=uri)
+        return [r["uri"] for r in page["resources"]], jobs.calls
+
+    assert await rows("jobs://jobs#x?wait=1s") == await rows("jobs://jobs#x")
+
+
 async def test_a_repeated_wait_takes_the_first_value():
     jobs = Jobs()
     async with Client(served(jobs).server) as client:
