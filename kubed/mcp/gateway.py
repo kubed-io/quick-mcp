@@ -13,13 +13,16 @@ and for a read made inside another request.
 from __future__ import annotations
 
 import re
+import weakref
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, TypeVar
 
+import mcp_types
 from fastmcp.exceptions import NotFoundError
 from fastmcp.server.middleware import Middleware
+from fastmcp.tools import ToolResult
 
 from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
 from kubed.mcp.request import get_context, get_http_request
@@ -154,6 +157,61 @@ def _valid(prefix: str) -> str:
 def prefix() -> str | None:
     """The current request's prefix, or None: the resolved one (DLV-3)."""
     return _resolved().prefix
+
+
+# ---- what the server's tools send (GW-10, RES-14) ---------------------------------
+
+
+class _WriteThePrefix(Middleware):
+    """Writes the request's prefix into what the server's tools send (GW-10, RES-14).
+
+    A gateway rewrites the structured fields of a tool result and never its text, so a
+    tool that names ``skill://lib/guide/SKILL.md`` or ``mail://inbox/a`` would send the
+    model to an address the gateway does not serve. The text of a result, a
+    ``ResourceLink``'s ``uri`` and a tool's description are written by GW-5's rule in
+    every scheme the server serves, the plugins' and its libraries'. A result's
+    ``structured_content`` is never written, and a description is written on a copy,
+    never on the registered tool. The first plugin or library adds it
+    (``Plugins.serve_tools``).
+    """
+
+    def __init__(self, server: FastMCP) -> None:
+        # Weak: the server holds this middleware.
+        self._server = weakref.ref(server)
+
+    def _write(self, text: str, prefix: str) -> str:
+        return _write(text, prefix, _schemes_of(self._server()))
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        result = await call_next(context)
+        prefix = _resolved().prefix
+        # A task-augmented call answers with a CreateTaskResult: nothing to write yet.
+        if not isinstance(result, ToolResult) or prefix is None:
+            return result
+        content = []
+        for block in result.content:
+            if isinstance(block, mcp_types.TextContent):
+                text = self._write(block.text, prefix)
+                block = block.model_copy(update={"text": text})
+            elif isinstance(block, mcp_types.ResourceLink):
+                uri = self._write(str(block.uri), prefix)
+                block = block.model_copy(update={"uri": uri})
+            content.append(block)
+        return result.model_copy(update={"content": content})
+
+    async def on_list_tools(self, context: Any, call_next: Any) -> Any:
+        tools = await call_next(context)
+        prefix = _resolved().prefix
+        if prefix is None:
+            return tools
+        return [
+            tool.model_copy(
+                update={"description": self._write(tool.description, prefix)}
+            )
+            if tool.description
+            else tool
+            for tool in tools
+        ]
 
 
 # ---- incoming addresses (GW-4) -----------------------------------------------------

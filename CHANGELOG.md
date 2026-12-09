@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Behind a gateway prefix, a `skill://`, `prompt://`, `agent://` or `rule://` address in a tool's result text, its `ResourceLink`s and its description carries the prefix, as a library's does.
 - A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
   tools.
 - VS Code sending an explicit other name (`?client=foo`) no longer gets `resources off`.
