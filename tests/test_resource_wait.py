@@ -612,3 +612,46 @@ async def test_until_raises_what_the_awaitable_raised():
 
     with pytest.raises(RuntimeError, match="boom"):
         await asyncio.wait_for(until(failing(), 30, None), 2)
+
+
+# ---- RES-21: a cancelled read stops waiting -------------------------------------------
+
+
+async def test_a_cancelled_read_releases_the_librarys_wait():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        read = asyncio.create_task(client.read_resource("jobs://jobs/a?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        read.cancel()
+        await asyncio.wait_for(jobs.released.wait(), 5)
+        # the session still serves
+        got = await client.read_resource("jobs://jobs/b")
+        assert got[0].text == "job b done see jobs://jobs/b"
+    assert ("job", "a") not in jobs.calls
+
+
+async def test_a_cancelled_read_resource_call_releases_it_too():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        call = asyncio.create_task(
+            client.call_tool("read_resource", {"uri": "jobs://jobs/a?wait=30s"})
+        )
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        call.cancel()
+        await asyncio.wait_for(jobs.released.wait(), 5)
+        got = await client.read_resource("jobs://jobs/b")
+        assert got[0].text == "job b done see jobs://jobs/b"
+    assert ("job", "a") not in jobs.calls
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+async def test_a_cancelled_read_over_http_releases_it(mode):
+    jobs = Jobs()
+    async with over_http(served(jobs), mode=mode) as client:
+        read = asyncio.create_task(client.read_resource("jobs://jobs/a?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        read.cancel()
+        await asyncio.wait_for(jobs.released.wait(), 5)
+        got = await client.read_resource("jobs://jobs/b")
+        assert got[0].text == "job b done see jobs://jobs/b"
+    assert ("job", "a") not in jobs.calls
