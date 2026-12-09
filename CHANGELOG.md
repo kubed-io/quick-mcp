@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-09
+
 ### Added
 
 - `kubed.mcp.resources`: a server declares a resource library, one scheme with its items and specials answered per request, and adds it with `mcp.add_library` or an entry point.
