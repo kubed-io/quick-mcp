@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `user_agent`), only when the request carried no `clientInfo` but a gateway's.
 - `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
 - Every leading part of a plugin's namespace is a folder of its prompts, agents and rules: `prompt://superpowers/_index.json` lists `superpowers/ultrapowers`.
+- A plugin prompt's `prompts/list` row carries its `prompt://` address and `uriTemplate` in `_meta["io.kubed/prompt"]`, and an agent's `agents/list` card and `agents/get` carry its `agent://` address in `_meta["io.kubed/agent"].uri`.
 
 ### Fixed
 

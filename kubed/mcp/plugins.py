@@ -1026,8 +1026,8 @@ def _material(
 
     The resource's ``_meta`` is what registers it (PLUG-69, PLUG-70, RUL-10): a
     prompt's ``io.kubed/prompt``, a rule's ``io.kubed/rule``, or everything
-    ``agents/get`` gives as an agent's ``_meta``, its served name added to
-    ``io.kubed/agent``. The row is that alone:
+    ``agents/get`` gives as an agent's ``_meta``, its served name and its address
+    added to ``io.kubed/agent`` (PLUG-85). The row is that alone:
     ``to_mcp_resource(_meta=...)`` leaves out the ``fastmcp`` key FastMCP's
     ``get_meta`` always adds, and the tests that compare a row's whole ``_meta`` guard
     that override.
@@ -1041,7 +1041,7 @@ def _material(
         meta[META_KEY] = {"name": item.name, **meta[META_KEY]}
     else:
         description = item.description
-        meta = index_meta(item, text)
+        meta = index_meta(item, text, file.uri)
     resource = _FileResource(
         uri=file.uri,
         name=item.name,
@@ -1052,6 +1052,24 @@ def _material(
     )
     row = skills._wire(resource.to_mcp_resource())
     return _Material(served, file, text, resource, row, item)
+
+
+def _addressed_prompt(prompt: Prompt, uri: str, text: str) -> Prompt:
+    """``prompt``, read from ``text`` at ``uri``, as it is served: its ``_meta`` gains
+    the ``io.kubed/prompt`` its file's row has, its address included, beside any meta
+    of its own (PLUG-85)."""
+    meta = {**(prompt.meta or {}), **index_meta(prompt, text, uri)}
+    return prompt.model_copy(update={"meta": meta})
+
+
+def _addressed_agent(agent: Agent, uri: str) -> Agent:
+    """``agent`` as it is served at ``uri``: its card's ``_meta["io.kubed/agent"]`` is
+    its address, and its definition's gains it (PLUG-85)."""
+    card = copy.deepcopy(agent.card)
+    detail = copy.deepcopy(agent.detail)
+    card["_meta"] = {META_KEY: {"uri": uri}}
+    detail.setdefault("_meta", {}).setdefault(META_KEY, {})["uri"] = uri
+    return Agent(name=agent.name, card=card, detail=detail)
 
 
 def _as_served(file: _File, text: str | None) -> str:
@@ -1488,7 +1506,8 @@ def _enter(
             )
         if entry.renamed or keys:
             # A renamed file's uri and place were set with its name, above.
-            file = replace(file, item=served_as(file.item, entry.name, keys), meta=keys)
+            agent = _addressed_agent(served_as(file.item, entry.name, keys), file.uri)
+            file = replace(file, item=agent, meta=keys)
         agents.append(file)
         files.append(entry)
 
@@ -1710,7 +1729,7 @@ class _Rewrite:
         if isinstance(prompt, str):
             self._failed(served, None, file.path, what, prompt)
             return None
-        return prompt, new
+        return _addressed_prompt(prompt, file.uri, new), new
 
     def agent(self, served: _Served, file: _File) -> tuple[Agent, str | None] | None:
         """An agent, rewritten, and its text when that changed (else None): the one
@@ -1735,7 +1754,7 @@ class _Rewrite:
             reason = f"its name is now {agent.name!r}, not {file.read_name!r}"
             self._failed(served, None, file.path, what, reason)
             return None
-        return served_as(agent, item.name, file.meta), new
+        return _addressed_agent(served_as(agent, item.name, file.meta), file.uri), new
 
     def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
         """A rule, rewritten, and its text when that changed (else None): the one read
@@ -2704,7 +2723,7 @@ class Plugins:
                         uri=uri,
                         data=data,
                         text=text,
-                        item=prompt,
+                        item=_addressed_prompt(prompt, uri, text),
                         stem=path.stem,
                         folders=tuple(folders_in),
                         place=place,
@@ -2743,7 +2762,7 @@ class Plugins:
                         uri=uri,
                         data=data,
                         text=text,
-                        item=agent,
+                        item=_addressed_agent(agent, uri),
                         stem=path.stem,
                         folders=tuple(segments),
                         place=place,

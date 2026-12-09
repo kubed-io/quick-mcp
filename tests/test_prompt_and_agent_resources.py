@@ -828,7 +828,14 @@ async def test_a_prompt_files_row_maps_its_address_to_its_name(tmp_path):
         rows = await read_json(client, "prompt://kit/_index.json")
     (row,) = rows
     assert row["uri"] == "prompt://kit/x.prompt.md"
-    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
+    assert row["_meta"] == {
+        PROMPT_KEY: {
+            "name": "kit_x",
+            "arguments": [],
+            "uri": "prompt://kit/x.prompt.md",
+            "uriTemplate": "prompt://kit/x.prompt.md{?arguments}",
+        }
+    }
 
 
 async def test_a_nested_prompts_row_carries_its_meta(tmp_path):
@@ -838,6 +845,10 @@ async def test_a_nested_prompts_row_carries_its_meta(tmp_path):
         rows = await rows_of(client, "prompt://kit/db")
     assert index == rows
     assert [r["_meta"][PROMPT_KEY]["name"] for r in rows] == ["kit_db_migrate"]
+
+
+# The address a reader's prompt at commands/x.md under kit carries (PLUG-84, PLUG-85).
+X_AT = {"uri": "prompt://kit/x.md", "uriTemplate": "prompt://kit/x.md{?arguments}"}
 
 
 def read_by(tmp_path, text: str) -> QuickMCP:
@@ -865,7 +876,7 @@ async def test_a_readers_prompt_without_a_header_registers_too(tmp_path, text):
     # Review Focus 5
     async with Client(read_by(tmp_path, text).server) as client:
         (row,) = await read_json(client, "prompt://kit/_index.json")
-    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
+    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": [], **X_AT}}
 
 
 async def test_a_readers_prompt_has_its_files_invocation_keys(tmp_path):
@@ -882,6 +893,7 @@ async def test_a_readers_prompt_has_its_files_invocation_keys(tmp_path):
             "arguments": [],
             "disable-model-invocation": ["a", 1],
             "user-invocable": False,
+            **X_AT,
         }
     }
 
@@ -902,7 +914,7 @@ async def test_an_agents_row_is_what_agents_get_gives(tmp_path):
     meta = {k: v for k, v in got["_meta"].items() if k != SERVER_INFO}
     assert meta["io.kubed.mcp-kb/agent"] == {"library": "selenium-flow"}
     assert row["_meta"] == {**meta, AGENT_KEY: {"name": "explorer", **meta[AGENT_KEY]}}
-    assert list(row["_meta"][AGENT_KEY]) == ["name", "frontmatter", "skills"]
+    assert list(row["_meta"][AGENT_KEY]) == ["name", "frontmatter", "skills", "uri"]
 
 
 async def test_a_renamed_agents_row_has_its_served_name(tmp_path):
@@ -953,6 +965,8 @@ async def test_a_prompts_row_behind_a_prefix_is_unprefixed(tmp_path):
         PROMPT_KEY: {
             "name": "lib_ask",
             "arguments": [{"name": "topic", "required": True}],
+            "uri": "prompt://lib/ask.md",
+            "uriTemplate": "prompt://lib/ask.md{?arguments}",
         }
     }
 
