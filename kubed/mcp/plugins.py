@@ -966,7 +966,7 @@ def _given(value: str) -> dict[str, str] | None:
     for any other value."""
     try:
         data = json.loads(unquote(value))
-    except ValueError:
+    except (ValueError, RecursionError):  # nested past the decoder's depth
         return None
     if not isinstance(data, dict) or not all(
         v is None or isinstance(v, str) for v in data.values()

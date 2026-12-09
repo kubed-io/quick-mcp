@@ -189,6 +189,16 @@ async def test_a_value_that_is_no_object_of_strings_fails(tmp_path, value):
     assert message == f"Cannot render {uri!r}: {NOT_STRINGS}"
 
 
+async def test_a_value_nested_past_the_decoders_depth_fails_the_same(tmp_path):
+    # The C decoder raises RecursionError, not ValueError, past its depth.
+    deep = 100_000
+    uri = f"{GREET}?arguments=" + '{"who":' + "[" * deep + "]" * deep + "}"
+    async with Client(server(tmp_path).server) as client:
+        code, message, data = await failed(client, uri)
+    assert (code, data) == (INVALID_PARAMS, {"uri": uri})
+    assert message == f"Cannot render {uri!r}: {NOT_STRINGS}"
+
+
 @pytest.mark.parametrize(
     "query",
     ["?", "?x=1", "?arguments={}&x=1", "?wait=1s", "?arguments", "?Arguments={}"],
