@@ -24,9 +24,10 @@ classifiers = [
 ]
 dependencies = [
   # quick-mcp owns the FastMCP pin, and its servers take FastMCP through it.
-  # The floor is the first release that looks a read's URI up before its middleware,
+  # The floor is the first release that warms its own session-state store when its
+  # lifespan starts (APP-5); 4.2.7 also looks a read's URI up before its middleware,
   # which the plugin layer's read scopes (APP-19) are placed for.
-  "fastmcp>=4.2.7,<5",
+  "fastmcp>=4.2.8,<5",
   # The plugin layer reads command and agent frontmatter itself.
   "pyyaml>=6,<7",
   # The config's sections and its schema are pydantic models.
@@ -43,7 +44,7 @@ store = [
 ]
 # Background tasks (TaskConfig, TasksExtension), re-exported by kubed.mcp.protocol.
 tasks = [
-  "fastmcp[tasks]>=4.2.7,<5",
+  "fastmcp[tasks]>=4.2.8,<5",
   "kubed-mcp[store]",
 ]
 # Telemetry (the telemetry area of the spec), installed by servers' images only.
