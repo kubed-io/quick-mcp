@@ -2029,13 +2029,15 @@ class Plugins:
             )
 
     def serve_tools(self) -> None:
-        """Serves ``list_resources`` and ``read_resource``, once: the first plugin
-        brings them, and so does the first library (DLV-6). The caller has refused the
-        server's own tool of either name (``_check_first``, ``Libraries.add``)."""
+        """Serves ``list_resources`` and ``read_resource``, and writes the prefix into
+        what every tool sends, once: the first plugin brings them, and so does the
+        first library (DLV-6, GW-10). The caller has refused the server's own tool of
+        either name (``_check_first``, ``Libraries.add``)."""
         if self._tools is not None:
             return
         self._tools = _ResourceTools(lambda: self._pointer)
         self._server.add_provider(self._tools)
+        self._server.add_middleware(gateway._WriteThePrefix(self._server))
 
     def check_own_tool(self, name: str | None) -> None:
         """Refuses ``name`` for the server's own tool once it has a plugin or a library,
