@@ -525,6 +525,7 @@ async def test_agents_list_gives_the_cards():
             "name": "helper",
             "description": "Helps with the demo plugin.",
             "capabilities": [],
+            "_meta": {"io.kubed/agent": {"uri": "agent://t/helper.md"}},
         }
     ]
 

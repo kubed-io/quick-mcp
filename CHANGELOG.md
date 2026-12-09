@@ -45,6 +45,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `Go-http-client` or `node` User-Agent is guessed as `antigravity` or `gemini` (`source` is
   `user_agent`), only when the request carried no `clientInfo` but a gateway's.
 - `mcp.add_client` and `mcp.ignore_client` add to the table of known clients.
+- Every leading part of a plugin's namespace is a folder of its prompts, agents and rules: `prompt://superpowers/_index.json` lists `superpowers/ultrapowers`.
+- A plugin prompt's `prompts/list` row carries its `prompt://` address and `uriTemplate` in `_meta["io.kubed/prompt"]`, and an agent's `agents/list` card and `agents/get` carry its `agent://` address in `_meta["io.kubed/agent"].uri`.
+- A plugin prompt's address reads rendered with `?arguments=<JSON>` (`prompt://kit/greet.md?arguments={"who":"x"}`), through `resources/read` and `read_resource`, as `prompts/get` renders it.
 
 ### Fixed
 
@@ -56,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client named by `?client=vscode`, as well as by its `clientInfo`, now gets the VS Code resource
   tools.
 - VS Code sending an explicit other name (`?client=foo`) no longer gets `resources off`.
+- A plugin is refused when a prompt, agent or rule folder it makes is a file of a plugin in its set, or one of its files is such a folder.
+- An escaped `/` (`%2F`) in a plugin or library address's query or fragment no longer makes it resolve to nothing; in its path it still does.
 
 ## [0.11.0] - 2026-12-08
 

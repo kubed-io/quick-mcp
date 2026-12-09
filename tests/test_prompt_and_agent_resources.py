@@ -507,17 +507,18 @@ async def test_a_nested_file_makes_its_folders(tmp_path):
     assert db_md == "prompt://kit/db/migrate.md: Migrate.\n"
 
 
-async def test_a_namespace_above_is_a_folder_only_with_a_plugin_under_it(tmp_path):
+async def test_a_namespace_above_is_a_folder_with_or_without_a_plugin_under_it(
+    tmp_path,
+):
+    # PLUG-79: a leading part of a namespace is a folder, with a plugin under it or not.
     tools = kit_with(tmp_path, "tools", {"commands/a.md": command_md()})
     top = kit_with(tmp_path, "top", {"commands/b.md": command_md()})
     async with Client(served((tools, "kit/tools")).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await read_directory(client, uri="prompt://kit")
+        above = await rows_of(client, "prompt://kit")
         under = await rows_of(client, "prompt://kit/tools")
-    assert (caught.value.error.code, caught.value.error.message) == (
-        INVALID_PARAMS,
-        "Directory not found",
-    )
+    assert [(r["uri"], r["description"]) for r in above] == [
+        ("prompt://kit/tools", "A folder of prompts in kit/tools")
+    ]
     assert [r["uri"] for r in under] == ["prompt://kit/tools/a.md"]
 
     async with Client(served((tools, "kit/tools"), (top, "kit")).server) as client:
@@ -563,29 +564,6 @@ async def test_an_address_is_percent_quoted(tmp_path):
         ("prompt://kit/caf%C3%A9", "kit/caf\u00e9")
     ]
     assert [r["uri"] for r in folder] == ["prompt://kit/caf%C3%A9/x.md"]
-
-
-@pytest.mark.parametrize(
-    ("namespace", "files"),
-    [
-        ("kit/x.md", {"commands/y.md": command_md("Y.")}),
-        ("kit", {"commands/x.md/y.md": command_md("Y.")}),
-    ],
-    ids=["namespace", "folder"],
-)
-async def test_a_file_and_a_folder_at_one_uri_keep_the_files_row(
-    tmp_path, namespace, files
-):
-    # No spec row covers this yet: the file's row is kept, and nothing is refused.
-    first = kit_with(tmp_path, "a", {"commands/x.md": command_md("The file.")})
-    second = kit_with(tmp_path, "b", files)
-    async with Client(served((first, "kit"), (second, namespace)).server) as client:
-        top = await rows_of(client, "prompt://kit")
-        text = await read_text(client, "prompt://kit/x.md")
-    at = [r for r in top if r["uri"] == "prompt://kit/x.md"]
-    assert len(at) == 1
-    assert (at[0]["mimeType"], at[0]["description"]) == ("text/markdown", "The file.")
-    assert text == command_md("The file.")
 
 
 async def test_a_folder_read_names_its_index(tmp_path):
@@ -850,7 +828,14 @@ async def test_a_prompt_files_row_maps_its_address_to_its_name(tmp_path):
         rows = await read_json(client, "prompt://kit/_index.json")
     (row,) = rows
     assert row["uri"] == "prompt://kit/x.prompt.md"
-    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
+    assert row["_meta"] == {
+        PROMPT_KEY: {
+            "name": "kit_x",
+            "arguments": [],
+            "uri": "prompt://kit/x.prompt.md",
+            "uriTemplate": "prompt://kit/x.prompt.md{?arguments}",
+        }
+    }
 
 
 async def test_a_nested_prompts_row_carries_its_meta(tmp_path):
@@ -860,6 +845,10 @@ async def test_a_nested_prompts_row_carries_its_meta(tmp_path):
         rows = await rows_of(client, "prompt://kit/db")
     assert index == rows
     assert [r["_meta"][PROMPT_KEY]["name"] for r in rows] == ["kit_db_migrate"]
+
+
+# The address a reader's prompt at commands/x.md under kit carries (PLUG-84, PLUG-85).
+X_AT = {"uri": "prompt://kit/x.md", "uriTemplate": "prompt://kit/x.md{?arguments}"}
 
 
 def read_by(tmp_path, text: str) -> QuickMCP:
@@ -887,7 +876,7 @@ async def test_a_readers_prompt_without_a_header_registers_too(tmp_path, text):
     # Review Focus 5
     async with Client(read_by(tmp_path, text).server) as client:
         (row,) = await read_json(client, "prompt://kit/_index.json")
-    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": []}}
+    assert row["_meta"] == {PROMPT_KEY: {"name": "kit_x", "arguments": [], **X_AT}}
 
 
 async def test_a_readers_prompt_has_its_files_invocation_keys(tmp_path):
@@ -904,6 +893,7 @@ async def test_a_readers_prompt_has_its_files_invocation_keys(tmp_path):
             "arguments": [],
             "disable-model-invocation": ["a", 1],
             "user-invocable": False,
+            **X_AT,
         }
     }
 
@@ -924,7 +914,7 @@ async def test_an_agents_row_is_what_agents_get_gives(tmp_path):
     meta = {k: v for k, v in got["_meta"].items() if k != SERVER_INFO}
     assert meta["io.kubed.mcp-kb/agent"] == {"library": "selenium-flow"}
     assert row["_meta"] == {**meta, AGENT_KEY: {"name": "explorer", **meta[AGENT_KEY]}}
-    assert list(row["_meta"][AGENT_KEY]) == ["name", "frontmatter", "skills"]
+    assert list(row["_meta"][AGENT_KEY]) == ["name", "frontmatter", "skills", "uri"]
 
 
 async def test_a_renamed_agents_row_has_its_served_name(tmp_path):
@@ -975,6 +965,8 @@ async def test_a_prompts_row_behind_a_prefix_is_unprefixed(tmp_path):
         PROMPT_KEY: {
             "name": "lib_ask",
             "arguments": [{"name": "topic", "required": True}],
+            "uri": "prompt://lib/ask.md",
+            "uriTemplate": "prompt://lib/ask.md{?arguments}",
         }
     }
 
