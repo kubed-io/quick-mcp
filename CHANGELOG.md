@@ -32,6 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Inbox.peek` lists a box's messages without taking them, and `Inbox.pending` lists the ids a reader holds.
 - Behind a gateway prefix, a library's addresses read with it and are written with it in its indexes, its text, tool results, tool descriptions and instructions; `resource_link` builds a tool-result link that carries it.
 - A library's collections, fixed items, listed specials and templates are listed (an unlisted special is not), `completion/complete` offers a template's values from its collection, and `python -m kubed.mcp.docs` writes a `Resources.md` page for a server with a library.
+- A library's `Entry(..., meta={...})` reaches its row's `_meta` in `_index.json` and `resources/directory/read`.
+- A library hook may return a `ResourceContent` or `ResourceResult`, served with its own media type.
+- `NotFound("reason")` from a library hook puts its reason in the miss the client reads.
+- A query on a library address is a miss that says the address takes no query.
 - `kubed.mcp.client.current()` and `Inject[Client]` name the calling client (`claude`, `codex`,
   `gemini`, `antigravity`, `vscode`, `cursor`) from an explicit `X-MCP-Client`, its `clientInfo`
   or its `User-Agent`.

@@ -235,7 +235,8 @@ async def test_no_folder_is_none_elsewhere():
     box.listing = None
     assert await folder("box://inbox") is None
     box.listing = NotFound("x")
-    assert await folder("box://inbox") is None
+    with pytest.raises(NotFound, match=r"^x$"):  # raised on, for its reason (RES-24)
+        await folder("box://inbox")
 
 
 async def test_folder_runs_the_hook_once_and_caches_nothing():
@@ -417,7 +418,7 @@ async def test_a_folders_own_address_names_its_index():
         assert result.content[0].text == FOLDER_MISS
 
 
-@pytest.mark.parametrize("listing", [None, NotFound("x")])
+@pytest.mark.parametrize("listing", [None, NotFound()])
 async def test_a_folder_the_hook_denies_is_the_plain_miss(listing):
     box = Box()
     box.listing = listing
