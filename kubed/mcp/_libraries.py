@@ -6,7 +6,7 @@ import inspect
 import logging
 import re
 import weakref
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -24,12 +24,13 @@ from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
+from ._wait import WAIT_SOURCE, duration, wait_value
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
 from .gateway import _schemes_of, _take, _write
 from .plugins import _own_resource, _own_tool, _serves_itself
 from .protocol import AdvertiseLegacyExtensions
-from .request import request_values
+from .request import _warn_once, request_values
 from .resources import (
     _KUBED_NAMES,
     _VARIABLE,
@@ -473,6 +474,16 @@ class Libraries:
         _, _, cls, node, values = min(found, key=lambda each: each[:2])
         return cls, node, values
 
+    async def _library(self, cls: type[Library]) -> Library:
+        """The library built by the container: a singleton, so once."""
+        try:
+            return await self._container.resolve(cls)
+        except Exception as exc:
+            log.error(
+                "library %s cannot be built: %s: %s", _who(cls), type(exc).__name__, exc
+            )
+            raise
+
     async def _invoke(
         self,
         cls: type[Library],
@@ -480,21 +491,69 @@ class Libraries:
         variables: dict[str, Any] | None,
         caller: Caller,
     ) -> Any:
-        """The hook's value for one request: the library built by the container (a
-        singleton, so once), the hook called and awaited when it returns an
-        awaitable, with the caller its read built."""
-        try:
-            library = await self._container.resolve(cls)
-        except Exception as exc:
-            log.error(
-                "library %s cannot be built: %s: %s", _who(cls), type(exc).__name__, exc
-            )
-            raise
+        """The hook's value for one request: the library built by the container, the
+        hook called and awaited when it returns an awaitable, with the caller its read
+        built."""
+        library = await self._library(cls)
         value = getattr(library, node.attr)(
             caller, **{k: str(v) for k, v in (variables or {}).items()}
         )
         if inspect.isawaitable(value):
             value = await value
+        return value
+
+    def waits_on(self, uri: str) -> bool:
+        """Whether ``uri`` is a waiting item's address whose query, its fragment
+        removed, is ``wait=`` alone (RES-16, RES-20): the one query a library address
+        takes."""
+        at = self._node(uri)
+        if at is None or at[1].kind != "item" or at[1].waits is None:
+            return False
+        return wait_value(uri.split("#", 1)[0].partition("?")[2]) is not None
+
+    def _seconds(self, cls: type[Library], node: _Node, uri: str) -> float | None:
+        """How long the read of ``uri`` waits, cut to the library's cap (RES-17); None
+        for no wait: no ``wait=``, ``0``, or a bad value, which is warned of once and
+        read at once (DLV-5)."""
+        if node.waits is None:
+            return None
+        value = wait_value(uri.split("#", 1)[0].partition("?")[2])
+        if value is None:
+            return None
+        seconds = duration(value)
+        if seconds is None:
+            if _warn_once(WAIT_SOURCE, value[:64]):
+                log.warning(
+                    "%s %r is ignored: the read answers at once",
+                    WAIT_SOURCE,
+                    value[:64],
+                )
+            return None
+        return min(seconds, describe(cls).wait_cap) or None
+
+    async def _pending(
+        self,
+        cls: type[Library],
+        node: _Node,
+        variables: dict[str, Any] | None,
+        caller: Caller,
+    ) -> Awaitable[object] | None:
+        """The waits hook's value: None when the value is not about to change, else
+        the awaitable that ends when it has (RES-16). An ``async`` hook is awaited once
+        for it; a sync one's value is taken as it is, never awaited, since a coroutine
+        it returns is the wait itself."""
+        assert node.waits is not None
+        library = await self._library(cls)
+        value = getattr(library, node.waits)(
+            caller, **{k: str(v) for k, v in (variables or {}).items()}
+        )
+        if inspect.iscoroutinefunction(inspect.getattr_static(cls, node.waits)):
+            value = await value
+        if value is not None and not inspect.isawaitable(value):
+            raise TypeError(
+                f"the waits hook {node.waits} of library {_who(cls)} returned "
+                f"{type(value).__name__}, not None or an awaitable"
+            )
         return value
 
     async def read(
@@ -509,9 +568,18 @@ class Libraries:
         raises is logged and answered as an internal error, none of its text sent.
         A ``ResourceResult`` or ``ResourceContent`` is served as given, its media type
         kept (RES-23); any other value is the node's. Text is written in the request's
-        prefix form (RES-13), on a copy: what the hook returned is never changed."""
+        prefix form (RES-13), on a copy: what the hook returned is never changed.
+
+        A ``?wait=`` on a waiting item runs its waits hook first, with the same caller
+        (RES-16 to RES-19); what it raises is answered as the read's own would be."""
+        seconds = self._seconds(cls, node, uri)
         try:
-            value = await self._invoke(cls, node, variables, _caller())
+            caller = _caller()
+            if seconds is not None:
+                pending = await self._pending(cls, node, variables, caller)
+                if inspect.iscoroutine(pending):
+                    pending.close()  # not waited on yet: the wait is still to come
+            value = await self._invoke(cls, node, variables, caller)
         except NotFound as exc:
             raise _Miss(uri, exc.reason) from None
         except Exception:
@@ -604,9 +672,9 @@ class Libraries:
 
     def queried(self, uri: str) -> bool:
         """Whether ``uri`` is an address of a library's scheme that carries a query,
-        which is a miss (RES-25). No node declares a query yet: when one does, as
-        ``?wait=`` on a waiting item will (RES-16 to RES-21), the query it declares is
-        let through here, and only an undeclared one is refused."""
+        which is a miss (RES-25). The one query an item declares, ``?wait=`` alone on a
+        waiting item (RES-16 to RES-21), is let through by ``waits_on``; ``folder``
+        refuses every query, since a folder never waits."""
         return _scheme_of(uri) in self.schemes and "?" in uri
 
     async def _folder(
@@ -872,7 +940,7 @@ class LibraryProvider(Provider):
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
     ) -> Resource | None:
-        if self._libraries.queried(uri):
+        if self._libraries.queried(uri) and not self._libraries.waits_on(uri):
             return _Queried(uri=uri, name=uri.split("://", 1)[-1])
         parent, _, name = uri.rpartition("/")
         if name in _INDEX_MIMES:

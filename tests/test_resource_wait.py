@@ -4,8 +4,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 
+import mcp_types
 import pytest
+from fastmcp import Client
+from gateway_server import over_http
+from library_server import served
+from mcp.shared.exceptions import MCPError
+from plugin_server import write
+from skill_server import read_directory
 
 from kubed.mcp import QuickMCP
 from kubed.mcp._wait import duration, wait_value
@@ -276,3 +285,146 @@ def test_a_query_of_wait_alone_gives_its_first_value(query, value):
 )
 def test_any_other_query_gives_none(query):
     assert wait_value(query) is None
+
+
+# ---- RES-18 to RES-20: a wait= query on a waiting item is read ---------------------
+
+NO_QUERY = "a library address takes no query"
+
+
+def miss(uri: str, reason: str | None = None) -> str:
+    return f"Resource not found: {uri!r}" + (f": {reason}" if reason else "")
+
+
+async def missed(client: Client, uri: str) -> mcp_types.ErrorData:
+    """The error ``resources/read`` of ``uri`` answers, and the ``read_resource`` tool
+    saying the same."""
+    with pytest.raises(MCPError) as caught:
+        await client.read_resource(uri)
+    tool = await client.call_tool("read_resource", {"uri": uri}, raise_on_error=False)
+    assert tool.is_error
+    assert tool.content[0].text == caught.value.error.message
+    return caught.value.error
+
+
+def warned(caplog) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == "kubed.mcp.resources" and r.levelno >= logging.WARNING
+    ]
+
+
+async def test_a_wait_on_a_value_that_is_not_waiting_answers_at_once():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        got = await client.read_resource("jobs://jobs/b?wait=30s")
+    assert got[0].text == "job b done see jobs://jobs/b"
+    assert jobs.calls == [("settled", "b"), ("job", "b")]
+
+
+async def test_a_read_without_wait_runs_no_waits_hook():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        got = await client.read_resource("jobs://jobs/a")
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert jobs.calls == [("job", "a")]
+
+
+async def test_wait_0_is_no_wait_and_runs_no_waits_hook():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        got = await client.read_resource("jobs://jobs/a?wait=0")
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert jobs.calls == [("job", "a")]
+
+
+@pytest.mark.parametrize("value", ["1.5s", "abc", "", "-1", "x" * 100])
+async def test_a_bad_value_is_ignored_once_with_a_warning(value, caplog):
+    jobs = Jobs()
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.resources")
+    # Over a connection that outlives a request: the in-memory client's session id is
+    # new on every request, and once is per session (DLV-5).
+    async with over_http(served(jobs), mode="legacy") as client:
+        for _ in range(2):
+            got = await client.read_resource(f"jobs://jobs/a?wait={value}")
+            assert got[0].text == "job a working see jobs://jobs/b"
+    assert jobs.calls == [("job", "a"), ("job", "a")]
+    (record,) = warned(caplog)
+    message = record.getMessage()
+    assert record.levelno == logging.WARNING
+    assert "query parameter wait" in message
+    assert repr(value[:64]) in message
+    if len(value) > 64:
+        assert value[:65] not in message  # cut to 64 characters
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "jobs://jobs/a?wait=1s&x=1",
+        "jobs://jobs/a?x=1&wait=1s",
+        "jobs://jobs/a?wait",
+        "jobs://jobs/a?",
+        "jobs://jobs/a/log?wait=1s",
+        "jobs://jobs/_next?wait=1s",
+        "jobs://jobs?wait=1s",
+        "jobs://jobs/_index.md?wait=1s",
+        "jobs://jobs/_index.json?wait=1s",
+    ],
+)
+async def test_any_other_query_is_still_the_no_query_miss(uri):
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        error = await missed(client, uri)
+    assert error.message == miss(uri, NO_QUERY)
+    assert error.data == {"uri": uri}
+    assert jobs.calls == []
+
+
+@pytest.mark.parametrize("uri", ["jobs://jobs?wait=1s", "jobs://jobs/a?wait=1s"])
+async def test_a_directory_read_with_wait_is_still_no_directory(uri):
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await read_directory(client, uri=uri)
+    assert caught.value.error.code == -32602
+    assert caught.value.error.message == f"Directory not found: {NO_QUERY}"
+    assert jobs.calls == []
+
+
+async def test_a_fragment_after_the_wait_is_no_part_of_it():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        got = await client.read_resource("jobs://jobs/b?wait=30s#top")
+    assert got[0].text == "job b done see jobs://jobs/b"
+    assert jobs.calls == [("settled", "b"), ("job", "b")]
+
+
+async def test_a_fixed_waiting_item_takes_wait():
+    jobs = Jobs()
+    jobs.state["a"] = "done"
+    async with Client(served(jobs).server) as client:
+        got = await client.read_resource("jobs://current?wait=30s")
+    assert got[0].text == "job a done see jobs://jobs/b"
+    assert jobs.calls == [("settled_current",), ("current",)]
+
+
+async def test_wait_on_a_prompt_is_still_the_prompts_own_miss(tmp_path):
+    root = write(
+        tmp_path / "p",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "p"}),
+            "commands/plain.md": "---\ndescription: Plain.\n---\nNothing to fill.\n",
+        },
+    )
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(root, namespace="kit")
+    mcp.add_library(Jobs())
+    uri = "prompt://kit/plain.md?wait=1s"
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+    assert caught.value.error.message == miss(
+        uri, "a prompt address takes only ?arguments="
+    )
