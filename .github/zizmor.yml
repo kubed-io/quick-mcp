@@ -63,11 +63,3 @@ rules:
     ignore:
     - wiki.yml
 
-  # `gh release create` in a script step would work, but softprops/action-gh-release
-  # is the house standard across every kubed-io repo's publish.yml, and it takes
-  # the composed body as `body_path:` plus the distribution files in one
-  # declaration. Consistency across the sibling repos is worth more here than
-  # dropping one dependency.
-  superfluous-actions:
-    ignore:
-    - publish.yml
