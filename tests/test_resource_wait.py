@@ -771,3 +771,72 @@ async def test_the_listing_is_written_with_the_prefix_behind_a_gateway():
     assert templates == [WAITING, CURRENT, LOG]  # unprefixed (RES-14)
     assert f"kb+{WAITING}" in md and f"kb+{LOG}" in md
     assert ids.values == ["a", "b"]
+
+
+# ---- RES-21, DLV-20: behind a gateway and through read_resource -----------------------
+
+
+@pytest.mark.parametrize(
+    "sent", ["kb+jobs://jobs/a?wait=30s", "jobs://jobs/a?wait=30s"]
+)
+async def test_a_prefixed_wait_waits_as_the_plain_one_and_its_text_is_prefixed(sent):
+    jobs = Jobs()
+    async with over_http(served(jobs), header="kb+") as client:
+        read = asyncio.create_task(client.read_resource(sent))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        assert not read.done()
+        jobs.finish("a")
+        got = await asyncio.wait_for(read, 5)
+    assert got[0].text == "job a done see kb+jobs://jobs/b"
+    assert jobs.calls == [("settled", "a"), ("job", "a")]
+
+
+async def test_read_resource_waits_as_resources_read_does():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        call = asyncio.create_task(
+            client.call_tool("read_resource", {"uri": "jobs://jobs/a?wait=30s"})
+        )
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        assert not call.done()
+        jobs.finish("a")
+        got = await asyncio.wait_for(call, 5)
+    assert got.content[0].text == "job a done see jobs://jobs/b"
+    assert jobs.calls == [("settled", "a"), ("job", "a")]
+    assert jobs.released.is_set()
+
+
+async def test_read_resource_behind_a_gateway_waits_and_prefixes_its_text():
+    jobs = Jobs()
+    async with over_http(served(jobs), header="kb+") as client:
+        call = asyncio.create_task(
+            client.call_tool("read_resource", {"uri": "kb+jobs://jobs/a?wait=30s"})
+        )
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        jobs.finish("a")
+        got = await asyncio.wait_for(call, 5)
+    assert got.content[0].text == "job a done see kb+jobs://jobs/b"
+
+
+async def test_read_resource_ignores_a_bad_value_once_with_a_warning(caplog):
+    jobs = Jobs()
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.resources")
+    async with over_http(served(jobs), mode="legacy") as client:
+        for _ in range(2):
+            got = await client.call_tool(
+                "read_resource", {"uri": "jobs://jobs/a?wait=7h"}
+            )
+            assert got.content[0].text == "job a working see jobs://jobs/b"
+    assert jobs.calls == [("job", "a"), ("job", "a")]
+    (record,) = warned(caplog)
+    assert "query parameter wait" in record.getMessage()
+    assert repr("7h") in record.getMessage()
+
+
+async def test_a_prefixed_miss_with_another_query_names_the_address_as_sent():
+    jobs = Jobs()
+    uri = "kb+jobs://jobs/a?wait=1s&x=1"
+    async with over_http(served(jobs), header="kb+") as client:
+        error = await missed(client, uri)
+    assert error.message == miss(uri, NO_QUERY)
+    assert jobs.calls == []
