@@ -8,6 +8,7 @@ import asyncio
 import pytest
 
 from kubed.mcp import QuickMCP
+from kubed.mcp._wait import duration, wait_value
 from kubed.mcp.resources import (
     Caller,
     Entry,
@@ -196,3 +197,82 @@ async def test_a_server_adds_a_waiting_library():
     mcp = QuickMCP("t")
     mcp.add_library(Jobs())
     assert describe(Jobs).nodes
+
+
+# ---- RES-17: the duration and the query --------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value, seconds",
+    [
+        ("30s", 30),
+        ("1500ms", 1.5),
+        ("2m", 120),
+        ("30", 30),
+        ("0", 0),
+        ("0s", 0),
+        ("030s", 30),
+        ("9999999999", 9999999999),
+    ],
+)
+def test_a_duration_is_its_seconds(value, seconds):
+    assert duration(value) == seconds
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "1.5s",
+        "-1",
+        "+1",
+        " 1",
+        "1 ",
+        "1 s",
+        "1h",
+        "1S",
+        "1MS",
+        "s",
+        "ms",
+        "abc",
+        "\u0663s",  # an Arabic-Indic three
+        "\uff13s",  # a fullwidth three
+        "12345678901",
+        "9" * 5000,
+        "1s1",
+        "0x10",
+    ],
+)
+def test_anything_else_is_no_duration(value):
+    assert duration(value) is None
+
+
+@pytest.mark.parametrize(
+    "query, value",
+    [
+        ("wait=30s", "30s"),
+        ("wait=", ""),
+        ("wait=1s&wait=2m", "1s"),
+        ("wait=bad", "bad"),
+    ],
+)
+def test_a_query_of_wait_alone_gives_its_first_value(query, value):
+    assert wait_value(query) == value
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "",
+        "wait",
+        "x=1",
+        "wait=1s&x=1",
+        "x=1&wait=1s",
+        "wait=1s&",
+        "&wait=1s",
+        "WAIT=1s",
+        "w%61it=1s",
+    ],
+)
+def test_any_other_query_gives_none(query):
+    assert wait_value(query) is None
