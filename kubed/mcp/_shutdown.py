@@ -42,19 +42,25 @@ _END: Message = {"type": "http.response.body", "body": b"", "more_body": False}
 class _Stop:
     """Whether the server has begun to stop, and an event that is set when it has.
 
-    The event belongs to the loop of the first request that asks for it, and starts
-    set when the stop came first. The stop is recorded from a signal handler, so the
-    event is set through ``call_soon_threadsafe``.
+    The event belongs to the running loop that asks for it: a loop other than the last
+    one's gets a new event, which starts set when the stop came first. The stop is
+    recorded from a signal handler, so the event is set through
+    ``call_soon_threadsafe``, and not at all once its loop is closed. ``reset()`` gives
+    a new run a stop that has not come.
     """
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self.stopping = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._event: asyncio.Event | None = None
 
     def event(self) -> asyncio.Event:
-        if self._event is None:
-            self._loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
+        if self._event is None or self._loop is not loop:
+            self._loop = loop
             self._event = asyncio.Event()
             if self.stopping:
                 self._event.set()
@@ -63,7 +69,7 @@ class _Stop:
     def record(self) -> None:
         self.stopping = True
         event, loop = self._event, self._loop
-        if event is not None and loop is not None:
+        if event is not None and loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(event.set)
 
 

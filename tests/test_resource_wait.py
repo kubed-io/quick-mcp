@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import signal
 
 import mcp_types
 import pytest
+import uvicorn
 from fastmcp import Client
 from gateway_server import over_http
 from library_server import Jobs, served
@@ -714,6 +716,91 @@ def test_the_server_and_its_libraries_share_one_stop():
 
     mcp = served(Jobs())
     assert _LIBRARIES[mcp.server]._stop is mcp._stop
+
+
+class Held(Library):
+    """An item whose wait lasts until the read ends; ``started`` is set as it begins,
+    one event per loop, made by the test."""
+
+    scheme = "held"
+
+    def __init__(self) -> None:
+        self.started: asyncio.Event | None = None
+
+    @item("it", waits="hold")
+    def it(self, caller):
+        return "held"
+
+    async def _hold(self) -> None:
+        assert self.started is not None
+        self.started.set()
+        await asyncio.Event().wait()
+
+    def hold(self, caller):
+        return self._hold()
+
+
+async def _timed(client: Client, uri: str) -> float:
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    got = await asyncio.wait_for(client.read_resource(uri), 5)
+    assert got[0].text == "held"
+    return loop.time() - started
+
+
+async def _stopped_by(client: Client, held: Held, stop) -> float:
+    """How long a ``?wait=30s`` read takes when ``stop()`` is called once it holds."""
+    held.started = asyncio.Event()
+    read = asyncio.create_task(_timed(client, "held://it?wait=30s"))
+    await asyncio.wait_for(held.started.wait(), 5)
+    stop()
+    return await read
+
+
+def test_a_wait_in_a_second_event_loop_waits_and_a_stop_still_stops():
+    held = Held()
+    mcp = served(held)
+
+    async def full() -> float:
+        held.started = asyncio.Event()
+        async with Client(mcp.server) as client:
+            return await _timed(client, "held://it?wait=300ms")
+
+    async def stopped() -> float:
+        async with Client(mcp.server) as client:
+            return await _stopped_by(client, held, mcp._stop.record)
+
+    assert 0.29 <= asyncio.run(full()) < 2
+    assert 0.29 <= asyncio.run(full()) < 2  # a second loop waits its full time
+    assert asyncio.run(stopped()) < 2  # and its stop still stops
+    mcp._stop.record()  # its loop closed: nothing to wake, and no error
+
+
+def test_a_second_run_waits_again_and_its_stop_still_stops(monkeypatch, root_logging):
+    monkeypatch.setattr(uvicorn.Server, "handle_exit", lambda self, sig, frame: None)
+    held = Held()
+    mcp = QuickMCP("t", environ={"TRANSPORT": "http"})
+    mcp.add_library(held)
+    runs: list[tuple[float, float]] = []
+
+    def signal_stop() -> None:  # what uvicorn's SIGTERM handler calls
+        uvicorn.Server.handle_exit(object.__new__(uvicorn.Server), signal.SIGTERM, None)
+
+    def serve(self, **kwargs) -> None:
+        async def once() -> tuple[float, float]:
+            held.started = asyncio.Event()
+            async with Client(self) as client:
+                full = await _timed(client, "held://it?wait=300ms")
+                return full, await _stopped_by(client, held, signal_stop)
+
+        runs.append(asyncio.run(once()))
+
+    monkeypatch.setattr("fastmcp.FastMCP.run", serve)
+    mcp.run()
+    mcp.run()
+    for full, stopped in runs:
+        assert 0.29 <= full < 2  # a run starts unstopped
+        assert stopped < 2
 
 
 # ---- RES-17: {?wait} where a waiting item's template is written -----------------------

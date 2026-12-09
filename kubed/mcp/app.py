@@ -1110,6 +1110,7 @@ class QuickMCP:
         if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
+        self._stop.reset()  # each run starts unstopped
         with _stop_hook(self._stop) as stop:
             self.server.run(
                 transport=transport,
