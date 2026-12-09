@@ -68,15 +68,17 @@ class _Stop:
 
 
 @contextmanager
-def _stop_hook() -> Iterator[_Stop]:
+def _stop_hook(stop: _Stop | None = None) -> Iterator[_Stop]:
     """``uvicorn.Server.handle_exit`` records the stop first, while the hook is open.
 
-    Yields the ``_Stop`` it records to. The original method is put back on exit,
-    however the block ends. sse-starlette replaces the method with its own when it is
-    imported, which ``QuickMCP()`` does, so by ``run()`` the original is
+    Yields the ``_Stop`` it records to: ``stop``, the server's own, shared with the
+    reads that wait (RES-21), or a new one when None. The original method is put back
+    on exit, however the block ends. sse-starlette replaces the method with its own when
+    it is imported, which ``QuickMCP()`` does, so by ``run()`` the original is
     sse-starlette's, and it calls uvicorn's.
     """
-    stop = _Stop()
+    if stop is None:
+        stop = _Stop()
     original = uvicorn.Server.handle_exit
 
     @functools.wraps(original)

@@ -655,3 +655,36 @@ async def test_a_cancelled_read_over_http_releases_it(mode):
         got = await client.read_resource("jobs://jobs/b")
         assert got[0].text == "job b done see jobs://jobs/b"
     assert ("job", "a") not in jobs.calls
+
+
+# ---- RES-21: a server that stops answers every wait -----------------------------------
+
+
+async def test_a_stop_answers_a_waiting_read_with_the_value_as_it_is():
+    jobs = Jobs()
+    mcp = served(jobs)
+    async with Client(mcp.server) as client:
+        read = asyncio.create_task(client.read_resource("jobs://jobs/a?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        assert not read.done()
+        mcp._stop.record()
+        got = await asyncio.wait_for(read, 5)
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert jobs.released.is_set()
+
+
+async def test_a_wait_asked_after_the_stop_answers_at_once():
+    jobs = Jobs()
+    mcp = served(jobs)
+    mcp._stop.record()
+    async with Client(mcp.server) as client:
+        got = await asyncio.wait_for(client.read_resource("jobs://jobs/a?wait=30s"), 2)
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert jobs.calls == [("job", "a")]  # no waits hook, no wait
+
+
+def test_the_server_and_its_libraries_share_one_stop():
+    from kubed.mcp._libraries import _LIBRARIES
+
+    mcp = served(Jobs())
+    assert _LIBRARIES[mcp.server]._stop is mcp._stop

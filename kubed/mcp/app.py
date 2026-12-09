@@ -41,7 +41,7 @@ from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
-from ._shutdown import _listen_ender, _stop_hook
+from ._shutdown import _listen_ender, _Stop, _stop_hook
 from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
@@ -498,8 +498,14 @@ class QuickMCP:
         # QuickMCP.get_tool.
         self.get_tool = self.server.get_tool
         self._plugins = Plugins(self.server, self._container)
+        # The server's stop (APP-15): the listen-ender and the reads that wait share it.
+        self._stop = _Stop()
         self._libraries = Libraries(
-            self.server, self._container, self._plugins, self.server.name
+            self.server,
+            self._container,
+            self._plugins,
+            self.server.name,
+            stop=self._stop,
         )
         _LIBRARIES[self.server] = self._libraries
         # The inputs resolve once per request, inside _CallScope and outside the pin, so
@@ -1104,7 +1110,7 @@ class QuickMCP:
         if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
-        with _stop_hook() as stop:
+        with _stop_hook(self._stop) as stop:
             self.server.run(
                 transport=transport,
                 host=server.host,

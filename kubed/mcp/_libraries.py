@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
     from fastmcp.server.extensions import MethodBinding
 
+    from ._shutdown import _Stop
     from .container import Container
     from .entrypoints import Group
     from .plugins import Plugins
@@ -217,11 +218,18 @@ class Libraries:
     """What a server's libraries are: added, checked and recorded. It serves no read."""
 
     def __init__(
-        self, server: FastMCP, container: Container, plugins: Plugins, name: str
+        self,
+        server: FastMCP,
+        container: Container,
+        plugins: Plugins,
+        name: str,
+        stop: _Stop | None = None,
     ) -> None:
         # Weak: the registry is keyed by the server, and a value that held it would
         # keep its own key alive.
         self._server = weakref.ref(server)
+        # The server's stop, which ends every wait (RES-21); None when nothing stops it.
+        self._stop = stop
         self._container = container
         self._plugins = weakref.ref(plugins)
         self.group: Group | None = libraries_group(name)
@@ -559,7 +567,11 @@ class Libraries:
 
     def _stop_event(self) -> asyncio.Event | None:
         """The event set when the server begins to stop; None when nothing stops it."""
-        return None
+        return None if self._stop is None else self._stop.event()
+
+    def _stopping(self) -> bool:
+        """Whether the server has begun to stop: a wait asked then is no wait."""
+        return self._stop is not None and self._stop.stopping
 
     async def read(
         self,
@@ -575,12 +587,14 @@ class Libraries:
         kept (RES-23); any other value is the node's. Text is written in the request's
         prefix form (RES-13), on a copy: what the hook returned is never changed.
 
-        A ``?wait=`` on a waiting item runs its waits hook first, with the same caller
-        (RES-16 to RES-19); what it raises is answered as the read's own would be."""
+        A ``?wait=`` on a waiting item runs its waits hook first, with the same caller,
+        and waits on what it returns until it ends, the wait is over or the server
+        stops; a server already stopping waits no more (RES-16 to RES-21). What the hook
+        or its awaitable raises is answered as the read's own would be."""
         seconds = self._seconds(cls, node, uri)
         try:
             caller = _caller()
-            if seconds is not None:
+            if seconds is not None and not self._stopping():
                 pending = await self._pending(cls, node, variables, caller)
                 if pending is not None:
                     await until(pending, seconds, self._stop_event())
