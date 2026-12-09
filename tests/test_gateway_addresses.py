@@ -69,6 +69,16 @@ LIB = (*SCHEMES, "mail")
             "skill://lib/guide/SKILL.md?v=../x",
         ),
         ("workspace://a%2Fb/../c", "kb+", "workspace://a%2Fb/../c"),
+        # GW-14: an escaped / counts in the path alone.
+        (
+            "kb+prompt://lib/ask.md?arguments=%7B%22p%22%3A%22a%2Fb%22%7D",
+            "kb+",
+            "prompt://lib/ask.md?arguments=%7B%22p%22%3A%22a%2Fb%22%7D",
+        ),
+        ("skill://lib/guide/SKILL.md#a%2fb", None, "skill://lib/guide/SKILL.md#a%2fb"),
+        ("kb+prompt://lib/a%2Fb.md?x=%2F", "kb+", "prompt://%2F"),
+        ("skill://kb/lib%2Fguide/SKILL.md?x=1", "kb+", "skill://%2F"),
+        ("skill://lib/guide%2F?x#y", None, "skill://%2F"),
         ("kb+kb+skill://lib/guide/SKILL.md", "kb+", "kb+kb+skill://lib/guide/SKILL.md"),
         # Not in the brief: a trailing slash names no folder, so it stays a plain miss
         # (test_skill_folders.py::test_a_trailing_slash_is_a_plain_miss).

@@ -231,16 +231,18 @@ def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> 
     """The address the providers are asked for ``uri``, by GW-4's steps.
 
     An address of another scheme, of another prefix, or prefixed on a request with
-    none, is ``uri`` as sent. One that resolves to nothing is ``<scheme>://%2F``, an
-    address no provider serves. Dot segments are resolved in the path, keeping a query
-    or fragment as sent.
+    none, is ``uri`` as sent. One that resolves to nothing, a ``%2F`` in its path
+    included, is ``<scheme>://%2F``, an address no provider serves. Dot segments are
+    resolved in the path, keeping a query or fragment as sent, ``%2F`` and all.
     """
     served = _served(schemes).match(uri)
     if served is None:
         return uri
     scheme = f"{served[1]}://"
     nowhere = f"{scheme}%2F"
-    if "%2f" in uri.lower():
+    # An escaped "/" counts in the path alone, which ends at the first "?" or "#": a
+    # query's value may carry one (GW-14).
+    if "%2f" in re.split(r"[?#]", uri[served.end() :], maxsplit=1)[0].lower():
         return nowhere
     uri = _take(uri, prefix, schemes)
     if not uri.startswith(scheme):
