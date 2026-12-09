@@ -336,7 +336,7 @@ jobs:
     steps:
 
     - name: Release
-      uses: kubed-io/actions/release@release-action
+      uses: kubed-io/actions/release@main
       with:
         tag: ${{ needs.version.outputs.tag }}
         dry_run: ${{ needs.decide.outputs.push != 'true' }}
