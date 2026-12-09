@@ -17,12 +17,13 @@ from plugin_server import write
 from skill_server import read_directory
 
 from kubed.mcp import QuickMCP
-from kubed.mcp._wait import duration, wait_value
+from kubed.mcp._wait import duration, until, wait_value
 from kubed.mcp.resources import (
     Caller,
     Entry,
     Library,
     LibraryError,
+    NotFound,
     collection,
     describe,
     item,
@@ -100,6 +101,10 @@ class Jobs(Library):
 
     def finish(self, job_id: str) -> None:
         self.state[job_id] = "done"
+        self.changed.setdefault(job_id, asyncio.Event()).set()
+
+    def remove(self, job_id: str) -> None:
+        del self.state[job_id]
         self.changed.setdefault(job_id, asyncio.Event()).set()
 
 
@@ -428,3 +433,182 @@ async def test_wait_on_a_prompt_is_still_the_prompts_own_miss(tmp_path):
     assert caught.value.error.message == miss(
         uri, "a prompt address takes only ?arguments="
     )
+
+
+# ---- RES-18, RES-19: the wait ---------------------------------------------------------
+
+
+async def test_a_wait_answers_when_the_library_says_it_changed():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        read = asyncio.create_task(client.read_resource("jobs://jobs/a?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        assert not read.done()
+        jobs.finish("a")
+        got = await asyncio.wait_for(read, 5)
+    assert got[0].text == "job a done see jobs://jobs/b"
+    assert jobs.released.is_set()
+    assert jobs.calls == [("settled", "a"), ("job", "a")]
+    assert jobs.callers[0] is jobs.callers[1]  # one caller for both hooks
+
+
+async def test_a_wait_that_ends_answers_the_value_as_it_is(caplog):
+    jobs = Jobs()
+    caplog.set_level(logging.DEBUG)
+    async with Client(served(jobs).server) as client:
+        started = asyncio.get_running_loop().time()
+        got = await asyncio.wait_for(
+            client.read_resource("jobs://jobs/a?wait=100ms"), 5
+        )
+        took = asyncio.get_running_loop().time() - started
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert 0.09 <= took < 2
+    assert jobs.released.is_set()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_wait_is_cut_to_the_librarys_cap_without_a_word(caplog):
+    jobs = Short()  # wait_cap = 0.5
+    caplog.set_level(logging.DEBUG)
+    async with Client(served(jobs).server) as client:
+        started = asyncio.get_running_loop().time()
+        got = await asyncio.wait_for(client.read_resource("jobs://jobs/a?wait=2m"), 5)
+        took = asyncio.get_running_loop().time() - started
+    assert got[0].text == "job a working see jobs://jobs/b"
+    assert 0.45 <= took < 1.5
+    assert jobs.released.is_set()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_fixed_item_waits_with_a_sync_hook_that_returns_the_coroutine():
+    jobs = Jobs()
+    async with Client(served(jobs).server) as client:
+        read = asyncio.create_task(client.read_resource("jobs://current?wait=30s"))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        assert not read.done()
+        jobs.finish("a")
+        got = await asyncio.wait_for(read, 5)
+    assert got[0].text == "job a done see jobs://jobs/b"
+    assert jobs.calls == [("settled_current",), ("current",)]
+    assert jobs.released.is_set()
+
+
+async def test_a_read_that_finds_nothing_after_the_wait_is_the_plain_miss():
+    jobs = Jobs()
+    uri = "jobs://jobs/a?wait=30s"
+    async with Client(served(jobs).server) as client:
+        read = asyncio.create_task(client.read_resource(uri))
+        await asyncio.wait_for(jobs.subscribed.wait(), 5)
+        jobs.remove("a")
+        with pytest.raises(MCPError) as caught:
+            await asyncio.wait_for(read, 5)
+    assert caught.value.error.message == miss(uri)
+
+
+class Faulty(Jobs):
+    """A waits hook that fails as ``fault`` says."""
+
+    def __init__(self, fault: str) -> None:
+        super().__init__()
+        self.fault = fault
+
+    async def _failing(self, error: Exception) -> None:
+        self.subscribed.set()
+        try:
+            await asyncio.sleep(0)
+            raise error
+        finally:
+            self.released.set()
+
+    async def settled(self, caller, job_id):
+        self._record(caller, "settled", job_id)
+        fault = self.fault
+        if fault == "notfound":
+            raise NotFound("it was removed")
+        if fault == "raise":
+            raise RuntimeError("secret")
+        if fault == "true":
+            return True
+        if fault == "method":
+            return asyncio.Event().wait  # the bound method, not its awaitable
+        if fault == "awaited-notfound":
+            return self._failing(NotFound("it was removed"))
+        return self._failing(RuntimeError("secret"))  # "awaited-raise"
+
+
+def failed(caplog) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == "kubed.mcp.resources" and r.levelno >= logging.ERROR
+    ]
+
+
+@pytest.mark.parametrize("fault", ["notfound", "awaited-notfound"])
+async def test_a_notfound_from_the_wait_is_the_miss_with_its_reason(fault):
+    jobs = Faulty(fault)
+    uri = "jobs://jobs/a?wait=1s"
+    async with Client(served(jobs).server) as client:
+        error = await asyncio.wait_for(missed(client, uri), 5)
+    assert error.message == miss(uri, "it was removed")
+    assert ("job", "a") not in jobs.calls  # the read hook not run
+
+
+@pytest.mark.parametrize("fault", ["raise", "true", "method", "awaited-raise"])
+async def test_a_wait_that_fails_is_an_internal_error_and_logged(fault, caplog):
+    jobs = Faulty(fault)
+    caplog.set_level(logging.ERROR, logger="kubed.mcp.resources")
+    async with Client(served(jobs).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await asyncio.wait_for(client.read_resource("jobs://jobs/a?wait=1s"), 5)
+    assert caught.value.error.code == -32603
+    assert caught.value.error.message == "Internal server error"
+    assert "secret" not in repr(caught.value.error)
+    (record,) = failed(caplog)
+    assert record.exc_info is not None
+    assert ("job", "a") not in jobs.calls  # the read hook not run
+    if fault == "awaited-raise":
+        assert jobs.released.is_set()
+
+
+# ---- until(): the race, in-process --------------------------------------------------
+
+
+async def test_until_returns_when_the_awaitable_ends():
+    done = asyncio.Event()
+    done.set()
+    await asyncio.wait_for(until(done.wait(), 30, None), 2)
+
+
+async def test_until_returns_at_the_end_of_the_wait_and_releases_the_awaitable():
+    jobs = Jobs()
+    await asyncio.wait_for(until(jobs._held(asyncio.Event()), 0.05, None), 2)
+    assert jobs.subscribed.is_set() and jobs.released.is_set()
+
+
+async def test_until_returns_on_the_stop_and_releases_the_awaitable():
+    jobs = Jobs()
+    stop = asyncio.Event()
+    waiting = asyncio.create_task(until(jobs._held(asyncio.Event()), 30, stop))
+    await asyncio.wait_for(jobs.subscribed.wait(), 2)
+    stop.set()
+    await asyncio.wait_for(waiting, 2)
+    assert jobs.released.is_set()
+
+
+async def test_until_cancelled_releases_the_awaitable_before_it_ends():
+    jobs = Jobs()
+    waiting = asyncio.create_task(until(jobs._held(asyncio.Event()), 30, None))
+    await asyncio.wait_for(jobs.subscribed.wait(), 2)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert jobs.released.is_set()  # already, not later
+
+
+async def test_until_raises_what_the_awaitable_raised():
+    async def failing() -> None:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await asyncio.wait_for(until(failing(), 30, None), 2)

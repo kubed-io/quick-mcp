@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -24,7 +25,7 @@ from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
-from ._wait import WAIT_SOURCE, duration, wait_value
+from ._wait import WAIT_SOURCE, duration, until, wait_value
 from .container import SINGLETON, Recipe
 from .delivery import _client_info, _resolved
 from .gateway import _schemes_of, _take, _write
@@ -556,6 +557,10 @@ class Libraries:
             )
         return value
 
+    def _stop_event(self) -> asyncio.Event | None:
+        """The event set when the server begins to stop; None when nothing stops it."""
+        return None
+
     async def read(
         self,
         cls: type[Library],
@@ -577,8 +582,8 @@ class Libraries:
             caller = _caller()
             if seconds is not None:
                 pending = await self._pending(cls, node, variables, caller)
-                if inspect.iscoroutine(pending):
-                    pending.close()  # not waited on yet: the wait is still to come
+                if pending is not None:
+                    await until(pending, seconds, self._stop_event())
             value = await self._invoke(cls, node, variables, caller)
         except NotFound as exc:
             raise _Miss(uri, exc.reason) from None

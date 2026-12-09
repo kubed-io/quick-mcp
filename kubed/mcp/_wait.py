@@ -7,11 +7,11 @@ FastMCP.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import asyncio
     from collections.abc import Awaitable
 
 __all__ = ["WAIT_SOURCE", "duration", "until", "wait_value"]
@@ -51,5 +51,26 @@ def wait_value(query: str) -> str | None:
 async def until(
     pending: Awaitable[object], seconds: float, stop: asyncio.Event | None
 ) -> None:
-    """Return when ``pending`` ends, ``seconds`` pass or ``stop`` is set."""
-    raise NotImplementedError
+    """Return when ``pending`` ends, ``seconds`` pass or ``stop`` is set, whichever is
+    first (RES-18, RES-21); raise what ``pending`` raised.
+
+    However it ends, cancelled included, ``pending`` is cancelled if it is still
+    running and its end awaited, so the library's ``finally`` has run before this
+    returns or raises: an abandoned read leaves no waiter behind.
+    """
+    waited = asyncio.ensure_future(pending)
+    racing: set[asyncio.Future[object]] = {waited}
+    stopping = None
+    if stop is not None:
+        stopping = asyncio.ensure_future(stop.wait())
+        racing.add(stopping)
+    try:
+        await asyncio.wait(racing, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        if stopping is not None:
+            stopping.cancel()
+        if not waited.done():
+            waited.cancel()
+            await asyncio.wait((waited,))
+    if not waited.cancelled() and (error := waited.exception()) is not None:
+        raise error
