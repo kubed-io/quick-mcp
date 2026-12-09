@@ -23,7 +23,7 @@ class Notes(Library):
         if note_id == "none":
             return None
         if note_id == "lost":
-            raise NotFound(note_id)
+            raise NotFound()
         if note_id == "boom":
             raise RuntimeError("secret detail")
         return f"note {note_id}"

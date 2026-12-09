@@ -12,7 +12,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import mcp_types
-from fastmcp.exceptions import FastMCPError
 from fastmcp.resources import Resource, ResourceContent, ResourceResult
 from fastmcp.resources.template import ResourceTemplate, match_uri_template
 from fastmcp.server.completions import normalize_completion
@@ -21,7 +20,7 @@ from fastmcp.server.middleware import Middleware
 from fastmcp.server.providers import Provider
 from fastmcp.tools import ToolResult
 from fastmcp.utilities.versions import VersionSpec
-from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
+from mcp_types import INTERNAL_ERROR
 from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
@@ -50,6 +49,7 @@ from .skills import (
     INDEX_MD,
     INODE_DIRECTORY,
     _index_of,
+    _Miss,
     _name_the_index,
     _served_children,
     _wire,
@@ -80,19 +80,13 @@ FOLDERS_ID = "io.kubed/resources"
 log = logging.getLogger("kubed.mcp.resources")
 
 
-class _Miss(MCPError, FastMCPError):
-    """A library read that found nothing: the standard ``-32602`` with the address as
-    data, logged by FastMCP at DEBUG. A miss is the caller's, not a fault (#177 M-4); a
-    hook that raises anything else is still an ERROR."""
+# The reason a read of a library address with a query misses (RES-25).
+NO_QUERY = "a library address takes no query"
 
-    def __init__(self, uri: str) -> None:
-        MCPError.__init__(
-            self,
-            code=INVALID_PARAMS,
-            message=f"Resource not found: {uri!r}",
-            data={"uri": uri},
-        )
-        self.log_level = logging.DEBUG
+
+def _internal_error() -> MCPError:
+    """What a client reads when a hook raised: never the hook's own text (RES-8)."""
+    return MCPError(code=INTERNAL_ERROR, message="Internal server error")
 
 
 class _WriteThePrefix(Middleware):
@@ -464,7 +458,10 @@ class Libraries:
         if above is None or any(name not in context for name in above.variables):
             return []
         address = _VARIABLE.sub(lambda found: str(context[found.group(2)]), above.path)
-        folder = await self.folder(f"{scheme}://{address}")
+        try:
+            folder = await self.folder(f"{scheme}://{address}")
+        except NotFound:
+            return []
         if folder is None:
             return []
         values: list[str] = []
@@ -561,18 +558,40 @@ class Libraries:
         uri: str,
         variables: dict[str, Any] | None,
     ) -> ResourceResult:
-        """One read: the hook runs here and nowhere else, and a None or a NotFound is
-        the standard miss (Decided 1)."""
+        """One read: the hook runs here and nowhere else. A None is the standard miss,
+        and a ``NotFound`` the miss with its reason (RES-24); anything else the hook
+        raises is logged and answered as an internal error, none of its text sent.
+        A ``ResourceResult`` or ``ResourceContent`` is served as given, its media type
+        kept (RES-23); any other value is the node's. Text is written in the request's
+        prefix form (RES-13), on a copy: what the hook returned is never changed."""
         try:
             value = await self._invoke(cls, node, variables, _caller())
-        except NotFound:
-            value = None
+        except NotFound as exc:
+            raise _Miss(uri, exc.reason) from None
+        except Exception:
+            log.error(
+                "the %s %r of library %s failed",
+                node.kind,
+                node.path,
+                _who(cls),
+                exc_info=True,
+            )
+            raise _internal_error() from None
         if value is None:
             raise _Miss(uri)
-        content = ResourceContent(value, mime_type=node.mime_type)
-        if isinstance(content.content, str):
-            content.content = self._written(content.content)
-        return ResourceResult([content])
+        if isinstance(value, ResourceResult):
+            return value.model_copy(
+                update={"contents": [self._text_written(c) for c in value.contents]}
+            )
+        if not isinstance(value, ResourceContent):
+            value = ResourceContent(value, mime_type=node.mime_type)
+        return ResourceResult([self._text_written(value)])
+
+    def _text_written(self, content: ResourceContent) -> ResourceContent:
+        """``content``, or a copy with its text written (RES-13): bytes stay as sent."""
+        if not isinstance(content.content, str):
+            return content
+        return content.model_copy(update={"content": self._written(content.content)})
 
     def _written(self, text: str) -> str:
         """``text`` with its addresses in the request's prefix form (GW-5): every
@@ -585,11 +604,9 @@ class Libraries:
         node: _Node,
         variables: dict[str, Any] | None,
     ) -> list[Entry] | None:
-        """The collection's hook for this request, checked; None for a miss."""
-        try:
-            listed = await self._invoke(cls, node, variables, _caller())
-        except NotFound:
-            return None
+        """The collection's hook for this request, checked; None for a miss, and the
+        hook's ``NotFound`` raised on."""
+        listed = await self._invoke(cls, node, variables, _caller())
         if listed is None:
             return None
         out = list(listed)
@@ -608,19 +625,28 @@ class Libraries:
         at = self._node(uri)
         if at is None or at[1].kind != "collection":
             return None
-        return await self._listing(*at)
+        try:
+            return await self._listing(*at)
+        except NotFound:
+            return None
 
     async def folder(self, uri: str) -> Folder | None:
         """What is in the folder at ``uri``, or None when no collection is there or
-        its hook says nothing is (Decided 5). The hook runs here, once per call. A
-        hook that raises is logged with its traceback and answered as an internal
-        error that carries none of its text."""
+        its hook returns None (Decided 5). The hook runs here, once per call. Its
+        ``NotFound`` is raised on, for the miss to carry its reason (RES-24), and so
+        is one for an address with a query (RES-25). A hook that raises anything else
+        is logged with its traceback and answered as an internal error that carries
+        none of its text."""
+        if self.queried(uri):
+            raise NotFound(NO_QUERY)
         at = self._node(uri)
         if at is None or at[1].kind != "collection":
             return None
         cls, node, variables = at
         try:
             return await self._folder(cls, node, variables)
+        except NotFound:
+            raise
         except Exception:
             log.error(
                 "the collection %r of library %s failed",
@@ -628,9 +654,14 @@ class Libraries:
                 _who(cls),
                 exc_info=True,
             )
-            raise MCPError(
-                code=INTERNAL_ERROR, message="Internal server error"
-            ) from None
+            raise _internal_error() from None
+
+    def queried(self, uri: str) -> bool:
+        """Whether ``uri`` is an address of a library's scheme that carries a query,
+        which is a miss (RES-25). No node declares a query yet: when one does, as
+        ``?wait=`` on a waiting item will (RES-16 to RES-21), the query it declares is
+        let through here, and only an undeclared one is refused."""
+        return _scheme_of(uri) in self.schemes and "?" in uri
 
     async def _folder(
         self, cls: type[Library], node: _Node, variables: dict[str, Any] | None
@@ -647,7 +678,7 @@ class Libraries:
                 lambda found: str(filled.get(found.group(2), found.group(0))), path
             )
 
-        def row(path: str, name: str | None, description, mime) -> dict:
+        def row(path: str, name: str | None, description, mime, meta=None) -> dict:
             at_path = self._node(f"{scheme}://{path}")
             declared = at_path[1] if at_path is not None else None
             if declared is not None:
@@ -664,6 +695,7 @@ class Libraries:
                     name=name or path,
                     description=description,
                     mimeType=mime,
+                    meta=meta,
                 )
             )
 
@@ -676,7 +708,15 @@ class Libraries:
             if at_entry is not None and not at_entry[1].listed:
                 continue
             seen.add(entry.path)
-            rows.append(row(entry.path, entry.name, entry.description, entry.mime_type))
+            rows.append(
+                row(
+                    entry.path,
+                    entry.name,
+                    entry.description,
+                    entry.mime_type,
+                    None if entry.meta is None else dict(entry.meta),
+                )
+            )
         templates: list[dict] = []
         for member in shape.members(node):
             if not member.listed:
@@ -790,7 +830,10 @@ class _IndexResource(Resource):
 
     async def _read(self) -> ResourceResult:
         uri = str(self.uri)
-        folder = await self._libraries.folder(uri.rpartition("/")[0])
+        try:
+            folder = await self._libraries.folder(uri.rpartition("/")[0])
+        except NotFound as exc:
+            raise _Miss(uri, exc.reason) from None
         if folder is None:
             raise _Miss(uri)
         index = _index_of(uri, folder.rows, folder.templates)
@@ -801,6 +844,14 @@ class _IndexResource(Resource):
                 )
             ]
         )
+
+
+class _Queried(Resource):
+    """A library address read with a query: the miss that says so, no hook run
+    (RES-25)."""
+
+    async def _read(self) -> ResourceResult:
+        raise _Miss(str(self.uri), NO_QUERY)
 
 
 _INDEX_MIMES = {INDEX_MD: "text/markdown", INDEX_JSON: "application/json"}
@@ -875,6 +926,8 @@ class LibraryProvider(Provider):
     async def _get_resource(
         self, uri: str, version: VersionSpec | None = None
     ) -> Resource | None:
+        if self._libraries.queried(uri):
+            return _Queried(uri=uri, name=uri.split("://", 1)[-1])
         parent, _, name = uri.rpartition("/")
         if name in _INDEX_MIMES:
             # Found by pattern: whether the folder holds anything is the read's to

@@ -9,6 +9,7 @@ from FastMCP, only this module. This module imports no FastMCP.
 from __future__ import annotations
 
 import inspect
+import json
 import re
 import weakref
 from collections.abc import Callable, Mapping
@@ -54,17 +55,32 @@ class LibraryError(ValueError):
 
 
 class NotFound(LookupError):
-    """Raised by a hook for a URI it has nothing at; returning None says the same."""
+    """Raised by a hook for a URI it has nothing at; returning None says the same.
+
+    ``NotFound("reason")`` carries its reason into the miss the client reads (RES-24):
+    write it for the caller, who reads it.
+    """
+
+    @property
+    def reason(self) -> str | None:
+        """The text the miss carries, or None for a ``NotFound`` with none."""
+        return str(self) or None
 
 
 @dataclass(frozen=True)
 class Entry:
-    """One line of a collection: ``path`` is relative to the scheme (``tasks/abc``)."""
+    """One line of a collection: ``path`` is relative to the scheme (``tasks/abc``).
+
+    ``meta`` is the row's ``_meta`` in ``_index.json`` and ``resources/directory/read``,
+    never in ``_index.md`` (RES-22): JSON, each key ``<reverse-domain>/<name>`` in the
+    library's own namespace, such as ``com.example.notes/pinned``.
+    """
 
     path: str
     name: str | None = None
     description: str | None = None
     mime_type: str | None = None
+    meta: Mapping[str, Any] | None = field(default=None, hash=False)
 
     def __post_init__(self) -> None:
         path = self.path
@@ -80,8 +96,48 @@ class Entry:
         elif (last := path.rsplit("/", 1)[-1]) in _KUBED_NAMES:
             reason = f"{last!r} is kubed-mcp's own name (RES-8)"
         else:
+            if not self.meta:
+                object.__setattr__(self, "meta", None)
+            else:
+                _check_meta(path, self.meta)
             return
         raise ValueError(f"Entry path {path!r}: {reason}")
+
+
+# A _meta key as MCP spells one, with a prefix of two labels or more: a reverse domain.
+_LABEL = r"[A-Za-z](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_META_KEY = re.compile(
+    rf"(?P<prefix>{_LABEL}(?:\.{_LABEL})+)/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+)
+_MCP_LABELS = ("modelcontextprotocol", "mcp")
+_KUBED_PREFIX = "io.kubed"
+
+
+def _check_meta(path: str, meta: object) -> None:
+    """A ``ValueError`` unless ``meta`` is a JSON object whose keys are each in a
+    namespace of the library's own (RES-22)."""
+
+    def refuse(reason: str) -> ValueError:
+        return ValueError(f"Entry {path!r} meta: {reason}")
+
+    if not isinstance(meta, Mapping):
+        raise refuse(f"a meta is a dict, not {type(meta).__name__}")
+    for key in meta:
+        found = _META_KEY.fullmatch(key) if isinstance(key, str) else None
+        if found is None:
+            raise refuse(
+                f"key {key!r} is not '<reverse-domain>/<name>', such as "
+                "'com.example.notes/pinned': a key is in the library's own namespace"
+            )
+        labels = found["prefix"].lower().split(".")
+        if labels == _KUBED_PREFIX.split("."):
+            raise refuse(f"key {key!r}: {_KUBED_PREFIX}/ is kubed-mcp's own")
+        if any(label in _MCP_LABELS for label in labels):
+            raise refuse(f"key {key!r}: {found['prefix']}/ is MCP's")
+    try:
+        json.dumps(dict(meta), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise refuse(f"it is not JSON: {exc}") from None
 
 
 def _empty() -> Mapping[str, tuple[str, ...]]:
