@@ -40,12 +40,15 @@ HELD_LOGGERS = {
 # Loggers whose records can quote a URL a client sent, userinfo and all: FastMCP writes
 # ``Error reading resource '<uri>'`` on the first, a provider's failed lookup
 # ``Error during get_resource('<uri>')`` on the second, and the plugin layer's failed
-# pin carries the read's address in its traceback on the third. A logger's filters see
-# only its own records, never a child's, so the mask goes on the logger that writes it.
+# pin carries the read's address in its traceback on the third. The library layer writes
+# a hook's failure on the fourth, whose traceback can quote a URL the hook reached. A
+# logger's filters see only its own records, never a child's, so the mask goes on the
+# logger that writes it.
 MASKED_LOGGERS = (
     "fastmcp.server.server",
     "fastmcp.server.providers.aggregate",
     "kubed.mcp.plugins",
+    "kubed.mcp.resources",
 )
 
 
