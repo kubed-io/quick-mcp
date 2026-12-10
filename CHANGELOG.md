@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `mcp.route(..., body_required=False)` describes an optional request body.
+
 ### Changed
 
 - Requires FastMCP 4.2.8, which loads its session-state store when it starts, so quick-mcp no longer warms it.

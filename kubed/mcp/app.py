@@ -540,6 +540,7 @@ class QuickMCP:
         path: str,
         *,
         body: Shape | None = None,
+        body_required: bool = True,
         response: Shape | None = None,
         responses: Mapping[int, tuple[str, Shape | None]] | None = None,
         errors: Mapping[int, str] | None = None,
@@ -561,7 +562,9 @@ class QuickMCP:
         to its description. ``parameters`` are the query and header ``Param`` s beside
         the path's own: an ``in_`` that isn't query or header, a name repeated within
         one ``in_`` or one that is also a path parameter raises ``ValueError``.
-        ``media_type`` is the body's. The decorator returns the handler.
+        ``body_required=False`` describes an optional body, which the handler reads
+        empty as it chooses. ``media_type`` is the body's. The decorator returns the
+        handler.
         """
 
         def decorator(fn: F) -> F:
@@ -571,6 +574,7 @@ class QuickMCP:
                 path,
                 fn,
                 body=body,
+                body_required=body_required,
                 response=response,
                 responses={} if responses is None else dict(responses),
                 errors={} if errors is None else dict(errors),
