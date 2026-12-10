@@ -349,6 +349,11 @@ class Library:
     """Base of a resource library: set ``scheme`` and decorate methods.
 
     ``wait_cap`` is the longest a ``?wait=`` read waits, in seconds (RES-17).
+
+    A collection hook's entries are a folder's rows (``resources/directory/read``) and
+    its templates' completions, and neither passes ``on_read_resource`` middleware. A
+    library that must scrub or refuse them does it in the hook, or the server does it
+    in ``on_request``, added before the first library (RES-26).
     """
 
     scheme: ClassVar[str]
