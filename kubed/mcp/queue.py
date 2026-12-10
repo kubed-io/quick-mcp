@@ -3,8 +3,8 @@
 An ``Inbox`` sends JSON messages to named boxes and gives each to one reader, on
 burner-redis (``memory``) or Redis (``redis``). A box is a stream with one consumer
 group. ``peek`` lists a box without taking from it, and ``pending`` lists what a
-reader holds. A message stays until it is acknowledged, deleted, or pushed out by
-``max_len``.
+reader holds. A message stays until it is acknowledged, deleted, pushed out by
+``max_len``, or past the ``max_age`` it was sent with.
 It imports no engine at module level: the engine's ``check()`` runs when an ``Inbox`` is
 built, and needs ``kubed-mcp[store]``.
 """
@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import re
+import time
 import unicodedata
 from collections.abc import Iterable
 from typing import Any
@@ -33,6 +34,7 @@ _SUFFIX = "inbox"
 _ID = re.compile(r"(\d+)-(\d+)", re.ASCII)
 _MAX_ID = 2**64 - 1
 _MAX_MS = 2**53  # an idle this long is as good as any longer one
+_MAX_AGE = 2**53  # seconds, the most a max_age is, as a ttl
 _MEMORY_POLL = 0.05  # between the reads of a wait on an engine that is not redis-py
 _POLL = 1.0  # the longest one blocking read, as the bus's
 
@@ -77,6 +79,31 @@ def _seconds(noun: str, value: Any) -> float:
             f"inbox {noun} must be a number of seconds >= 0; got {value!r}"
         )
     return float(value)
+
+
+def _age(value: Any) -> int | None:
+    """The whole milliseconds of ``max_age``, at least 1, or None for no age limit."""
+    if value is None:
+        return None
+    try:
+        ok = (
+            not isinstance(value, bool)
+            and isinstance(value, int | float)
+            and math.isfinite(value)
+            and 0 < value <= _MAX_AGE
+        )
+    except OverflowError:  # an int too large for a float
+        ok = False
+    if not ok:
+        raise ValueError(
+            f"inbox max_age must be a number of seconds > 0, or None; got {value!r}"
+        )
+    return max(1, math.ceil(value * 1000))
+
+
+def _now() -> int:
+    """This process's clock in milliseconds, as a message id counts them."""
+    return time.time_ns() // 1_000_000
 
 
 def _id(value: Any) -> str:
@@ -135,30 +162,39 @@ class Inbox:
         *,
         max_len: int = 10_000,
         ttl: float | None = None,
+        max_age: float | None = None,
     ) -> str:
         """Put ``message`` in ``box``; its id. Past ``max_len`` messages the oldest go,
         given out or not. With a ``ttl`` the box expires that many seconds (rounded up)
-        after this send; without one the box keeps the expiry it has. A message that
+        after this send; without one the box keeps the expiry it has. With a
+        ``max_age`` the message is never given once it is that many seconds old, and
+        every message older than that goes first, given out or not. A message that
         JSON doesn't read back equal, or None, is a ``TypeError``."""
         key = self._key(_name("box", box))
         limit = _count("max_len", max_len)
         seconds = _ex(ttl)
+        age = _age(max_age)
         data = _dump(box, message, "message")
+        fields = {"m": data} if age is None else {"m": data, "a": str(age)}
         async with _guarded(self._engine, "inbox"):
             client = await self._engine.client()
             async with client.pipeline() as pipe:
-                pipe.xadd(key, {"m": data})
+                if age is not None and (oldest := _now() - age) > 0:
+                    # before the add, so the message sent is never among them
+                    pipe.xtrim(key, minid=f"{oldest}-0", approximate=False)
+                pipe.xadd(key, fields)
                 pipe.xtrim(key, maxlen=limit, approximate=False)
                 if seconds is not None:
                     pipe.expire(key, seconds)
-                added = (await pipe.execute())[0]
-        return _text(added)
+                replies = await pipe.execute()
+        return _text(replies[-3 if seconds is not None else -2])
 
     async def take(
         self, box: str, *, reader: str, count: int = 10, wait: float = 0
     ) -> list[tuple[str, Any]]:
         """Up to ``count`` messages of ``box`` not yet given to any reader, oldest
-        first, now given to ``reader``. ``[]`` when there are none."""
+        first, now given to ``reader``. ``[]`` when there are none. One past its
+        ``max_age`` is removed, not given."""
         key = self._key(_name("box", box))
         who = _name("reader", reader)
         limit = _count("count", count)
@@ -243,7 +279,8 @@ class Inbox:
     ) -> list[tuple[str, Any]]:
         """Up to ``count`` messages of ``box`` given to a reader and not acknowledged
         for ``idle`` seconds, oldest first, now given to ``reader``. A message that
-        ``max_len`` pushed out meanwhile is not among them."""
+        ``max_len`` pushed out meanwhile is not among them, and one past its
+        ``max_age`` is removed, not given."""
         key = self._key(_name("box", box))
         who = _name("reader", reader)
         limit = _count("count", count)
@@ -327,17 +364,28 @@ class Inbox:
         self, box: str, entries: Any, *, remove: bool = True
     ) -> tuple[list[tuple[str, Any]], list[str]]:
         """The ``(id, message)`` pairs of ``entries``, and the ids of those that hold
-        no message: another writer's, removed by the caller. The first in a box is
-        logged. With ``remove`` False nothing is removed, so nothing is logged."""
+        no message, another writer's, or a message past its ``max_age``: removed by
+        the caller. The first that holds no message in a box is logged. With
+        ``remove`` False nothing is removed, so nothing is logged."""
         messages: list[tuple[str, Any]] = []
         bad: list[str] = []
+        now = _now()
         for entry_id, fields in entries:
             ident = _text(entry_id)
-            data = (fields or {}).get(b"m", (fields or {}).get("m"))
+            fields = fields or {}
+            data = fields.get(b"m", fields.get("m"))
+            age = fields.get(b"a", fields.get("a"))
             try:
                 value = None if data is None else json.loads(data)
                 if value is None:
                     raise ValueError
+                if age is not None:
+                    limit = _text(age)
+                    if not limit.isascii() or not limit.isdigit():
+                        raise ValueError
+                    if now - int(ident.split("-", 1)[0]) > int(limit):
+                        bad.append(ident)  # past its age: gone, not wrong
+                        continue
                 messages.append((ident, value))
             except ValueError:
                 bad.append(ident)

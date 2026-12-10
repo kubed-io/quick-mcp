@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `mcp.route(..., body_required=False)` describes an optional request body.
+- `Inbox.send(..., max_age=)` gives a message its own age limit, past which it is never taken, retaken or peeked.
 
 ### Changed
 
