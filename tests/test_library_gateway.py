@@ -34,6 +34,7 @@ from kubed.mcp.protocol import MCPError
 from kubed.mcp.resources import (
     Entry,
     Library,
+    NotFound,
     collection,
     item,
     resource_link,
@@ -66,6 +67,8 @@ class Mail(Library):
             return b"mail://inbox/_next"
         if message_id == "skill":
             return "see skill://lib/guide/SKILL.md"
+        if message_id == "moved":
+            raise NotFound("moved to mail://inbox/b")
         return f"message {message_id}; next mail://inbox/_next"
 
     @special("inbox/_next", description="Takes the next one.", listed=False)
@@ -659,3 +662,161 @@ async def test_resource_link_writes_a_skill_address_in_the_skills_form():
 def test_resource_link_refuses_bad_annotations():
     with pytest.raises(ValidationError):
         resource_link("mail://inbox/a", annotations={"priority": "high"})
+
+
+# ---- GW-17: a tool's error is written as its result is ---------------------------------
+
+REFUSAL = "read mail://inbox/_next?wait=30s first, as skill://lib/guide/SKILL.md says"
+REFUSAL_KB = (
+    "read kb+mail://inbox/_next?wait=30s first, as skill://kb/lib/guide/SKILL.md says"
+)
+
+
+class Refused(ToolError):
+    """A server's own refusal type."""
+
+
+class Outer:
+    """A middleware the server adds before its first library: outside the writer. It
+    keeps what a call raised, and raises a refusal of its own for ``outer``."""
+
+    def __init__(self) -> None:
+        self.raised: list[BaseException] = []
+
+    async def __call__(self, context, call_next):
+        if context.method != "tools/call":
+            return await call_next(context)
+        if context.message.name == "outer":
+            raise ToolError(REFUSAL)
+        try:
+            return await call_next(context)
+        except Exception as exc:
+            self.raised.append(exc)
+            raise
+
+
+def refusing() -> tuple[Outer, QuickMCP]:
+    """A server with a library and tools that refuse, naming its addresses."""
+    outer = Outer()
+    mcp = QuickMCP("t")
+    mcp.add_middleware(outer)
+    mcp.add_library(Mail())
+
+    @mcp.tool
+    def refuse() -> str:
+        """Refuses."""
+        raise ToolError(REFUSAL)
+
+    @mcp.tool
+    def typed() -> str:
+        """Refuses with a type of its own, from a cause."""
+        try:
+            raise KeyError("inbox")
+        except KeyError as exc:
+            raise Refused(REFUSAL) from exc
+
+    @mcp.tool
+    def plain() -> str:
+        """Refuses with no address."""
+        raise ToolError("no")
+
+    @mcp.tool(name="outer")
+    def outer_() -> str:
+        """Never runs: ``Outer`` refuses it."""
+        return "ran"
+
+    return outer, mcp
+
+
+async def _error_text(client, name: str, arguments: dict | None = None) -> str:
+    result = await client.call_tool(name, arguments or {}, raise_on_error=False)
+    assert result.is_error
+    return result.content[0].text
+
+
+async def test_a_tools_error_names_addresses_in_the_gateways_form():
+    _, mcp = refusing()
+    async with over_http(mcp, header="kb+") as client:
+        assert await _error_text(client, "refuse") == REFUSAL_KB
+        assert await _error_text(client, "plain") == "no"
+    async with over_http(mcp, query="gw+") as client:
+        assert await _error_text(client, "refuse") == (
+            REFUSAL_KB.replace("kb+", "gw+").replace("//kb/", "//gw/")
+        )
+
+
+async def test_with_no_prefix_a_tools_error_is_as_raised():
+    _, mcp = refusing()
+    async with over_http(mcp) as client:
+        assert await _error_text(client, "refuse") == REFUSAL
+    async with Client(mcp.server) as client:  # in memory: no request at all
+        assert await _error_text(client, "refuse") == REFUSAL
+
+
+async def test_a_tools_error_already_written_is_not_written_again():
+    _, mcp = refusing()
+
+    @mcp.tool
+    def written() -> str:
+        """Wrote its own prefix, as a server does before GW-17."""
+        raise ToolError(REFUSAL_KB)
+
+    async with over_http(mcp, header="kb+") as client:
+        assert await _error_text(client, "written") == REFUSAL_KB
+
+
+async def test_an_unexpected_failure_is_written_as_fastmcp_answers_it():
+    mcp = QuickMCP("t", mask_error_details=False)
+    mcp.add_library(Mail())
+
+    @mcp.tool
+    def broken() -> str:
+        """Fails."""
+        raise ValueError("mail://inbox/a is gone")
+
+    async with over_http(mcp, header="kb+") as client:
+        got = await _error_text(client, "broken")
+    assert got == "Error calling tool 'broken': kb+mail://inbox/a is gone"
+
+
+async def test_a_tools_error_keeps_its_type_and_its_cause():
+    outer, mcp = refusing()
+    async with over_http(mcp, header="kb+") as client:
+        assert await _error_text(client, "typed") == REFUSAL_KB
+    [raised] = outer.raised
+    assert type(raised) is Refused
+    assert isinstance(raised.__cause__, KeyError)
+    assert str(raised) == REFUSAL_KB
+
+
+async def test_an_error_raised_outside_the_writer_is_not_written():
+    _, mcp = refusing()
+    async with over_http(mcp, header="kb+") as client:
+        assert await _error_text(client, "outer") == REFUSAL
+
+
+async def test_the_read_resource_tools_miss_writes_its_reason():
+    _, mcp = mailed()
+    async with over_http(mcp, header="kb+") as client:
+        with pytest.raises(ToolError) as tool:
+            await client.call_tool("read_resource", {"uri": "kb+mail://inbox/moved"})
+        with pytest.raises(MCPError) as read:
+            await request(client, "resources/read", uri="kb+mail://inbox/moved")
+    assert str(tool.value) == (
+        "Resource not found: 'kb+mail://inbox/moved': moved to kb+mail://inbox/b"
+    )
+    # resources/read names the address as sent, and its reason as given (RES-24)
+    assert read.value.error.message == (
+        "Resource not found: 'kb+mail://inbox/moved': moved to mail://inbox/b"
+    )
+
+
+async def test_the_read_resource_tools_folder_hint_is_written_when_sent_plain():
+    _, mcp = mailed()
+    async with over_http(mcp, header="kb+") as client:
+        with pytest.raises(ToolError) as tool:
+            await client.call_tool("read_resource", {"uri": "mail://inbox"})
+    assert str(tool.value) == (
+        "Resource not found: 'kb+mail://inbox'. kb+mail://inbox is a folder: read "
+        "kb+mail://inbox/_index.md to list it."
+    )

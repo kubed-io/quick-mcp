@@ -30,10 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A server warns when its gateway target names one of its plugin namespaces, whose `skill://` addresses can't be read behind it.
 - `mcp.route(..., body_required=False)` describes an optional request body.
 - `Inbox.send(..., max_age=)` gives a message its own age limit, past which it is never taken, retaken or peeked.
+- `mcp.stopping` is the server's stop event, so a route's own long poll answers when the server stops instead of holding the drain.
+- `kubed.mcp.resources.duration` reads a `?wait=` value as a library read does, for a server's own routes.
 
 ### Changed
 
 - Requires FastMCP 4.2.8, which loads its session-state store when it starts, so quick-mcp no longer warms it.
+- A tool's error names this server's addresses in the gateway's prefix, as its result does.
 
 ### Fixed
 

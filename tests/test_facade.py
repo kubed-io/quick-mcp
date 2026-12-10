@@ -163,6 +163,7 @@ OWN = {
         "NotFound",
         "RESERVED_SCHEMES",
         "collection",
+        "duration",
         "item",
         "libraries_group",
         "resource_link",

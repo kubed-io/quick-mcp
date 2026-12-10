@@ -27,6 +27,8 @@ from pathlib import Path
 import pytest
 import uvicorn
 
+from kubed.mcp import QuickMCP
+
 SERVER = Path(__file__).with_name("shutdown_server.py")
 LOG_SERVER = Path(__file__).with_name("log_server.py")
 VERSION = "2026-07-28"
@@ -308,6 +310,77 @@ def test_a_waiting_read_is_answered_when_the_server_stops() -> None:
     assert_stopped_cleanly(server, seconds, err)
     result = read.end()
     assert result is not None and result["result"]["contents"][0]["text"] == "held"
+
+
+class Poll:
+    """A ``GET /poll``, in a thread of its own."""
+
+    def __init__(self, port: int) -> None:
+        self.status: int | None = None
+        self.body: str | None = None
+        self.error: str | None = None
+        self._thread = threading.Thread(target=self._get, args=(port,), daemon=True)
+        self._thread.start()
+
+    def _get(self, port: int) -> None:
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=WAIT)
+            conn.request("GET", "/poll")
+            response = conn.getresponse()
+            self.status, self.body = response.status, response.read().decode()
+        except Exception as error:  # noqa: BLE001  # the test reads it
+            self.error = repr(error)
+
+    def end(self) -> tuple[int | None, str | None]:
+        self._thread.join(WAIT)
+        assert self.error is None, self.error
+        return self.status, self.body
+
+
+@pytest.mark.integration
+def test_a_routes_long_poll_is_answered_when_the_server_stops() -> None:  # APP-20
+    with served("poll") as server:
+        poll = Poll(server.port)
+        server.started("poll: waiting")
+        seconds, err = server.stop()
+    # an open poll would hold the stop for the whole graceful timeout, 15 s
+    assert_stopped_cleanly(server, seconds, err)
+    assert poll.end() == (200, "stopped")
+
+
+# -- mcp.stopping, in-process ----------------------------------------------------
+
+
+def test_stopping_is_read_in_the_servers_loop() -> None:  # APP-20
+    mcp = QuickMCP("t", environ={"TRANSPORT": "http"})
+    with pytest.raises(RuntimeError):
+        mcp.stopping  # noqa: B018  # no running loop
+
+
+def test_each_run_starts_unstopped_and_the_signal_sets_it(
+    monkeypatch, root_logging
+) -> None:  # APP-20
+    monkeypatch.setattr(uvicorn.Server, "handle_exit", lambda self, sig, frame: None)
+    mcp = QuickMCP("t", environ={"TRANSPORT": "http"})
+    runs: list[tuple[bool, bool, bool]] = []
+
+    def serve(self, **kwargs) -> None:
+        async def once() -> tuple[bool, bool, bool]:
+            stopping = mcp.stopping
+            before = stopping.is_set()
+            # what uvicorn's SIGTERM handler calls
+            uvicorn.Server.handle_exit(
+                object.__new__(uvicorn.Server), signal.SIGTERM, None
+            )
+            await asyncio.wait_for(stopping.wait(), WAIT)
+            return before, stopping.is_set(), mcp.stopping.is_set()
+
+        runs.append(asyncio.run(once()))
+
+    monkeypatch.setattr("fastmcp.FastMCP.run", serve)
+    mcp.run()
+    mcp.run()
+    assert runs == [(False, True, True), (False, True, True)]
 
 
 # -- the listen-ender, in-process --------------------------------------------
