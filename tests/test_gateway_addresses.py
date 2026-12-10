@@ -8,6 +8,7 @@ before sending it, which would hide the dot segments the server is meant to reso
 from __future__ import annotations
 
 import json
+import logging
 import re
 
 import pytest
@@ -497,3 +498,50 @@ async def test_a_skill_address_reads_with_its_scheme_in_any_case(tmp_path):
         got = await request(client, "resources/read", uri="SKILL://lib/guide/SKILL.md")
     assert got["contents"][0]["text"].startswith("---\nname: guide")
     assert got["contents"][0]["uri"] == "SKILL://lib/guide/SKILL.md"
+
+
+# ---- GW-16: a target named like a plugin namespace is warned of ---------------------
+
+WARNED = (
+    "gateway target 'kb' is also a plugin namespace: its skill://kb/ addresses cannot be "
+    "told from the gateway's form, so serve this server under another target"
+)
+
+
+def _warned(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kubed.mcp.plugins" and r.levelno == logging.WARNING
+    ]
+
+
+@pytest.mark.parametrize("namespace", ["kb", "kb/inner"])
+async def test_a_target_named_like_a_namespace_is_warned_of_once(
+    tmp_path, caplog, namespace
+):
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace=namespace)
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.plugins")
+    for _ in range(2):  # two connections, one warning
+        async with over_http(mcp, header="kb+") as client:
+            agent = await client.read_resource(f"kb+agent://{namespace}/scout.md")
+            assert "scout" in agent[0].text  # other schemes still read
+    assert _warned(caplog) == [WARNED]
+
+
+@pytest.mark.parametrize(
+    "namespace, header", [("lib", "kb+"), ("kbx", "kb+"), ("kb", "kbx+"), ("kb", None)]
+)
+async def test_no_warning_when_no_namespace_is_the_target(
+    tmp_path, caplog, namespace, header
+):
+    mcp = QuickMCP("t", config={})
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace=namespace)
+    caplog.set_level(logging.WARNING, logger="kubed.mcp.plugins")
+    async with over_http(mcp, header=header) as client:
+        agent = await client.read_resource(
+            f"{header or ''}agent://{namespace}/scout.md"
+        )
+        assert "scout" in agent[0].text
+    assert not [m for m in _warned(caplog) if "gateway target" in m]
