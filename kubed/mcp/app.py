@@ -42,6 +42,7 @@ from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
+from ._show import _Show
 from ._shutdown import _listen_ender, _Stop, _stop_hook
 from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
@@ -499,6 +500,9 @@ class QuickMCP:
         # Inside the pin, so the prefix it takes off is the one the pinned build
         # writes; outside NameTheIndex and every provider, so none sees a prefix.
         self.server.middleware.insert(3, _TakeThePrefix())
+        # Outside every middleware the server adds, so it adds back what any filter
+        # took out of tools/list (DLV-22).
+        self.server.middleware.insert(4, _Show(self.server))
         # The same four, for a resources/read alone, before FastMCP looks its address
         # up: the component scopes above share what they find open (APP-19).
         _open_the_seam(
@@ -923,9 +927,7 @@ class QuickMCP:
         token, or an entry that is not a non-empty string, is a ``ValueError`` and
         adds nothing.
         """
-        self._resolver.clients.add(
-            name, client_info=client_info, user_agent=user_agent
-        )
+        self._resolver.clients.add(name, client_info=client_info, user_agent=user_agent)
 
     def ignore_client(self, *names: str) -> None:
         """Skips a gateway's own ``clientInfo`` names, so the client behind it is

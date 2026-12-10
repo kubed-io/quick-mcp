@@ -317,6 +317,7 @@ async def test_the_echo_carries_the_cap(mode, sent, echoed):  # DLV-12
             "via": "mcp",
             "prefix": None,
             "max": echoed,
+            "show": [],
         }
 
 
@@ -539,9 +540,7 @@ async def test_no_cap_lists_every_row(tmp_path):
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_resources_list_runs_no_listing_pass(
-    tmp_path, monkeypatch, mode
-):
+async def test_resources_list_runs_no_listing_pass(tmp_path, monkeypatch, mode):
     checked = visibility_checks(monkeypatch)
     async with Client(capped(tmp_path, ("a", 101), own=3).server, mode=mode) as client:
         assert len(await rows(client)) == 100
@@ -562,7 +561,9 @@ async def test_resources_list_runs_no_listing_pass(
     ],
 )
 def test_count(own_, plugin_, cap_, via, listed, count):
-    assert plugins._count(own_, plugin_, cap_, via, frozenset(listed)) == SkillCount(*count)
+    assert plugins._count(own_, plugin_, cap_, via, frozenset(listed)) == SkillCount(
+        *count
+    )
 
 
 async def shown(client, via: str) -> list[str]:
@@ -633,9 +634,7 @@ async def test_the_count_follows_the_modes_listing(
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_the_count_reuses_the_cached_build(
-    tmp_path, monkeypatch, mode
-):  # #86
+async def test_the_count_reuses_the_cached_build(tmp_path, monkeypatch, mode):  # #86
     mcp = capped(tmp_path, ("a", 101), config=EXTENSION)
     seen_by(mcp)
     made = []
@@ -710,6 +709,7 @@ async def test_the_count_is_not_echoed(tmp_path, mode):
             "via",
             "prefix",
             "max",
+            "show",
         }
 
 
@@ -758,11 +758,10 @@ def _build_fails() -> View:
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize(
-    ("view", "key"), [(_view_raises, None), (_view_raises_async, None), (_build_fails, "broken")]
+    ("view", "key"),
+    [(_view_raises, None), (_view_raises_async, None), (_build_fails, "broken")],
 )
-async def test_a_failing_pin_leaves_the_count_out(
-    tmp_path, caplog, mode, view, key
-):
+async def test_a_failing_pin_leaves_the_count_out(tmp_path, caplog, mode, view, key):
     mcp = capped(tmp_path, ("a", 3))
     mcp.plugin_view(view)
     got = seen_by(mcp)

@@ -218,7 +218,12 @@ class _WriteThePrefix(Middleware):
             exc.args = (written,)
 
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
-        tools = await call_next(context)
+        return self.written(await call_next(context))
+
+    def written(self, tools: Any) -> Any:
+        """``tools`` with each description written for the request's prefix, on copies;
+        ``tools`` as they are without one. kubed-mcp's ``X-MCP-Show`` step writes the
+        tools it adds back with it (DLV-22)."""
         prefix = _resolved().prefix
         if prefix is None:
             return tools
