@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Requires FastMCP 4.2.8, which loads its session-state store when it starts, so quick-mcp no longer warms it.
 
+### Fixed
+
+- `kubed.mcp.docs` writes the fields of a list's items, a map's values and every union member on `Configuration.md`, and each route's parameters on `Endpoints.md`.
+
 ## [0.12.0] - 2026-12-09
 
 ### Added

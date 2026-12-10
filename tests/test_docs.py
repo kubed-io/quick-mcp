@@ -324,3 +324,98 @@ def test_an_anchor_keeps_no_punctuation_of_a_scheme():
     from kubed.mcp.docs import _anchor
 
     assert _anchor("a+b.c") == "abc"
+
+
+# -- what a page reaches: list items, every union member, operation parameters (#171)
+
+
+def written(tmp_path, name: str) -> str:
+    assert run(tmp_path) == 0
+    return (tmp_path / name).read_text()
+
+
+def row(text: str, item: str) -> str:
+    return next(r for r in text.splitlines() if r.startswith(f"| {item} |"))
+
+
+def test_configuration_lists_the_fields_of_a_lists_items(tmp_path):
+    text = written(tmp_path, "Configuration.md")
+    assert "| list of `Hook` |" in row(text, "`backend.hooks`")
+    assert row(text, "`backend.hooks[].name`").endswith(
+        "| string |  |  | The hook's name. |"
+    )
+    assert '| `"https://example.com/hook"` |' in row(text, "`backend.hooks[].url`")
+    assert text.index("`backend.hooks` ") < text.index("`backend.hooks[].name`")
+
+
+def test_configuration_lists_the_fields_of_a_maps_values(tmp_path):
+    text = written(tmp_path, "Configuration.md")
+    assert "| map of `Hook` |" in row(text, "`backend.named`")
+    assert "The hook's name." in row(text, "`backend.named.*.name`")
+    assert row(text, "`backend.named.*.url`")
+
+
+def test_configuration_lists_every_member_of_a_union(tmp_path):
+    text = written(tmp_path, "Configuration.md")
+    assert "| `Local` or `Remote` |" in row(text, "`backend.store`")
+    assert '| `"/var/lib/docs"` |' in row(text, "`backend.store.path` (`Local`)")
+    assert "The host." in row(text, "`backend.store.host` (`Remote`)")
+    assert row(text, "`backend.store.kind` (`Local`)")
+    assert row(text, "`backend.store.kind` (`Remote`)")
+    # a discriminated union, as a list's items
+    assert "The host." in row(text, "`backend.stores[].host` (`Remote`)")
+    assert row(text, "`backend.stores[].path` (`Local`)")
+
+
+def test_configuration_names_no_model_for_a_lone_one(tmp_path):
+    text = written(tmp_path, "Configuration.md")
+    assert "(`Pool`)" not in text and "(`Hook`)" not in text
+    assert row(text, "`backend.pool.size`")
+
+
+def test_endpoints_list_each_operations_parameters(tmp_path):
+    text = written(tmp_path, "Endpoints.md")
+    get = text[text.index("## GET /flows") : text.index("## PUT /flows/{name}")]
+    want = """| Parameter | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `Api-Version` | header | string | yes | The API version. |
+| `status` | query | string | no | Only the flows in this state. |
+"""
+    assert want in get
+    put = text[text.index("## PUT /flows/{name}") : text.index("## Schemas")]
+    assert "| `name` | path | string | yes |  |" in put
+    assert "## GET /health" in text
+    health = text[text.index("## GET /health") :]
+    assert "| Parameter |" not in health[: health.index("| Code |")]
+
+
+def test_a_curl_line_sends_each_required_parameter(tmp_path):
+    text = written(tmp_path, "Endpoints.md")
+    assert 'curl -X GET "$URL/flows" -H "Api-Version: 1"\n' in text
+    assert "status=" not in text
+
+
+async def test_a_required_query_parameter_is_in_the_curl_url_and_a_header_is_quoted():
+    from kubed.mcp.openapi import Param
+
+    mcp = make()
+
+    @mcp.route(
+        "GET",
+        "/jobs",
+        parameters=[
+            Param("limit", schema=int, required=True),
+            Param(
+                "state", schema={"type": "string", "default": "open now"}, required=True
+            ),
+            Param("Tag", in_="header", schema={"const": 'a "$b"'}, required=True),
+        ],
+    )
+    async def list_jobs(request):
+        """List the jobs."""
+
+    text = await page("Endpoints.md", mcp)
+    assert (
+        'curl -X GET "$URL/jobs?limit=0&state=open%20now" -H "Tag: a \\"\\$b\\""'
+        in text
+    )
