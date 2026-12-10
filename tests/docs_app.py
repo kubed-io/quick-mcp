@@ -117,6 +117,17 @@ def make(libraries: bool = False) -> QuickMCP:
         """Find elements."""
         return ""
 
+    @mcp.tool
+    def run(
+        target: Sel,
+        flows: list[Flow],
+        saved: dict[str, Saved],
+        store: Local | Remote,
+        stores: list[Local | Remote] | None = None,
+    ) -> str:
+        """Run flows."""
+        return ""
+
     @mcp.route(
         "PUT", "/flows/{name}", body=Flow, response=Saved, errors={404: "No such flow."}
     )

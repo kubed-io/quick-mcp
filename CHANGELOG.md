@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `kubed.mcp.docs` writes the fields of a list's items, a map's values and every union member on `Configuration.md`, and each route's parameters on `Endpoints.md`.
+- `kubed.mcp.docs` writes a tool's model argument's fields on `Tools.md`, with its list items', map values' and every union member's.
 - A library hook's failure is logged with URL userinfo and the `token`, `username` and `*password` query values masked.
 - A library or plugin address reads with its scheme in any case (`NOTES://…`), where a templated one was an internal error.
 
