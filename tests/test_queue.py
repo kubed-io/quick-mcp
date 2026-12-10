@@ -165,6 +165,116 @@ async def test_a_bad_ttl_is_a_value_error_before_any_call(ttl):
         await Inbox(_Never(), prefix="p").send("a", 1, ttl=ttl)
 
 
+async def test_a_message_past_its_max_age_is_never_taken_and_a_take_removes_it(inbox):
+    await inbox.send("a", "old", max_age=0.3)
+    fresh = await inbox.send("a", "fresh", max_age=60)
+    await asyncio.sleep(0.5)
+    assert await inbox.take("a", reader="r") == [(fresh, "fresh")]
+    assert await inbox.pending("a", "r") == [fresh]
+    assert await inbox.size("a") == 1
+
+
+async def test_a_message_past_its_max_age_is_never_retaken_and_a_retake_removes_it(inbox):
+    await inbox.send("a", "old", max_age=0.4)
+    held = await inbox.send("a", "held")
+    assert len(await inbox.take("a", reader="r", count=2)) == 2
+    await asyncio.sleep(0.6)
+    assert await inbox.retake("a", reader="other", idle=0) == [(held, "held")]
+    assert await inbox.pending("a", "r") == []
+    assert await inbox.pending("a", "other") == [held]
+    assert await inbox.size("a") == 1
+
+
+async def test_a_peek_skips_a_message_past_its_max_age_and_leaves_it(inbox):
+    await inbox.send("a", "old", max_age=0.3)
+    kept = await inbox.send("a", "kept")
+    await asyncio.sleep(0.5)
+    assert await inbox.peek("a", 10) == [(kept, "kept")]
+    assert await inbox.peek("a", 1) == [(kept, "kept")]
+    assert await inbox.size("a") == 2
+
+
+async def test_a_send_with_a_max_age_drops_every_older_message_taken_or_not(inbox):
+    first = await inbox.send("a", 1)
+    await inbox.send("a", 2)
+    await inbox.take("a", reader="r", count=1)
+    await asyncio.sleep(0.5)
+    last = await inbox.send("a", 3, max_age=0.3)
+    assert await inbox.size("a") == 1
+    assert await inbox.peek("a", 10) == [(last, 3)]
+    assert await inbox.take("a", reader="r") == [(last, 3)]
+    assert first in await inbox.pending("a", "r")
+
+
+async def test_a_send_never_drops_the_message_it_sends(inbox):
+    await inbox.send("a", 1, max_age=0.0001)
+    await inbox.send("a", 2, max_age=0.0001)
+    assert await inbox.size("a") >= 1
+
+
+async def test_a_message_within_its_max_age_is_given_as_any_other(inbox):
+    sent = await inbox.send("a", 1, max_age=60)
+    assert await inbox.peek("a", 1) == [(sent, 1)]
+    assert await inbox.take("a", reader="r") == [(sent, 1)]
+    assert await inbox.retake("a", reader="other", idle=0) == [(sent, 1)]
+
+
+async def test_a_waiting_take_skips_a_message_past_its_age_and_waits_for_a_new_one(
+    inbox, bounded
+):
+    await inbox.send("a", "old", max_age=0.2)
+    await asyncio.sleep(0.4)
+
+    async def later():
+        await asyncio.sleep(0.3)
+        return await inbox.send("a", "new")
+
+    sent = asyncio.ensure_future(later())
+    got = await bounded(inbox.take("a", reader="r", wait=3))
+    assert got == [(await sent, "new")]
+
+
+async def test_a_box_ttl_and_a_message_max_age_are_apart(inbox, engine):
+    await inbox.send("a", 1, ttl=100, max_age=0.3)
+    await asyncio.sleep(0.5)
+    assert await inbox.take("a", reader="r") == []
+    assert 90 < await _ttl(engine, inbox, "a") <= 100
+
+
+async def test_a_message_past_its_max_age_is_removed_without_a_log(inbox, caplog):
+    await inbox.send("a", "old", max_age=0.2)
+    await asyncio.sleep(0.4)
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.queue"):
+        assert await inbox.take("a", reader="r") == []
+    assert [r for r in caplog.records if r.name == "kubed.mcp.queue"] == []
+    assert await inbox.size("a") == 0
+
+
+async def test_an_entry_whose_age_is_not_a_number_is_a_bad_entry(inbox, engine, caplog):
+    client = await engine.client()
+    await client.xadd(inbox._key("a"), {"m": b"1", "a": b"soon"})
+    good = await inbox.send("a", "ok")
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.queue"):
+        assert await inbox.take("a", reader="r") == [(good, "ok")]
+    assert len([r for r in caplog.records if r.name == "kubed.mcp.queue"]) == 1
+    assert await inbox.size("a") == 1
+
+
+async def test_the_largest_max_age_keeps_every_message(inbox):
+    first = await inbox.send("a", 1)
+    last = await inbox.send("a", 2, max_age=2**53)
+    assert await inbox.take("a", reader="r") == [(first, 1), (last, 2)]
+
+
+@pytest.mark.parametrize(
+    "max_age",
+    [0, -1, True, False, float("nan"), float("inf"), 10**400, 2**53 + 1, "1", 0.0],
+)
+async def test_a_bad_max_age_is_a_value_error_before_any_call(max_age):
+    with pytest.raises(ValueError, match="max_age"):
+        await Inbox(_Never(), prefix="p").send("a", 1, max_age=max_age)
+
+
 class _Never(MemoryEngine):
     async def client(self):
         raise AssertionError("a client call")

@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A server warns when its gateway target names one of its plugin namespaces, whose `skill://` addresses can't be read behind it.
 - `mcp.route(..., body_required=False)` describes an optional request body.
+- `Inbox.send(..., max_age=)` gives a message its own age limit, past which it is never taken, retaken or peeked.
 
 ### Changed
 
