@@ -13,6 +13,7 @@ from fastmcp import Client
 from fastmcp.server.auth.providers.jwt import JWTVerifier
 from fastmcp.utilities.tests import asgi_server
 from openapi_spec_validator import validate
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.testclient import TestClient
@@ -378,3 +379,38 @@ async def test_the_servers_are_copied_and_a_second_call_replaces_them():
     assert "servers" not in await api.document()
     mcp.openapi_servers(({"url": "/t"},))
     assert (await api.document())["servers"] == [{"url": "/t"}]
+
+
+class Take(BaseModel):
+    limit: int = 1
+
+
+def optional_body_server(**declared) -> QuickMCP:
+    mcp = QuickMCP("t", environ={})
+
+    @mcp.route("POST", "/take", body=Take, **declared)
+    async def take(request: Request) -> JSONResponse:
+        raw = await request.body()
+        given = Take.model_validate_json(raw) if raw else Take()
+        return JSONResponse({"limit": given.limit})
+
+    return mcp
+
+
+@pytest.mark.parametrize(
+    ("declared", "required"), [({}, True), ({"body_required": False}, False)]
+)
+async def test_a_routes_body_is_required_unless_declared_optional(declared, required):
+    mcp = optional_body_server(**declared)
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        doc = (await http.get("/openapi.json")).json()
+        empty = await http.post("/take")
+        given = await http.post("/take", json={"limit": 5})
+    validate(doc)
+    body = doc["paths"]["/take"]["post"]["requestBody"]
+    assert body["required"] is required
+    assert body["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/Take"
+    }
+    assert (empty.status_code, empty.json()) == (200, {"limit": 1})
+    assert given.json() == {"limit": 5}

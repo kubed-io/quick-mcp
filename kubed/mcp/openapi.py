@@ -62,6 +62,7 @@ class _Route:
     path: str
     endpoint: Callable[..., Any]
     body: Shape | None = None
+    body_required: bool = True
     response: Shape | None = None
     responses: Mapping[int, tuple[str, Shape | None]] = field(default_factory=dict)
     errors: Mapping[int, str] = field(default_factory=dict)
@@ -508,7 +509,7 @@ class OpenAPI:
                     op["parameters"] = params
                 if plan["body"] is not None:
                     op["requestBody"] = {
-                        "required": True,
+                        "required": route.body_required,
                         "content": {
                             route.media_type: {"schema": shape_of[plan["body"]]}
                         },
