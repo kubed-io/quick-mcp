@@ -96,15 +96,24 @@ def test_ready_is_503_before_started_without_running_ready() -> None:
 
 
 async def test_a_slow_ready_times_out_and_the_others_run_at_once() -> None:
+    # Ordering, not a wall clock: a slow runner stretches every time here, but not the order.
+    marks: dict[str, float] = {}
+
     class Slow(Component):
         name = "slow"
 
         async def ready(self, section):
-            await anyio.sleep(10)
+            marks["slow_start"] = anyio.current_time()
+            try:
+                await anyio.sleep(10)
+            finally:
+                marks["slow_end"] = anyio.current_time()
 
     class Quick(Component):
         async def ready(self, section):
+            marks.setdefault("quick_start", anyio.current_time())
             await anyio.sleep(0.1)
+            marks["quick_end"] = anyio.current_time()
             return Readiness(status="ok")
 
     class Quick2(Quick):
@@ -130,7 +139,11 @@ async def test_a_slow_ready_times_out_and_the_others_run_at_once() -> None:
                 got = await client.get("/ready")
                 took = anyio.current_time() - start
         done.set()
-    assert took < 0.5
+    # The timeout cut the 10 s sleep short, with a wide margin for a slow runner.
+    assert took < 5
+    # The quick checks and the slow one were in flight together, in either start order.
+    assert marks["quick_start"] < marks["slow_end"]
+    assert marks["slow_start"] < marks["quick_end"]
     body = got.json()
     assert (got.status_code, body["status"]) == (503, "failed")
     assert body["components"]["slow"] == {
