@@ -40,12 +40,15 @@ HELD_LOGGERS = {
 # Loggers whose records can quote a URL a client sent, userinfo and all: FastMCP writes
 # ``Error reading resource '<uri>'`` on the first, a provider's failed lookup
 # ``Error during get_resource('<uri>')`` on the second, and the plugin layer's failed
-# pin carries the read's address in its traceback on the third. A logger's filters see
-# only its own records, never a child's, so the mask goes on the logger that writes it.
+# pin carries the read's address in its traceback on the third. The library layer writes
+# a hook's failure on the fourth, whose traceback can quote a URL the hook reached. A
+# logger's filters see only its own records, never a child's, so the mask goes on the
+# logger that writes it.
 MASKED_LOGGERS = (
     "fastmcp.server.server",
     "fastmcp.server.providers.aggregate",
     "kubed.mcp.plugins",
+    "kubed.mcp.resources",
 )
 
 
@@ -180,10 +183,10 @@ class _CallableFilter(logging.Filter):
 
 
 class _MaskUserinfo(logging.Filter):
-    """Each URL's userinfo in a record's message and traceback written ``***``, as the
-    boot line masks it. It never drops a record.
+    """Each credential in a record's message and traceback written ``***``, as the
+    boot line masks it (CFG-19, CFG-22). It never drops a record.
 
-    Only a record whose text held userinfo is rewritten: its message becomes the masked
+    Only a record whose text held one is rewritten: its message becomes the masked
     text with no arguments. A traceback that masking changed is kept as text only, in
     ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
     With ``only``, a record it does not hold goes on untouched.

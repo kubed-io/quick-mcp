@@ -17,6 +17,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 from .generate import _first, _load_app, _settle, _Unusable
 
@@ -99,6 +100,24 @@ def _resolve(schema: Any, defs: dict[str, Any]) -> Any:
 # -- Tools
 
 
+def _held(schema: Any, suffix: str = "") -> list[tuple[str, str]]:
+    """Each model a config item holds, with the path suffix that reaches it: ``[]``
+    for a list's items and ``.*`` for a map's values, through every union member."""
+    if not isinstance(schema, dict):
+        return []
+    if isinstance(schema.get("$ref"), str):
+        return [(_name(schema["$ref"]), suffix)]
+    found: list[tuple[str, str]] = []
+    for key in ("anyOf", "oneOf"):
+        for member in schema.get(key) or []:
+            found += _held(member, suffix)
+    if isinstance(schema.get("items"), dict):
+        found += _held(schema["items"], f"{suffix}[]")
+    if isinstance(schema.get("additionalProperties"), dict):
+        found += _held(schema["additionalProperties"], f"{suffix}.*")
+    return list(dict.fromkeys(found))
+
+
 def _first_line(text: str | None) -> str:
     lines = (text or "").strip().splitlines()
     return lines[0] if lines else ""
@@ -122,6 +141,48 @@ async def _tools(mcp: QuickMCP) -> list[Tool]:
     return [found[name] for name in sorted(found)]
 
 
+def _argument_rows(
+    props: dict[str, Any],
+    required: set[str],
+    defs: dict[str, Any],
+    prefix: str = "",
+    seen: tuple[str, ...] = (),
+    members: tuple[str, ...] = (),
+) -> list[tuple[str, str, str, str, str]]:
+    """A row per argument, then the fields of each model it holds, as ``arg.field``,
+    ``arg[].field`` and ``arg.*.field``; under a union, each row names its member."""
+    rows: list[tuple[str, str, str, str, str]] = []
+    named = f" ({', '.join(f'`{m}`' for m in members)})" if members else ""
+    for key, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        path = f"{prefix}{key}"
+        rows.append(
+            (
+                f"`{path}`{named}",
+                _type(prop),
+                "yes" if key in required else "no",
+                _code(prop["default"]) if "default" in prop else "",
+                prop.get("description", ""),
+            )
+        )
+        held = _held(prop)
+        union = len({m for m, _ in held}) > 1
+        for model, suffix in held:
+            target = defs.get(model)
+            if model in seen or not isinstance(target, dict):
+                continue
+            rows += _argument_rows(
+                target.get("properties") or {},
+                set(target.get("required") or []),
+                defs,
+                f"{path}{suffix}.",
+                (*seen, model),
+                (*members, model) if union else members,
+            )
+    return rows
+
+
 def _tools_page(tools: Sequence[Tool]) -> str:
     out = ["# Tools", ""]
     out += _table(
@@ -140,17 +201,9 @@ def _tools_page(tools: Sequence[Tool]) -> str:
         if not props:
             out.append("No arguments.")
             continue
-        required = set(params.get("required") or [])
-        rows = [
-            (
-                f"`{key}`",
-                _type(prop),
-                "yes" if key in required else "no",
-                _code(prop["default"]) if "default" in prop else "",
-                prop.get("description", ""),
-            )
-            for key, prop in props.items()
-        ]
+        rows = _argument_rows(
+            props, set(params.get("required") or []), params.get("$defs") or {}
+        )
         out += _table(["Argument", "Type", "Required", "Default", "Description"], rows)
     return "\n".join(out) + "\n"
 
@@ -159,29 +212,32 @@ def _tools_page(tools: Sequence[Tool]) -> str:
 
 
 def _config_rows(
-    props: dict[str, Any], defs: dict[str, Any], prefix: str, seen: tuple[str, ...]
+    props: dict[str, Any],
+    defs: dict[str, Any],
+    prefix: str,
+    seen: tuple[str, ...],
+    members: tuple[str, ...] = (),
 ) -> list[list[Any]]:
+    """A row per item, then its models' items; under a union of models, each row names
+    the members it belongs to."""
     rows: list[list[Any]] = []
+    named = f" ({', '.join(f'`{m}`' for m in members)})" if members else ""
     for key, prop in props.items():
         if not isinstance(prop, dict) or (not prefix and key == "$schema"):
             continue
         path = f"{prefix}{key}"
         sensitive = bool(prop.get("sensitive"))
-        models = [
-            _name(s["$ref"])
-            for s in [prop, *(prop.get("anyOf") or [])]
-            if isinstance(s, dict) and isinstance(s.get("$ref"), str)
-        ]
-        target = _resolve({"$ref": f"#/$defs/{models[0]}"}, defs) if models else {}
+        held = _held(prop)
+        own = next((defs.get(m) for m, suffix in held if not suffix), None)
         description = prop.get("description") or (
-            (target.get("description") or "").strip().split("\n\n")[0]
-            if isinstance(target, dict)
+            (own.get("description") or "").strip().split("\n\n")[0]
+            if isinstance(own, dict)
             else ""
         )
         default = _code(prop["default"]) if "default" in prop and not sensitive else ""
         rows.append(
             [
-                f"`{path}`",
+                f"`{path}`{named}",
                 f"`{prop['env']}`" if prop.get("env") else "",
                 f"`{prop['arg']}`" if prop.get("arg") else "",
                 _type(prop),
@@ -190,9 +246,17 @@ def _config_rows(
                 description,
             ]
         )
-        if models and models[0] not in seen and isinstance(target, dict):
+        union = len({m for m, _ in held}) > 1
+        for model, suffix in held:
+            target = defs.get(model)
+            if model in seen or not isinstance(target, dict):
+                continue
             rows += _config_rows(
-                target.get("properties") or {}, defs, f"{path}.", (*seen, models[0])
+                target.get("properties") or {},
+                defs,
+                f"{path}{suffix}.",
+                (*seen, model),
+                (*members, model) if union else members,
             )
     return rows
 
@@ -242,16 +306,77 @@ def _body(operation: dict[str, Any], components: dict[str, Any]) -> str | None:
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
 
 
+def _value(schema: Any, components: dict[str, Any]) -> str:
+    """A parameter's sample value: its default, const, first enum value or example,
+    else one of its type."""
+    resolved = _resolve(schema, components)
+    found: Any = _sample(resolved, components)
+    if isinstance(resolved, dict):
+        if "default" in resolved:
+            found = resolved["default"]
+        elif "const" in resolved:
+            found = resolved["const"]
+        elif resolved.get("enum"):
+            found = resolved["enum"][0]
+        elif resolved.get("examples"):
+            found = resolved["examples"][0]
+    if isinstance(found, str):
+        return found
+    return json.dumps(found, ensure_ascii=False, separators=(",", ":"))
+
+
 def _curl(
     method: str, path: str, op: dict[str, Any], components: dict[str, Any]
 ) -> str:
-    line = f'curl -X {method} "$URL{path}"'
+    """A curl line that sends the body's required keys and each required query and
+    header parameter."""
+    required = [
+        (p["in"], p["name"], _value(p.get("schema"), components))
+        for p in op.get("parameters") or []
+        if p.get("required") and p.get("in") in ("query", "header")
+    ]
+    query = "&".join(
+        f"{quote(name, safe='')}={quote(value, safe='')}"
+        for where, name, value in required
+        if where == "query"
+    )
+    target = f"{path}?{query}" if query else path
+    line = f'curl -X {method} "$URL{target}"'
     if op.get("security"):
         line += ' -H "Authorization: Bearer $TOKEN"'
+    for where, name, value in required:
+        if where == "header":
+            header = _quoted(f"{name}: {value}")
+            line += f' -H "{header}"'
     body = _body(op, components)
     if body is not None:
         line += f" --json '{body}'"
     return line
+
+
+def _quoted(text: str) -> str:
+    """``text`` escaped for a double-quoted shell word."""
+    return re.sub(r'(["\\$`])', r"\\\1", text)
+
+
+def _parameters(op: dict[str, Any]) -> list[str]:
+    """The operation's parameters as a table, or nothing when it has none."""
+    rows = [
+        (
+            f"`{p.get('name', '')}`",
+            p.get("in", ""),
+            _type(p.get("schema")),
+            "yes" if p.get("required") else "no",
+            p.get("description", ""),
+        )
+        for p in op.get("parameters") or []
+    ]
+    if not rows:
+        return []
+    return [
+        *_table(["Parameter", "In", "Type", "Required", "Description"], rows),
+        "",
+    ]
 
 
 def _link(schema: Any) -> str:
@@ -271,6 +396,7 @@ def _endpoints_page(document: dict[str, Any]) -> str:
                 if text:
                     out += [text.strip().replace("``", "`"), ""]
             out += ["```sh", _curl(method.upper(), path, op, components), "```", ""]
+            out += _parameters(op)
             rows = []
             for code, response in (op.get("responses") or {}).items():
                 media = (response.get("content") or {}).values()

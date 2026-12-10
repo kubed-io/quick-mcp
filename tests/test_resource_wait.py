@@ -21,13 +21,14 @@ from plugin_server import write
 from skill_server import read_directory
 
 from kubed.mcp import QuickMCP
-from kubed.mcp._wait import duration, until, wait_value
+from kubed.mcp._wait import until, wait_value
 from kubed.mcp.resources import (
     Library,
     LibraryError,
     NotFound,
     collection,
     describe,
+    duration,
     item,
     special,
 )
@@ -186,6 +187,12 @@ def test_a_duration_is_its_seconds(value, seconds):
 )
 def test_anything_else_is_no_duration(value):
     assert duration(value) is None
+
+
+def test_a_library_read_parses_its_wait_with_the_public_duration():  # RES-27
+    import kubed.mcp._libraries
+
+    assert kubed.mcp._libraries.duration is duration
 
 
 @pytest.mark.parametrize(

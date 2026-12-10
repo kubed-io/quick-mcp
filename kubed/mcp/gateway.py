@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import mcp_types
-from fastmcp.exceptions import NotFoundError
+from fastmcp.exceptions import FastMCPError, NotFoundError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools import ToolResult
 
@@ -171,8 +171,8 @@ class _WriteThePrefix(Middleware):
     ``ResourceLink``'s ``uri`` and a tool's description are written by GW-5's rule in
     every scheme the server serves, the plugins' and its libraries'. A result's
     ``structured_content`` is never written, and a description is written on a copy,
-    never on the registered tool. The first plugin or library adds it
-    (``Plugins.serve_tools``).
+    never on the registered tool. The text of an error the call answers with is
+    written too (GW-17). The first plugin or library adds it (``Plugins.serve_tools``).
     """
 
     def __init__(self, server: FastMCP) -> None:
@@ -183,7 +183,11 @@ class _WriteThePrefix(Middleware):
         return _write(text, prefix, _schemes_of(self._server()))
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        result = await call_next(context)
+        try:
+            result = await call_next(context)
+        except FastMCPError as exc:
+            self._write_error(exc)
+            raise
         prefix = _resolved().prefix
         # A task-augmented call answers with a CreateTaskResult: nothing to write yet.
         if not isinstance(result, ToolResult) or prefix is None:
@@ -199,8 +203,27 @@ class _WriteThePrefix(Middleware):
             content.append(block)
         return result.model_copy(update={"content": content})
 
+    def _write_error(self, exc: FastMCPError) -> None:
+        """Writes the prefix into the text FastMCP answers ``exc`` with (GW-17).
+
+        FastMCP sends ``str(exc)`` as an ``is_error`` result's text, so the text is
+        written on the error itself, which keeps its type, cause and traceback as it
+        goes on up."""
+        prefix = _resolved().prefix
+        if prefix is None:
+            return
+        text = str(exc)
+        written = self._write(text, prefix)
+        if written != text:
+            exc.args = (written,)
+
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
-        tools = await call_next(context)
+        return self.written(await call_next(context))
+
+    def written(self, tools: Any) -> Any:
+        """``tools`` with each description written for the request's prefix, on copies;
+        ``tools`` as they are without one. kubed-mcp's ``X-MCP-Show`` step writes the
+        tools it adds back with it (DLV-22)."""
         prefix = _resolved().prefix
         if prefix is None:
             return tools
@@ -222,9 +245,10 @@ _EXTENSION_METHODS = ("skills/get", "rules/get", "resources/directory/read")
 
 @lru_cache(maxsize=128)
 def _served(schemes: tuple[str, ...]) -> re.Pattern[str]:
-    """An address of one of ``schemes``, with or without a prefix before it."""
+    """An address of one of ``schemes``, in any ASCII case, with or without a prefix
+    before it. Group 1 is the scheme as sent."""
     alts = "|".join(map(re.escape, schemes))
-    return re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?({alts})://")
+    return re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?(?ai:({alts}))://")
 
 
 def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> str:
@@ -234,11 +258,16 @@ def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> 
     none, is ``uri`` as sent. One that resolves to nothing, a ``%2F`` in its path
     included, is ``<scheme>://%2F``, an address no provider serves. Dot segments are
     resolved in the path, keeping a query or fragment as sent, ``%2F`` and all.
+
+    A served scheme is read in any ASCII case and written in lowercase before the other
+    steps; the prefix is compared as sent (GW-15).
     """
     served = _served(schemes).match(uri)
     if served is None:
         return uri
-    scheme = f"{served[1]}://"
+    name = served[1].lower()
+    uri = uri[: served.start(1)] + name + uri[served.end(1) :]
+    scheme = f"{name}://"
     nowhere = f"{scheme}%2F"
     # An escaped "/" counts in the path alone, which ends at the first "?" or "#": a
     # query's value may carry one (GW-14).

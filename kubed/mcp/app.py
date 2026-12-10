@@ -6,6 +6,7 @@ for what this class does not cover.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import inspect
@@ -41,6 +42,7 @@ from ._config import Config, LoadedConfig, Source, _Top, load_config
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
+from ._show import _Show
 from ._shutdown import _listen_ender, _Stop, _stop_hook
 from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
@@ -474,7 +476,8 @@ class QuickMCP:
         # QuickMCP.get_tool.
         self.get_tool = self.server.get_tool
         self._plugins = Plugins(self.server, self._container)
-        # The server's stop (APP-15): the listen-ender and the reads that wait share it.
+        # The server's stop (APP-15): the listen-ender, the reads that wait and the
+        # server's own routes (mcp.stopping, APP-20) share it.
         self._stop = _Stop()
         self._libraries = Libraries(
             self.server,
@@ -497,6 +500,9 @@ class QuickMCP:
         # Inside the pin, so the prefix it takes off is the one the pinned build
         # writes; outside NameTheIndex and every provider, so none sees a prefix.
         self.server.middleware.insert(3, _TakeThePrefix())
+        # Outside every middleware the server adds, so it adds back what any filter
+        # took out of tools/list (DLV-22).
+        self.server.middleware.insert(4, _Show(self.server))
         # The same four, for a resources/read alone, before FastMCP looks its address
         # up: the component scopes above share what they find open (APP-19).
         _open_the_seam(
@@ -540,6 +546,7 @@ class QuickMCP:
         path: str,
         *,
         body: Shape | None = None,
+        body_required: bool = True,
         response: Shape | None = None,
         responses: Mapping[int, tuple[str, Shape | None]] | None = None,
         errors: Mapping[int, str] | None = None,
@@ -561,7 +568,9 @@ class QuickMCP:
         to its description. ``parameters`` are the query and header ``Param`` s beside
         the path's own: an ``in_`` that isn't query or header, a name repeated within
         one ``in_`` or one that is also a path parameter raises ``ValueError``.
-        ``media_type`` is the body's. The decorator returns the handler.
+        ``body_required=False`` describes an optional body, which the handler reads
+        empty as it chooses. ``media_type`` is the body's. The decorator returns the
+        handler.
         """
 
         def decorator(fn: F) -> F:
@@ -571,6 +580,7 @@ class QuickMCP:
                 path,
                 fn,
                 body=body,
+                body_required=body_required,
                 response=response,
                 responses={} if responses is None else dict(responses),
                 errors={} if errors is None else dict(errors),
@@ -670,6 +680,14 @@ class QuickMCP:
         return cast(StoreSettings, self._provided[StoreSettings]).prefix or (
             self.server.name
         )
+
+    @property
+    def stopping(self) -> asyncio.Event:
+        """Set when the server begins to stop on HTTP, at the signal that ends listen
+        streams and answers waiting reads, before uvicorn drains (APP-20): a server's
+        own long poll waits on it beside its own wait. Read in the server's loop: with
+        none running it raises ``RuntimeError``. Each ``run()`` starts it unset."""
+        return self._stop.event()
 
     @_signed_as(FastMCP.resource)
     def resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
@@ -909,9 +927,7 @@ class QuickMCP:
         token, or an entry that is not a non-empty string, is a ``ValueError`` and
         adds nothing.
         """
-        self._resolver.clients.add(
-            name, client_info=client_info, user_agent=user_agent
-        )
+        self._resolver.clients.add(name, client_info=client_info, user_agent=user_agent)
 
     def ignore_client(self, *names: str) -> None:
         """Skips a gateway's own ``clientInfo`` names, so the client behind it is
@@ -1083,10 +1099,10 @@ class QuickMCP:
     def _serve(
         self, transport: str, server: ServerSettings, http_options: dict[str, Any]
     ) -> None:
+        self._stop.reset()  # each run starts unstopped
         if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
-        self._stop.reset()  # each run starts unstopped
         with _stop_hook(self._stop) as stop:
             self.server.run(
                 transport=transport,

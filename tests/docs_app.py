@@ -1,12 +1,17 @@
-"""A server for test_docs: a tool, a secret in a section, a route and nothing else."""
+"""A server for test_docs: tools, a section with a secret, lists, a map and unions, and
+two routes, one with parameters."""
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import Field as Described
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from kubed.mcp import Config, Field, QuickMCP, config
+from kubed.mcp.openapi import Param
 from kubed.mcp.resources import Library, collection, item, special
 
 
@@ -29,6 +34,29 @@ class Pool(BaseModel):
     size: int = 4
 
 
+class Hook(BaseModel):
+    """A hook to call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Described(description="The hook's name.")
+    url: str = "https://example.com/hook"
+
+
+class Local(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["local"] = "local"
+    path: str = Described("/var/lib/docs", description="The folder.")
+
+
+class Remote(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["remote"] = "remote"
+    host: str = Described(description="The host.")
+
+
 @config("backend")
 class Backend(Config):
     """Where the backend lives."""
@@ -37,6 +65,12 @@ class Backend(Config):
 
     token: SecretStr = Field(SecretStr("hunter2-default"), doc="The backend token.")
     url: str = Field("https://example.com", doc="The backend URL.")
+    hooks: list[Hook] = Field([], doc="The hooks.")
+    named: dict[str, Hook] = Field({}, doc="The hooks, by name.")
+    store: Local | Remote = Field(Local(), doc="Where it stores.")
+    stores: list[Annotated[Local | Remote, Described(discriminator="kind")]] = Field(
+        [], doc="Where else it stores."
+    )
 
 
 class Mail(Library):
@@ -83,12 +117,42 @@ def make(libraries: bool = False) -> QuickMCP:
         """Find elements."""
         return ""
 
+    @mcp.tool
+    def run(
+        target: Sel,
+        flows: list[Flow],
+        saved: dict[str, Saved],
+        store: Local | Remote,
+        stores: list[Local | Remote] | None = None,
+    ) -> str:
+        """Run flows."""
+        return ""
+
     @mcp.route(
         "PUT", "/flows/{name}", body=Flow, response=Saved, errors={404: "No such flow."}
     )
     async def save_flow(request: Request) -> JSONResponse:
         """Save a flow."""
         return JSONResponse({})
+
+    @mcp.route(
+        "GET",
+        "/flows",
+        response=list[Saved],
+        parameters=[
+            Param(
+                "Api-Version",
+                in_="header",
+                schema={"type": "string", "enum": ["1"]},
+                required=True,
+                description="The API version.",
+            ),
+            Param("status", description="Only the flows in this state."),
+        ],
+    )
+    async def list_flows(request: Request) -> JSONResponse:
+        """List the flows."""
+        return JSONResponse([])
 
     if libraries:
         mcp.add_library(Mail())

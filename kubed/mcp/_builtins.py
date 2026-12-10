@@ -109,6 +109,13 @@ class DeliverySettings(Config):
         env="DELIVERY_MAX",
         arg="--delivery-max",
     )
+    show: str | None = Field(
+        None,
+        doc="Tools listed whatever the client can take, a comma string of tool names; "
+        "none for none.",
+        env="DELIVERY_SHOW",
+        arg="--delivery-show",
+    )
 
     @field_validator("max", mode="before")
     @classmethod
@@ -406,9 +413,7 @@ class _StoreComponent(Component):
         mcp.add_group(STORES)
         mcp.singleton(
             Store,
-            functools.partial(
-                _make_store, engine=settings.engine, prefix=self._prefix
-            ),
+            functools.partial(_make_store, engine=settings.engine, prefix=self._prefix),
         )
         mcp.singleton(
             Bus,
@@ -416,9 +421,7 @@ class _StoreComponent(Component):
         )
         mcp.singleton(
             Inbox,
-            functools.partial(
-                _make_inbox, engine=settings.engine, prefix=self._prefix
-            ),
+            functools.partial(_make_inbox, engine=settings.engine, prefix=self._prefix),
         )
 
     async def start(self, section: BaseModel | None) -> None:
