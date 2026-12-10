@@ -693,3 +693,124 @@ async def test_no_record_of_a_failed_provider_holds_the_password(caplog, uri) ->
         and record.getMessage().startswith("Error during get_resource(")
         for record in caplog.records
     )
+
+
+# -- more credential shapes on a failed read (CFG-22, LOG-8) ------------------
+
+
+async def _read_failing(caplog, uri: str, message: str) -> str:
+    """Every server record's text after a read of ``uri`` whose hook raises
+    ``message``, checked to hold FastMCP's resource error."""
+    from fastmcp import Client
+
+    from kubed.mcp.protocol import MCPError
+
+    mcp = QuickMCP("masked-shapes", config={})
+
+    @mcp.resource("test://{rest*}")
+    def broken(rest: str) -> str:
+        raise ValueError(message)
+
+    caplog.set_level(logging.DEBUG)
+    async with Client(mcp.server) as client:
+        with pytest.raises(MCPError):
+            await client.read_resource(uri)
+    assert any(
+        record.name == "fastmcp.server.server"
+        and record.getMessage().startswith("Error reading resource")
+        for record in caplog.records
+    )
+    # The test's own client logs, at debug, the address it was asked to read.
+    return "\n".join(
+        record.getMessage() + (record.exc_text or "")
+        for record in caplog.records
+        if not record.name.startswith("fastmcp.client")
+    )
+
+
+@pytest.mark.parametrize(
+    ("uri", "message", "secret", "shown"),
+    [
+        # A query value named access_token, in the address read.
+        (
+            "test://h/x?access_token=hunter2q&a=1",
+            "boom",
+            "hunter2q",
+            "test://h/x?access_token=***&a=1",
+        ),
+        # ...api_key, in an upstream URL the hook quotes.
+        (
+            "test://h/x",
+            "GET https://api.example.com/v1?api_key=hunter2k failed",
+            "hunter2k",
+            "https://api.example.com/v1?api_key=*** failed",
+        ),
+        # ...key, in any case.
+        ("test://h/x?KEY=hunter2kk", "boom", "hunter2kk", "test://h/x?KEY=***"),
+        # ...sig, a signed URL's signature.
+        (
+            "test://h/x",
+            "https://acct.blob.example.net/c/b?sv=2024&sig=hunter2s%3D said 403",
+            "hunter2s",
+            "?sv=2024&sig=*** said 403",
+        ),
+        # A token in a path, after /token/.
+        (
+            "test://h/x",
+            "POST https://hooks.example.com/v1/token/hunter2Ab12Cd34Ef/send failed",
+            "hunter2Ab12Cd34Ef",
+            "https://hooks.example.com/v1/token/***/send failed",
+        ),
+        # ...after /key/, in the address read.
+        (
+            "test://h/key/hunter2Ab12Cd34Ef56",
+            "boom",
+            "hunter2Ab12Cd34Ef56",
+            "test://h/key/***",
+        ),
+        # ...a bot token in a path.
+        (
+            "test://h/x",
+            "https://api.telegram.org/bot123456:AAhunter2hunter2hunter2_x/sendMessage",
+            "AAhunter2hunter2hunter2_x",
+            "https://api.telegram.org/bot***/sendMessage",
+        ),
+        # user:password@host with no scheme.
+        (
+            "test://h/x",
+            "cannot reach proxy admin:hunter2p@proxy.internal:3128",
+            "hunter2p",
+            "cannot reach proxy ***@proxy.internal:3128",
+        ),
+        # An Authorization header's bearer token in an exception's text.
+        (
+            "test://h/x",
+            "upstream 401 for {'Authorization': 'Bearer hunter2.eyJhbGciOi.J9-_x'}",
+            "hunter2",
+            "{'Authorization': 'Bearer ***'}",
+        ),
+    ],
+)
+async def test_no_record_of_a_failed_read_holds_a_credential(
+    caplog, uri, message, secret, shown
+) -> None:
+    text = await _read_failing(caplog, uri, message)
+    assert secret not in text
+    assert shown in text
+
+
+async def test_a_failed_reads_addresses_and_ids_stay_readable(caplog) -> None:
+    kept = (
+        "a2a://tasks/3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b",
+        "workspace://files/report-2026-12-10T10:00:00Z.pdf",
+        "msg_01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "alice@example.com",
+        "mailto:bob@example.com",
+        "image:1.2@sha256:0123456789abcdef",
+        "https://h/v1/tokens/01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "https://h/token/refresh?monkey=1&keys=2&signal=3",
+        "a Bearer token is required",
+    )
+    text = await _read_failing(caplog, "test://h/x", " ".join(kept))
+    for each in kept:
+        assert each in text

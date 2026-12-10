@@ -1346,7 +1346,7 @@ class Urls(Config):
         ("REDIS://u:p@h1:1,h2:2/0", "REDIS://***@h1:1,h2:2/0"),
         ("redis://:pw@/0", "redis://***@/0"),
         ("https://example.com/a@b", "https://***@b"),
-        ("user:pw@host", "user:pw@host"),
+        ("user:pw@host", "***@host"),
         ("http://[::1", "http://[::1"),
         ("plain", "plain"),
         (
@@ -1379,6 +1379,81 @@ class Urls(Config):
 def test_the_boot_line_masks_a_urls_userinfo(value, shown) -> None:
     line = _load([[Urls]], None, environ={"URLS_ONE": value}).boot_line
     assert line == f"config: urls.one={json.dumps(shown)} (env URLS_ONE)"
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        ("https://h/?access_token=t&a=1", "https://h/?access_token=***&a=1"),
+        ("https://h/?a=1&API_KEY=k#f", "https://h/?a=1&API_KEY=***#f"),
+        ("https://h/?key=k", "https://h/?key=***"),
+        ("https://h/c/b?sv=1&sig=s%3D&se=2", "https://h/c/b?sv=1&sig=***&se=2"),
+        ("https://h/v1/token/Ab12Cd34Ef56Gh78/x", "https://h/v1/token/***/x"),
+        ("https://h/KEY/Ab12Cd34Ef56Gh78?a=1", "https://h/KEY/***?a=1"),
+        ("https://h/bot123:AAbbccddeeffgghhiijj_-/send", "https://h/bot***/send"),
+        ("user:pw@host", "***@host"),
+        ("--proxy=u:p@proxy.example.com:3128", "--proxy=***@proxy.example.com:3128"),
+        ("Bearer Ab12Cd34Ef56Gh78==", "Bearer ***"),
+        ("authorization: bearer eyJhbGciOi.J9.x-_~+/", "authorization: bearer ***"),
+    ],
+)
+def test_the_boot_line_masks_more_credential_shapes(value, shown) -> None:
+    line = _load([[Urls]], None, environ={"URLS_ONE": value}).boot_line
+    assert line == f"config: urls.one={json.dumps(shown)} (env URLS_ONE)"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://h/?monkey=1&keys=2&signal=3&tokens=4&user=bob",
+        "https://h/token/refresh",
+        "https://h/key/abcdefghijklmnopqrstuvwxyz",
+        "https://h/key/0123456789012345678",
+        "https://h/tokens/01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "https://h/monkey/01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "https://h/bot/01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "https://h/bottle123:AAbbccddeeffgghhiijj",
+        "a2a://tasks/3f2a9c1e-8b7d-4e6f-9a0b-1c2d3e4f5a6b",
+        "a2a://inbox/_next",
+        "workspace://files/report-2026-12-10T10:00:00Z.pdf",
+        "session://qa/network/01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "msg_01HZX9K2M3N4P5Q6R7S8T9V0W1",
+        "alice@example.com",
+        "mailto:bob@example.com",
+        "SIP:carol@voip.example.com",
+        "git@github.com:org/repo.git",
+        "image:1.2@sha256:0123456789abcdef",
+        "at 12:30, carol@example.com",
+        "a Bearer token is required",
+        "missing bearer credentials",
+        "Bearer abc123",
+    ],
+)
+def test_what_only_looks_like_a_credential_is_kept(text) -> None:
+    from kubed.mcp._config import _userinfo_masked
+
+    assert _userinfo_masked(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a:" * 100_000,
+        "a:b" * 100_000 + "@",
+        "Bearer " * 50_000,
+        "http://h" + "/token" * 50_000,
+        "http://h/token/" + "a" * 200_000 + "!",
+        "http://h/?" + "key=&" * 50_000,
+    ],
+)
+def test_masking_more_shapes_is_linear(text) -> None:
+    import time
+
+    from kubed.mcp._config import _userinfo_masked
+
+    started = time.perf_counter()
+    _userinfo_masked(text)
+    assert time.perf_counter() - started < 1.0
 
 
 @config("anys")
