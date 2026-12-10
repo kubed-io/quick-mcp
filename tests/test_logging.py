@@ -494,6 +494,7 @@ def test_the_mask_is_on_from_import_and_added_once() -> None:
         "fastmcp.server.server",
         "fastmcp.server.providers.aggregate",
         "kubed.mcp.plugins",
+        "kubed.mcp.resources",
     )
     Logs()
     masks = [
@@ -563,6 +564,25 @@ def test_the_plugin_layer_masks_only_its_failures() -> None:
     assert plain.getMessage() == "agent://t/review@beta.md shadows another"
     failed = _record_raising("test://u:hunter2@h")
     assert mask.filter(failed)
+    assert "hunter2" not in failed.exc_text
+
+
+def test_the_library_layer_masks_every_record() -> None:
+    record = logging.LogRecord(
+        "kubed.mcp.resources",
+        logging.ERROR,
+        __file__,
+        1,
+        "library %s cannot be built: %s: %s",
+        ("x.Notes", "RuntimeError", "redis://:hunter2@redis.example:6379/0"),
+        None,
+    )
+    assert _installed_mask("kubed.mcp.resources").filter(record)
+    assert "hunter2" not in record.getMessage()
+    assert "redis://***@redis.example:6379/0" in record.getMessage()
+    failed = _record_raising("test://u:hunter2@h")
+    failed.name = "kubed.mcp.resources"
+    assert _installed_mask("kubed.mcp.resources").filter(failed)
     assert "hunter2" not in failed.exc_text
 
 

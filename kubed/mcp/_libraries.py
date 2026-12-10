@@ -391,7 +391,8 @@ class Libraries:
         """The values ``argument`` of the template ``uri`` can take, from the folder
         of its nearest collection, or None when ``uri`` is no library's (Decided 6).
         Only that collection's hook runs, for this request's caller; nothing is
-        consumed, and nothing the folder hides is shown."""
+        consumed, and nothing the folder hides is shown. The answer never passes
+        ``on_read_resource`` middleware (RES-26)."""
         scheme = _scheme_of(uri)
         if scheme is None:
             return None
@@ -694,7 +695,8 @@ class Libraries:
         ``NotFound`` is raised on, for the miss to carry its reason (RES-24), and so
         is one for an address with a query (RES-25). A hook that raises anything else
         is logged with its traceback and answered as an internal error that carries
-        none of its text."""
+        none of its text. Its rows never pass ``on_read_resource`` middleware: a
+        folder read and a completion are not reads (RES-26)."""
         if self.queried(uri):
             raise NotFound(NO_QUERY)
         at = self._node(uri)

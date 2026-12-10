@@ -2154,6 +2154,8 @@ class Plugins:
         self._memo = _Memo(OrderedDict(), {})
         # Builds are made one at a time, in the order asked for (PLUG-55, #99).
         self._building = anyio.Lock()
+        # The gateway targets already warned of as a plugin namespace (GW-16).
+        self._shadowed: set[str] = set()
         self.add_loader(LocalLoader())
         self._replaceable = {"file"}
 
@@ -2553,6 +2555,25 @@ class Plugins:
             },
         )
 
+    def _warn_if_shadowed(self, prefix: str, state: _State) -> None:
+        """Warn, once per target for the server's life, when ``prefix``'s target is the
+        first segment of a plugin namespace in ``state``, any view's (GW-16): its
+        ``skill://<target>/`` addresses read as the target's (GW-13), never the
+        namespace's. Synchronous, so the check and the add are one step on the loop."""
+        target = prefix[:-1]
+        if target in self._shadowed or not any(
+            s.plugin.namespace.partition("/")[0] == target for s in state.current
+        ):
+            return
+        self._shadowed.add(target)
+        log.warning(
+            "gateway target '%s' is also a plugin namespace: its skill://%s/ "
+            "addresses cannot be told from the gateway's form, so serve this server "
+            "under another target",
+            target,
+            target,
+        )
+
     async def _make(self, state: _State, view: View, key: _Key) -> _Build:
         """A build of what ``view`` admits of ``state``, from what was read: it never
         reads the disk. With no rewriter it serves the objects read; with any, the
@@ -2560,6 +2581,8 @@ class Plugins:
         each prompt, agent and rule file and their folders (PLUG-66, PLUG-68)."""
         chain = self._chain(key)
         prefix = self._prefix_of(key)
+        if prefix is not None:
+            self._warn_if_shadowed(prefix, state)
         admitted = tuple(s for s in state.current if view.admits(s.plugin))
         plugins = tuple(s.plugin for s in admitted)
         if not chain:
