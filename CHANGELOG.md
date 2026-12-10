@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A server warns when its gateway target names one of its plugin namespaces, whose `skill://` addresses can't be read behind it.
+
 ### Changed
 
 - Requires FastMCP 4.2.8, which loads its session-state store when it starts, so quick-mcp no longer warms it.
@@ -32,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `kubed.mcp.docs` writes the fields of a list's items, a map's values and every union member on `Configuration.md`, and each route's parameters on `Endpoints.md`.
+- A library hook's failure is logged with URL userinfo and secret query values masked.
+- A library or plugin address reads with its scheme in any case (`NOTES://…`), where a templated one was an internal error.
 
 ## [0.12.0] - 2026-12-09
 
