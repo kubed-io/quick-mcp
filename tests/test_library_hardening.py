@@ -11,7 +11,7 @@ import pytest
 from gateway_server import over_http
 from library_server import served
 from mcp.shared.exceptions import MCPError
-from mcp_types import INVALID_PARAMS
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS
 from skill_server import read_directory, request
 
 from kubed.mcp import QuickMCP
@@ -100,20 +100,25 @@ READS = {
 
 
 async def failed(client, how: str) -> None:
-    """Take the path ``how`` names to a failing hook, and see it fail."""
+    """Take the path ``how`` names to a failing hook, and see it fail with a clean
+    internal error: no password reaches the client either."""
     if how == "tool":
         result = await client.call_tool(
             "read_resource", {"uri": READS["item"]}, raise_on_error=False
         )
         assert result.is_error
+        assert result.content[0].text == "Internal server error"
         return
-    with pytest.raises(MCPError):
+    with pytest.raises(MCPError) as caught:
         if how in READS:
             await client.read_resource(READS[how])
         elif how == "directory":
             await read_directory(client, uri="notes://shelf")
         else:
             await complete(client, "notes://shelf/{note_id}", "note_id")
+    assert caught.value.code == INTERNAL_ERROR
+    assert caught.value.message == "Internal server error"
+    assert SECRET not in repr(caught.value.error)
 
 
 @pytest.mark.parametrize(

@@ -500,6 +500,15 @@ async def test_a_skill_address_reads_with_its_scheme_in_any_case(tmp_path):
     assert got["contents"][0]["uri"] == "SKILL://lib/guide/SKILL.md"
 
 
+@pytest.mark.parametrize("scheme", ["s\u212aill", "\u017fkill"])  # Kelvin sign, long s
+async def test_a_scheme_folds_in_ascii_alone(tmp_path, scheme):
+    sent = f"{scheme}://lib/guide/SKILL.md"
+    async with over_http(kit(tmp_path)) as client:
+        with pytest.raises(MCPError) as caught:
+            await request(client, "resources/read", uri=sent)
+    assert repr(sent) in str(caught.value)  # a miss, named as sent
+
+
 # ---- GW-16: a target named like a plugin namespace is warned of ---------------------
 
 WARNED = (
@@ -523,7 +532,9 @@ async def test_a_target_named_like_a_namespace_is_warned_of_once(
     mcp = QuickMCP("t", config={})
     mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace=namespace)
     caplog.set_level(logging.WARNING, logger="kubed.mcp.plugins")
-    for _ in range(2):  # two connections, one warning
+    for n in range(2):  # two connections, one warning
+        if n:  # a new plugin forces a second build for the target
+            mcp.add_plugin(write(tmp_path / "kit2", KIT_TREE), namespace="other")
         async with over_http(mcp, header="kb+") as client:
             agent = await client.read_resource(f"kb+agent://{namespace}/scout.md")
             assert "scout" in agent[0].text  # other schemes still read

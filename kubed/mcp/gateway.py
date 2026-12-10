@@ -222,10 +222,10 @@ _EXTENSION_METHODS = ("skills/get", "rules/get", "resources/directory/read")
 
 @lru_cache(maxsize=128)
 def _served(schemes: tuple[str, ...]) -> re.Pattern[str]:
-    """An address of one of ``schemes``, in any case, with or without a prefix before
-    it. Group 1 is the scheme as sent."""
+    """An address of one of ``schemes``, in any ASCII case, with or without a prefix
+    before it. Group 1 is the scheme as sent."""
     alts = "|".join(map(re.escape, schemes))
-    return re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?(?i:({alts}))://")
+    return re.compile(rf"(?:[A-Za-z][A-Za-z0-9+.-]*\+)?(?ai:({alts}))://")
 
 
 def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> str:
@@ -236,7 +236,7 @@ def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> 
     included, is ``<scheme>://%2F``, an address no provider serves. Dot segments are
     resolved in the path, keeping a query or fragment as sent, ``%2F`` and all.
 
-    A served scheme is read in any case and written in lowercase before the other
+    A served scheme is read in any ASCII case and written in lowercase before the other
     steps; the prefix is compared as sent (GW-15).
     """
     served = _served(schemes).match(uri)
