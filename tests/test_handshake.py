@@ -74,6 +74,7 @@ async def test_the_echo(mode):  # DLV-12, GW-9
             "via": "mcp",
             "prefix": None,
             "max": 100,
+            "show": [],
         }
 
 
@@ -86,6 +87,7 @@ async def test_the_echo_with_nothing_sent_is_the_built_ins(mode):
             "via": "mcp",
             "prefix": None,
             "max": 100,
+            "show": [],
         }
 
 

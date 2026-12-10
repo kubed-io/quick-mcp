@@ -7,7 +7,7 @@ answers. A value it does not take is ignored with one warning, and the next leve
 answers. With none, the built-in default does. ``Via`` is walked first, and ``Listed``
 only as far as the level that answered it, its preset answering past that (DLV-9).
 ``_ResolveScope`` makes the walk once per request, and ``_resolved()`` is what the rest
-of the package reads.
+of the package reads; ``current()`` is a server's way to it (DLV-24).
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ __all__ = [
     "Instructions",
     "Resolved",
     "SkillCount",
+    "current",
 ]
 
 # A letter, then letters, digits, +, - or ., ending in +: 64 characters at most.
@@ -101,6 +102,8 @@ class Delivery(Protocol):
     def via(self) -> str | None: ...
     @property
     def max(self) -> int | str | None: ...
+    @property
+    def show(self) -> str | Collection[str] | None: ...
 
 
 # A server's defaults for a client, given its clientInfo or None (DLV-14).
@@ -115,6 +118,7 @@ class _Partial:
     listed: str | None = None
     via: str | None = None
     max: str | None = None
+    show: str | None = None
 
 
 # kubed-mcp's known clients, by the resolved client's short name (DLV-15).
@@ -193,6 +197,24 @@ def _take_max(raw: str) -> int | None:
     return count
 
 
+# How many tools X-MCP-Show may name, and how long a name may be (DLV-2, DLV-5).
+_SHOW_MAX = 64
+_NAME_MAX = 128
+
+
+def _take_show(raw: str) -> tuple[str, ...]:
+    """The tool names ``raw`` gives, in order, each once: ``none`` gives none. Names are
+    compared as sent; one naming none, more than 64, or a name over 128 characters is
+    not taken (DLV-5)."""
+    value = raw.strip()
+    if value.lower() == "none":
+        return ()
+    names = tuple(dict.fromkeys(n for n in (n.strip() for n in value.split(",")) if n))
+    if not names or len(names) > _SHOW_MAX or any(len(n) > _NAME_MAX for n in names):
+        raise ValueError(raw)
+    return names
+
+
 @dataclass(frozen=True)
 class _Input:
     """One input: where it is read, what it takes, and what answers when none does."""
@@ -264,6 +286,17 @@ _INPUTS: Mapping[str, _Input] = MappingProxyType(
                 blank=False,
                 plus=False,
             ),
+            _Input(
+                "Show",
+                "show",
+                "show",
+                _take_show,
+                f"it is a comma-separated list of at most {_SHOW_MAX} tool names, each "
+                f"at most {_NAME_MAX} characters, or none for none",
+                (),
+                blank=False,
+                plus=False,
+            ),
         )
     }
 )
@@ -290,7 +323,8 @@ class Resolved:
     gateway prefix or None. ``extensions`` is the extension ids the client declares,
     or None when the request does not say. ``max`` is the cap on listed skills, None
     for none (DLV-17), and ``skills`` what the handshake counted for an instructions fn
-    (DLV-11).
+    (DLV-11). ``show`` is the tool names listed whatever the client can take, in the
+    order given, served or not (DLV-22).
     """
 
     resources: Literal["on", "off"]
@@ -301,6 +335,7 @@ class Resolved:
     max: int | None = 100
     skills: SkillCount | None = None
     client: Client = field(default_factory=Client)
+    show: tuple[str, ...] = ()
 
 
 # A server's instructions for a request, given what it resolved, or None (DLV-11).
@@ -315,6 +350,7 @@ def _echo(r: Resolved) -> dict:
         "via": r.via,
         "prefix": r.prefix,
         "max": "all" if r.max is None else r.max,
+        "show": list(r.show),
     }
 
 
@@ -364,8 +400,8 @@ def _raw(entry: _Input, value: object) -> str | None:
         return value
     if entry.name == "Max" and isinstance(value, int) and not isinstance(value, bool):
         return _shown(value)
-    if entry.name == "Listed" and isinstance(value, Collection):
-        return ",".join(str(kind) for kind in value)
+    if entry.name in ("Listed", "Show") and isinstance(value, Collection):
+        return ",".join(str(item) for item in value)
     return None
 
 
@@ -592,6 +628,7 @@ class _Resolver:
             extensions=extensions,
             max=walk("Max"),
             client=who,
+            show=walk("Show"),
         )
 
     @staticmethod
@@ -784,6 +821,13 @@ def _resolved() -> Resolved:
         _extensions(None),
         heard=heard,
     )
+
+
+def current() -> Resolved:
+    """What the request being served resolved, once (DLV-24): off a request, resolved
+    afresh as CLT-12 says. A server's middleware reads ``current().show`` to honour
+    ``X-MCP-Show`` in a listing it builds itself."""
+    return _resolved()
 
 
 def _delivered() -> Resolved | None:
