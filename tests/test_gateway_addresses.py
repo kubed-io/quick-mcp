@@ -490,3 +490,10 @@ def test_taking_a_library_prefix_off_one_address():
     assert _take("kb+mail://x", None, LIB) == "kb+mail://x"
     with pytest.raises(ValueError):
         _take("kb+mail://x", "kb", LIB)
+
+
+async def test_a_skill_address_reads_with_its_scheme_in_any_case(tmp_path):
+    async with over_http(kit(tmp_path)) as client:
+        got = await request(client, "resources/read", uri="SKILL://lib/guide/SKILL.md")
+    assert got["contents"][0]["text"].startswith("---\nname: guide")
+    assert got["contents"][0]["uri"] == "SKILL://lib/guide/SKILL.md"

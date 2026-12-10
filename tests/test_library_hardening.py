@@ -1,5 +1,6 @@
-"""A library hook's failure is logged masked (LOG-8, RES-8, RES-24), and folder rows and
-completions are the collection hook's, never ``on_read_resource``'s (RES-26)."""
+"""A library hook's failure is logged masked (LOG-8, RES-8, RES-24), folder rows and
+completions are the collection hook's, never ``on_read_resource``'s (RES-26), and a served
+scheme reads in any case (GW-15)."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from gateway_server import over_http
 from library_server import served
 from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS
-from skill_server import read_directory
+from skill_server import read_directory, request
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.protocol import Middleware
@@ -167,3 +168,57 @@ async def test_folders_and_completions_reach_on_request_and_never_on_read_resour
         await client.read_resource("notes://shelf/_index.md")
     assert shelf.listed == 1  # the refusals ran no hook; the index did
     assert gate.reads == ["notes://shelf/_index.md"]
+
+
+# ---- GW-15: a served scheme reads in any case ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sent, text",
+    [
+        ("NOTES://shelf/a", "note a"),
+        ("Notes://shelf/a", "note a"),
+        ("NOTES://fixed", "fixed"),
+        ("NOTES://shelf/_index.md", "notes://shelf/a: first"),
+        ("NOTES://waiting/a?wait=1s", "waited a"),
+    ],
+)
+async def test_a_raw_read_takes_a_library_scheme_in_any_case(sent, text):
+    async with over_http(served(Shelf())) as client:
+        got = await request(client, "resources/read", uri=sent)
+    (content,) = got["contents"]
+    assert text in content["text"]
+    assert content["uri"] == sent
+
+
+async def test_the_read_resource_tool_takes_a_scheme_in_any_case():
+    async with over_http(served(Shelf())) as client:
+        result = await client.call_tool("read_resource", {"uri": "NOTES://shelf/a"})
+    assert result.content[0].text == "note a"
+
+
+async def test_a_prefixed_address_reads_with_its_scheme_in_any_case():
+    async with over_http(served(Shelf()), header="kb+") as client:
+        got = await request(client, "resources/read", uri="kb+NOTES://shelf/a")
+    assert got["contents"][0]["text"] == "note a"
+    assert got["contents"][0]["uri"] == "kb+NOTES://shelf/a"
+
+
+@pytest.mark.parametrize(
+    "header, sent, message",
+    [
+        (None, "NOTES://shelf/missing", "Resource not found: 'NOTES://shelf/missing'"),
+        (
+            None,
+            "NOTES://shelf/a?x=1",
+            "Resource not found: 'NOTES://shelf/a?x=1': a library address takes no query",
+        ),
+        ("kb+", "KB+notes://shelf/a", "KB+notes://shelf/a"),  # another prefix: as sent
+    ],
+)
+async def test_a_miss_names_the_address_as_sent(header, sent, message):
+    async with over_http(served(Shelf()), header=header) as client:
+        with pytest.raises(MCPError) as caught:
+            await request(client, "resources/read", uri=sent)
+    assert message in str(caught.value)
+    assert "Internal server error" not in str(caught.value)
