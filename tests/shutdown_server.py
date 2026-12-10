@@ -1,17 +1,24 @@
-"""A server of its own for the shutdown tests: ``shutdown_server.py [ping] [wait]``.
+"""A server of its own for the shutdown tests: ``shutdown_server.py [ping] [wait] [poll]``.
 
 It serves over HTTP as its env vars say (``TRANSPORT``, ``HOST``, ``PORT`` and the
 rest), with one tool, ``slow``, that prints ``slow: started`` and sleeps the seconds it
 is given. With ``ping``, the
 SDK commits a listen's event stream and pings it every 0.2 s instead of every 15 s.
 With ``wait``, it serves the library ``Held``: ``held://it`` reads ``held``, and a
-``?wait=`` on it prints ``held: waiting`` and waits on a change that never comes.
+``?wait=`` on it prints ``held: waiting`` and waits on a change that never comes. With
+``poll``, ``GET /poll`` is a long poll of the server's own: it prints ``poll: waiting``
+and answers ``stopped`` at the server's stop (``mcp.stopping``), or ``timed out`` after
+60 s.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
+
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
 
 from kubed.mcp import Component, QuickMCP
 from kubed.mcp.resources import Library, item
@@ -44,6 +51,16 @@ class Held(Library):
 server = QuickMCP("shutdown", components=[Marker()])
 if "wait" in sys.argv[1:]:
     server.add_library(Held())
+
+if "poll" in sys.argv[1:]:
+
+    @server.custom_route("/poll", methods=["GET"])
+    async def poll(request: Request) -> PlainTextResponse:
+        stopping = server.stopping
+        print("poll: waiting", flush=True)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(stopping.wait(), 60)
+        return PlainTextResponse("stopped" if stopping.is_set() else "timed out")
 
 
 @server.tool

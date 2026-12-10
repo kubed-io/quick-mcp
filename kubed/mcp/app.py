@@ -6,6 +6,7 @@ for what this class does not cover.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import functools
 import inspect
@@ -474,7 +475,8 @@ class QuickMCP:
         # QuickMCP.get_tool.
         self.get_tool = self.server.get_tool
         self._plugins = Plugins(self.server, self._container)
-        # The server's stop (APP-15): the listen-ender and the reads that wait share it.
+        # The server's stop (APP-15): the listen-ender, the reads that wait and the
+        # server's own routes (mcp.stopping, APP-20) share it.
         self._stop = _Stop()
         self._libraries = Libraries(
             self.server,
@@ -674,6 +676,14 @@ class QuickMCP:
         return cast(StoreSettings, self._provided[StoreSettings]).prefix or (
             self.server.name
         )
+
+    @property
+    def stopping(self) -> asyncio.Event:
+        """Set when the server begins to stop on HTTP, at the signal that ends listen
+        streams and answers waiting reads, before uvicorn drains (APP-20): a server's
+        own long poll waits on it beside its own wait. Read in the server's loop: with
+        none running it raises ``RuntimeError``. Each ``run()`` starts it unset."""
+        return self._stop.event()
 
     @_signed_as(FastMCP.resource)
     def resource(self, uri: Any, *args: Any, **kwargs: Any) -> Any:
@@ -1087,10 +1097,10 @@ class QuickMCP:
     def _serve(
         self, transport: str, server: ServerSettings, http_options: dict[str, Any]
     ) -> None:
+        self._stop.reset()  # each run starts unstopped
         if transport == "stdio":
             self.server.run(transport="stdio", show_banner=False)
             return
-        self._stop.reset()  # each run starts unstopped
         with _stop_hook(self._stop) as stop:
             self.server.run(
                 transport=transport,

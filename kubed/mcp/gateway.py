@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import mcp_types
-from fastmcp.exceptions import NotFoundError
+from fastmcp.exceptions import FastMCPError, NotFoundError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools import ToolResult
 
@@ -171,8 +171,8 @@ class _WriteThePrefix(Middleware):
     ``ResourceLink``'s ``uri`` and a tool's description are written by GW-5's rule in
     every scheme the server serves, the plugins' and its libraries'. A result's
     ``structured_content`` is never written, and a description is written on a copy,
-    never on the registered tool. The first plugin or library adds it
-    (``Plugins.serve_tools``).
+    never on the registered tool. The text of an error the call answers with is
+    written too (GW-17). The first plugin or library adds it (``Plugins.serve_tools``).
     """
 
     def __init__(self, server: FastMCP) -> None:
@@ -183,7 +183,11 @@ class _WriteThePrefix(Middleware):
         return _write(text, prefix, _schemes_of(self._server()))
 
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        result = await call_next(context)
+        try:
+            result = await call_next(context)
+        except FastMCPError as exc:
+            self._write_error(exc)
+            raise
         prefix = _resolved().prefix
         # A task-augmented call answers with a CreateTaskResult: nothing to write yet.
         if not isinstance(result, ToolResult) or prefix is None:
@@ -198,6 +202,20 @@ class _WriteThePrefix(Middleware):
                 block = block.model_copy(update={"uri": uri})
             content.append(block)
         return result.model_copy(update={"content": content})
+
+    def _write_error(self, exc: FastMCPError) -> None:
+        """Writes the prefix into the text FastMCP answers ``exc`` with (GW-17).
+
+        FastMCP sends ``str(exc)`` as an ``is_error`` result's text, so the text is
+        written on the error itself, which keeps its type, cause and traceback as it
+        goes on up."""
+        prefix = _resolved().prefix
+        if prefix is None:
+            return
+        text = str(exc)
+        written = self._write(text, prefix)
+        if written != text:
+            exc.args = (written,)
 
     async def on_list_tools(self, context: Any, call_next: Any) -> Any:
         tools = await call_next(context)
