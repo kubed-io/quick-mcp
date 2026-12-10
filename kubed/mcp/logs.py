@@ -183,10 +183,10 @@ class _CallableFilter(logging.Filter):
 
 
 class _MaskUserinfo(logging.Filter):
-    """Each URL's userinfo in a record's message and traceback written ``***``, as the
-    boot line masks it. It never drops a record.
+    """Each credential in a record's message and traceback written ``***``, as the
+    boot line masks it (CFG-19, CFG-22). It never drops a record.
 
-    Only a record whose text held userinfo is rewritten: its message becomes the masked
+    Only a record whose text held one is rewritten: its message becomes the masked
     text with no arguments. A traceback that masking changed is kept as text only, in
     ``exc_text``, and ``exc_info`` is cleared so no handler renders the exception again.
     With ``only``, a record it does not hold goes on untouched.
