@@ -2,7 +2,9 @@
 
 ``Cli(prog, build=...)`` is a callable object. Calling it reads ``sys.argv[1:]`` and
 ``os.environ``, runs one command at its stage (compose, load, build), and returns the
-exit code. The built-in commands are ``schema``, ``check`` and ``serve``.
+exit code. The built-in commands are ``schema``, ``check`` and ``serve``. A command may
+take arguments and subcommands of its own through an ``argparse`` parser it fills; its
+tokens then never reach the config, which loads from its file and env vars alone.
 
 This module imports no FastMCP: ``schema`` and ``check`` run without it, and the server
 is imported only once the build stage starts.
@@ -10,6 +12,7 @@ is imported only once the build stage starts.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -74,7 +77,8 @@ class Invocation:
     """What a command's ``fn`` is given.
 
     ``argv`` is the tokens after the command word. ``loaded`` is set from the ``load``
-    stage on and ``mcp`` at ``build``.
+    stage on and ``mcp`` at ``build``. ``args`` is what the command's own parser made of
+    ``argv``, for a command with ``arguments``; None for any other.
     """
 
     cli: Cli
@@ -83,18 +87,23 @@ class Invocation:
     environ: Mapping[str, str]
     loaded: LoadedConfig | None = None
     mcp: QuickMCP | None = None
+    args: argparse.Namespace | None = None
 
 
 @dataclass(frozen=True)
 class Command:
     """A command: ``fn(invocation)`` runs at ``stage``, and ``help`` says what it does.
 
-    ``fn`` returns the exit code, None meaning 0.
+    ``fn`` returns the exit code, None meaning 0. ``arguments(parser)``, when given,
+    adds the command's own options, positionals and subparsers to an ``argparse``
+    parser: the tokens after the command word are parsed by it, never read as config
+    flags, and the config loads from its file and env vars alone.
     """
 
     fn: Callable[[Invocation], int | None]
     stage: Stage
     help: str
+    arguments: Callable[[argparse.ArgumentParser], object] | None = None
 
     def __post_init__(self) -> None:
         if self.stage not in _STAGES:
@@ -105,6 +114,8 @@ class Command:
             raise TypeError("fn= must be callable")
         if not isinstance(self.help, str):
             raise TypeError("help= must be a str")
+        if self.arguments is not None and not callable(self.arguments):
+            raise TypeError("arguments= must be callable or None")
 
 
 def _schema(inv: Invocation) -> int:
@@ -211,6 +222,22 @@ def _default(info: FieldInfo) -> str:
     return f"default {_json(_masked(info.get_default(call_default_factory=True)))}"
 
 
+def _parser(prog: str, name: str, command: Command) -> argparse.ArgumentParser:
+    """The command's own parser, filled by its ``arguments``."""
+    assert command.arguments is not None
+    # Plain text, as the rest of the CLI's: 3.14's argparse colours by default, and
+    # its subparsers inherit the choice.
+    plain = {"color": False} if sys.version_info >= (3, 14) else {}
+    parser = argparse.ArgumentParser(
+        prog=f"{prog} {name}",
+        description=command.help or None,
+        allow_abbrev=False,
+        **plain,
+    )
+    command.arguments(parser)
+    return parser
+
+
 def _help(cli: Cli) -> str:
     """The help text, generated from the config's items and the commands."""
     lines = [f"usage: {cli.prog} [<command>] [--<flag> <value> ...]", ""]
@@ -218,7 +245,11 @@ def _help(cli: Cli) -> str:
     width = max(map(len, commands))
     lines.append("commands:")
     for name in sorted(commands):
-        lines.append(f"  {name.ljust(width)}  {commands[name].help}".rstrip())
+        command = commands[name]
+        lines.append(f"  {name.ljust(width)}  {command.help}".rstrip())
+        if command.arguments is not None:
+            usage = _parser(cli.prog, name, command).format_usage().strip()
+            lines += [f"  {' ' * width}  {line}" for line in usage.splitlines()]
     lines += [
         "",
         "config, from a YAML file, then env vars, then flags:",
@@ -331,6 +362,10 @@ class Cli:
     ) -> int:
         tokens = list(sys.argv[1:] if argv is None else argv)
         env = os.environ if environ is None else environ
+        if tokens and tokens[0] in self._commands:
+            command = self._commands[tokens[0]]
+            if command.arguments is not None:
+                return self._own(tokens[0], command, tokens[1:], env)
         before = tokens[: tokens.index("--")] if "--" in tokens else tokens
         if "-h" in before or "--help" in before:
             print(_help(self))
@@ -350,17 +385,48 @@ class Cli:
         command = self._commands[name]
         if command.stage == "compose" and rest:
             return self._fail(f"{name} takes no arguments")
+        return self._guarded(name, command, tuple(rest), env)
+
+    def _own(
+        self,
+        name: str,
+        command: Command,
+        rest: Sequence[str],
+        environ: Mapping[str, str],
+    ) -> int:
+        """A command with arguments: its parser reads every token, before any stage."""
         try:
-            return self._run(name, command, tuple(rest), env)
+            parser = _parser(self._prog, name, command)
+            args = parser.parse_args(list(rest))
+        except SystemExit as stop:  # argparse's help (0) or usage error (2)
+            code = stop.code
+            return code if isinstance(code, int) else (0 if code is None else 2)
+        except BaseException as error:  # noqa: BLE001  # mapped to an exit code below
+            return self._failed(error)
+        return self._guarded(name, command, tuple(rest), environ, args)
+
+    def _guarded(
+        self,
+        name: str,
+        command: Command,
+        argv: tuple[str, ...],
+        environ: Mapping[str, str],
+        args: argparse.Namespace | None = None,
+    ) -> int:
+        try:
+            return self._run(name, command, argv, environ, args)
         except SystemExit:
             raise
         except BaseException as error:  # noqa: BLE001  # mapped to an exit code below
-            code, message = _exit_for(error)
-            if message is not None:
-                self._fail(message, code)
-            elif code == 1:
-                traceback.print_exception(error, file=sys.stderr)
-            return code
+            return self._failed(error)
+
+    def _failed(self, error: BaseException) -> int:
+        code, message = _exit_for(error)
+        if message is not None:
+            self._fail(message, code)
+        elif code == 1:
+            traceback.print_exception(error, file=sys.stderr)
+        return code
 
     def _run(
         self,
@@ -368,6 +434,7 @@ class Cli:
         command: Command,
         argv: tuple[str, ...],
         environ: Mapping[str, str],
+        args: argparse.Namespace | None = None,
     ) -> int:
         reach = _STAGES.index(command.stage)
         loaded: LoadedConfig | None = None
@@ -376,7 +443,9 @@ class Cli:
             loaded = load_config(
                 sections=self._extra,
                 components=self._components,
-                argv=argv,
+                # A command with arguments owns its tokens: the config is the file's
+                # and the env vars' alone.
+                argv=() if command.arguments is not None else argv,
                 environ=environ,
                 hooks=self._hooks,
             )
@@ -402,6 +471,7 @@ class Cli:
                 environ=environ,
                 loaded=loaded,
                 mcp=mcp,
+                args=args,
             )
         )
         if result is None:

@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mcp.stopping` is the server's stop event, so a route's own long poll answers when the server stops instead of holding the drain.
 - `kubed.mcp.resources.duration` reads a `?wait=` value as a library read does, for a server's own routes.
 - **`X-MCP-Show`** (`?show=`, `delivery.show`) lists the tools it names whatever the client can take, and never one the request may not call.
+- **`Command(..., arguments=)`** gives a CLI command options and subcommands of its own, parsed by `argparse` into `Invocation.args`, while the config loads from its file and env vars.
 
 ### Changed
 

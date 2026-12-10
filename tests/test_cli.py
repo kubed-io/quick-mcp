@@ -365,7 +365,9 @@ def test_two_runs_in_one_process_leave_one_root_handler(logs_kept, ran):
     assert len(logging.getLogger().handlers) == 1 and len(handlers) == 1
 
 
-def test_run_does_not_set_logging_up_again_after_the_cli_did(logs_kept, ran, monkeypatch):
+def test_run_does_not_set_logging_up_again_after_the_cli_did(
+    logs_kept, ran, monkeypatch
+):
     from kubed.mcp.logs import LOGS
 
     setups = []
@@ -520,6 +522,156 @@ def test_an_entry_point_without_a_version_falls_back(monkeypatch, capsys):
     assert capsys.readouterr().out == "nope unknown\n"
 
 
+# -- a command's own arguments (CLI-10 to CLI-12) ------------------------------
+
+
+def _job_arguments(parser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    start = actions.add_parser("start", help="start a job")
+    start.add_argument("--name", required=True)
+    start.add_argument("--label", action="append", default=[])
+    actions.add_parser("stop", help="stop the job")
+
+
+def _job(stage, seen: list[Invocation] | None = None) -> Command:
+    def fn(inv: Invocation) -> None:
+        if seen is not None:
+            seen.append(inv)
+
+    return Command(fn, stage, "start and stop a job", arguments=_job_arguments)
+
+
+def test_a_command_parses_its_own_arguments_and_subcommands():
+    seen: list[Invocation] = []
+    argv = ["job", "start", "--name", "a", "--label", "k=v", "--label", "x=y"]
+    assert cli(argv, commands={"job": _job("load", seen)}) == 0
+    (inv,) = seen
+    assert inv.command == "job"
+    assert inv.argv == ("start", "--name", "a", "--label", "k=v", "--label", "x=y")
+    assert vars(inv.args) == {"action": "start", "name": "a", "label": ["k=v", "x=y"]}
+
+
+def test_a_command_with_arguments_loads_the_config_from_the_environment_alone():
+    seen: list[Invocation] = []
+    environ = {"PORT": "9001", "GRID_URL": "http://grid"}
+    assert cli(["job", "stop"], environ, commands={"job": _job("load", seen)}) == 0
+    (inv,) = seen
+    assert inv.args.action == "stop"
+    assert inv.loaded is not None and inv.mcp is None
+    assert inv.loaded.config.server.port == 9001
+    assert inv.loaded.config.grid.url == "http://grid"
+
+
+def test_a_command_with_arguments_reads_the_config_file_its_env_var_names(tmp_path):
+    file = tmp_path / "config.yaml"
+    file.write_text("server:\n  port: 9002\n")
+    seen: list[Invocation] = []
+    environ = {"CONFIG_FILE": str(file)}
+    assert cli(["job", "stop"], environ, commands={"job": _job("load", seen)}) == 0
+    assert seen[0].loaded.config.server.port == 9002
+
+
+def test_a_commands_own_flag_never_reaches_the_config(capsys):
+    seen: list[Invocation] = []
+    argv = ["job", "start", "--name", "a", "--port", "1"]
+    assert cli(argv, commands={"job": _job("load", seen)}) == 2
+    assert seen == []
+    err = capsys.readouterr().err
+    assert err.startswith("usage: t job ")
+    assert "t job: error: unrecognized arguments: --port 1\n" in err
+
+
+def test_a_usage_error_loads_no_config_and_exits_2(capsys):
+    environ = {"PORT": "x"}  # a config that does not load
+    assert cli(["job", "start"], environ, commands={"job": _job("load")}) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("usage: t job start ")
+    assert err.endswith(
+        "t job start: error: the following arguments are required: --name\n"
+    )
+    assert "config" not in err
+
+
+def test_a_config_that_does_not_load_still_fails_a_command_with_arguments(capsys):
+    assert cli(["job", "stop"], {"PORT": "x"}, commands={"job": _job("load")}) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("t: the config did not load:\n")
+    assert "server.port (env PORT)" in err
+
+
+def test_a_compose_command_with_arguments_takes_them_and_loads_nothing():
+    seen: list[Invocation] = []
+    argv = ["job", "start", "--name", "a"]
+    assert cli(argv, {"PORT": "x"}, commands={"job": _job("compose", seen)}) == 0
+    (inv,) = seen
+    assert inv.args.name == "a" and inv.loaded is None and inv.mcp is None
+
+
+def test_a_build_command_with_arguments_gets_the_server_built_from_the_environment(
+    logs_kept,
+):
+    seen: list[Invocation] = []
+    environ = {"PORT": "9003"}
+    assert cli(["job", "stop"], environ, commands={"job": _job("build", seen)}) == 0
+    (inv,) = seen
+    assert isinstance(inv.mcp, QuickMCP) and inv.mcp.config is inv.loaded.config
+    assert inv.mcp.config.server.port == 9003
+
+
+def test_a_command_without_arguments_has_no_args():
+    seen: list[Invocation] = []
+    command = Command(seen.append, "load", "x")
+    assert command.arguments is None
+    assert cli(["x", "--port", "9"], commands={"x": command}) == 0
+    assert seen[0].args is None and seen[0].loaded.config.server.port == 9
+
+
+def test_arguments_must_be_callable():
+    with pytest.raises(TypeError):
+        Command(_noop, "load", "x", arguments=1)  # type: ignore[arg-type]
+
+
+def test_an_arguments_hook_that_fails_exits_1_with_its_traceback(capsys):
+    def broken(parser):
+        raise RuntimeError("no parser")
+
+    command = Command(_noop, "compose", "x", arguments=broken)
+    assert cli(["x"], commands={"x": command}) == 1
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "RuntimeError: no parser" in err
+
+
+@pytest.mark.parametrize("word", ["-h", "--help"])
+def test_help_after_the_command_word_is_the_commands_own(word, capsys):
+    assert cli(["job", word], commands={"job": _job("load")}) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("usage: t job [-h] {start,stop} ...\n")
+    assert "start and stop a job" in out and "start a job" in out
+    assert "--config-file" not in out
+
+
+def test_help_after_a_subcommand_is_the_subcommands_own(capsys):
+    assert cli(["job", "start", "--help"], commands={"job": _job("load")}) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("usage: t job start [-h] --name NAME [--label LABEL]\n")
+
+
+def test_the_clis_help_prints_a_commands_usage_under_it(capsys):
+    assert cli(["--help", "job"], commands={"job": _job("load")}) == 0
+    out = capsys.readouterr().out
+    assert (
+        "  job     start and stop a job\n"
+        "          usage: t job [-h] {start,stop} ...\n"
+        "  schema  " in out
+    )
+    assert "config, from a YAML file, then env vars, then flags:\n" in out
+
+
+def test_version_after_the_command_word_is_the_commands(capsys):
+    assert cli(["job", "stop", "--version"], commands={"job": _job("load")}) == 2
+    assert "unrecognized arguments: --version" in capsys.readouterr().err
+
+
 # -- the real entrypoint, in a process of its own -----------------------------
 
 CLI_SERVER = Path(__file__).with_name("cli_server.py")
@@ -650,6 +802,27 @@ def test_the_entrypoint_exits_2_on_a_config_error():
     process = _run(PORT="x")
     assert process.returncode == 2, process.stderr
     assert process.stderr.count("cli-server: ") == 1
+    assert process.stdout == ""
+
+
+def test_the_entrypoint_runs_a_command_with_its_own_arguments():
+    process = _run("job", "start", "--name", "a", "--label", "k=v", PORT="9004")
+    assert process.returncode == 0, process.stderr
+    assert json.loads(process.stdout) == {
+        "action": "start",
+        "name": "a",
+        "label": ["k=v"],
+        "port": 9004,
+    }
+
+
+def test_the_entrypoint_exits_2_on_a_commands_usage_error():
+    process = _run("job")
+    assert process.returncode == 2, process.stderr
+    assert process.stderr.startswith("usage: cli-server job ")
+    assert "cli-server job: error: the following arguments are required" in (
+        process.stderr
+    )
     assert process.stdout == ""
 
 
