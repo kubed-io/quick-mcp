@@ -419,3 +419,23 @@ async def test_a_required_query_parameter_is_in_the_curl_url_and_a_header_is_quo
         'curl -X GET "$URL/jobs?limit=0&state=open%20now" -H "Tag: a \\"\\$b\\""'
         in text
     )
+
+
+async def test_tools_expand_a_model_argument_into_its_fields():
+    text = await page("Tools.md")
+    assert "| `selector` | `Sel` | yes |" in text
+    # a model, a list's items, a map's values
+    assert "| `target.css` | string | yes |" in text
+    assert "| `flows[].name` | string | yes |" in text
+    assert "| `flows[].steps` | list of string | no | `[]` |" in text
+    assert "| `saved.*.name` | string | yes |" in text
+    # every member of a union is named, as a field and as list items
+    assert (
+        '| `store.path` (`Local`) | string | no | `"/var/lib/docs"` | The folder. |'
+        in text
+    )
+    assert "| `store.host` (`Remote`) | string | yes |" in text
+    assert "| `stores[].host` (`Remote`) | string | yes |" in text
+    assert "| `stores[].path` (`Local`) |" in text
+    # one model names no member
+    assert "| `target.css` (" not in text

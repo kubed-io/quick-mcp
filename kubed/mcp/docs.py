@@ -100,6 +100,24 @@ def _resolve(schema: Any, defs: dict[str, Any]) -> Any:
 # -- Tools
 
 
+def _held(schema: Any, suffix: str = "") -> list[tuple[str, str]]:
+    """Each model a config item holds, with the path suffix that reaches it: ``[]``
+    for a list's items and ``.*`` for a map's values, through every union member."""
+    if not isinstance(schema, dict):
+        return []
+    if isinstance(schema.get("$ref"), str):
+        return [(_name(schema["$ref"]), suffix)]
+    found: list[tuple[str, str]] = []
+    for key in ("anyOf", "oneOf"):
+        for member in schema.get(key) or []:
+            found += _held(member, suffix)
+    if isinstance(schema.get("items"), dict):
+        found += _held(schema["items"], f"{suffix}[]")
+    if isinstance(schema.get("additionalProperties"), dict):
+        found += _held(schema["additionalProperties"], f"{suffix}.*")
+    return list(dict.fromkeys(found))
+
+
 def _first_line(text: str | None) -> str:
     lines = (text or "").strip().splitlines()
     return lines[0] if lines else ""
@@ -123,6 +141,48 @@ async def _tools(mcp: QuickMCP) -> list[Tool]:
     return [found[name] for name in sorted(found)]
 
 
+def _argument_rows(
+    props: dict[str, Any],
+    required: set[str],
+    defs: dict[str, Any],
+    prefix: str = "",
+    seen: tuple[str, ...] = (),
+    members: tuple[str, ...] = (),
+) -> list[tuple[str, str, str, str, str]]:
+    """A row per argument, then the fields of each model it holds, as ``arg.field``,
+    ``arg[].field`` and ``arg.*.field``; under a union, each row names its member."""
+    rows: list[tuple[str, str, str, str, str]] = []
+    named = f" ({', '.join(f'`{m}`' for m in members)})" if members else ""
+    for key, prop in props.items():
+        if not isinstance(prop, dict):
+            continue
+        path = f"{prefix}{key}"
+        rows.append(
+            (
+                f"`{path}`{named}",
+                _type(prop),
+                "yes" if key in required else "no",
+                _code(prop["default"]) if "default" in prop else "",
+                prop.get("description", ""),
+            )
+        )
+        held = _held(prop)
+        union = len({m for m, _ in held}) > 1
+        for model, suffix in held:
+            target = defs.get(model)
+            if model in seen or not isinstance(target, dict):
+                continue
+            rows += _argument_rows(
+                target.get("properties") or {},
+                set(target.get("required") or []),
+                defs,
+                f"{path}{suffix}.",
+                (*seen, model),
+                (*members, model) if union else members,
+            )
+    return rows
+
+
 def _tools_page(tools: Sequence[Tool]) -> str:
     out = ["# Tools", ""]
     out += _table(
@@ -141,40 +201,14 @@ def _tools_page(tools: Sequence[Tool]) -> str:
         if not props:
             out.append("No arguments.")
             continue
-        required = set(params.get("required") or [])
-        rows = [
-            (
-                f"`{key}`",
-                _type(prop),
-                "yes" if key in required else "no",
-                _code(prop["default"]) if "default" in prop else "",
-                prop.get("description", ""),
-            )
-            for key, prop in props.items()
-        ]
+        rows = _argument_rows(
+            props, set(params.get("required") or []), params.get("$defs") or {}
+        )
         out += _table(["Argument", "Type", "Required", "Default", "Description"], rows)
     return "\n".join(out) + "\n"
 
 
 # -- Configuration
-
-
-def _held(schema: Any, suffix: str = "") -> list[tuple[str, str]]:
-    """Each model a config item holds, with the path suffix that reaches it: ``[]``
-    for a list's items and ``.*`` for a map's values, through every union member."""
-    if not isinstance(schema, dict):
-        return []
-    if isinstance(schema.get("$ref"), str):
-        return [(_name(schema["$ref"]), suffix)]
-    found: list[tuple[str, str]] = []
-    for key in ("anyOf", "oneOf"):
-        for member in schema.get(key) or []:
-            found += _held(member, suffix)
-    if isinstance(schema.get("items"), dict):
-        found += _held(schema["items"], f"{suffix}[]")
-    if isinstance(schema.get("additionalProperties"), dict):
-        found += _held(schema["additionalProperties"], f"{suffix}.*")
-    return list(dict.fromkeys(found))
 
 
 def _config_rows(
