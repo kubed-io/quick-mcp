@@ -151,9 +151,9 @@ def visibility_checks(monkeypatch) -> list[str]:
     seen: list[str] = []
     original = SkillManifestProvider._is_served
 
-    async def spy(self, path, manifest):
+    async def spy(self, path, manifest, *args, **kwargs):
         seen.append(path)
-        return await original(self, path, manifest)
+        return await original(self, path, manifest, *args, **kwargs)
 
     monkeypatch.setattr(SkillManifestProvider, "_is_served", spy)
     return seen
