@@ -45,7 +45,9 @@ jobs:
       contents: read
     services:
       redis:
-        image: redis:8
+        # Docker Hub's official image through AWS's public mirror: GitHub-hosted runners' anonymous
+        # Docker Hub pulls get rate-limited, and Dependabot PRs get no secrets for a login.
+        image: public.ecr.aws/docker/library/redis:8
         ports:
         - 6379:6379
         options: >-
