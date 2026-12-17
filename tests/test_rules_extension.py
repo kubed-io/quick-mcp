@@ -236,7 +236,7 @@ async def test_a_rule_a_rewrite_fails_is_neither_listed_nor_got(tmp_path):
     )
     mcp = served((root, None))
     mcp.add_rewriter(
-        lambda site, text: text.replace("trigger: glob", "trigger: manual")
+        lambda site, text: text.replace("trigger: glob", "trigger: always_on")
     )
     async with Client(mcp.server) as client:
         listing = await request(client, "rules/list")
