@@ -397,7 +397,7 @@ async def test_a_route_left_out_of_the_schema_is_not_described():
 
 async def test_info_comes_from_the_distribution():
     doc = await built(QuickMCP("t", environ={}, distribution="kubed-mcp"))
-    assert doc["info"]["description"].startswith("An opinionated platform")
+    assert doc["info"]["description"].startswith("Build FastMCP servers")
     assert doc["info"]["license"] == {"name": "MIT", "identifier": "MIT"}
     assert doc["info"]["title"] == "t"
     bare = await built(QuickMCP("t", environ={}))
