@@ -28,11 +28,11 @@ def test_a_file_with_no_header_is_always_on():
     ("header", "trigger", "globs"),
     [
         ("trigger: Glob\nglobs: '**/*.py'", "glob", ("**/*.py",)),
+        ("trigger: always_on\npaths: [a]", "always_on", ()),
         ("alwaysApply: true\nglobs: [a]", "always_on", ()),
         ("paths:\n- src/**/*.ts\n- lib/**", "glob", ("src/**/*.ts", "lib/**")),
         ("applyTo: '**/*.ts, **/*.tsx'", "glob", ("**/*.ts", "**/*.tsx")),
-        ("alwaysApply: false\ndescription: When testing.", "model_decision", ()),
-        ("alwaysApply: false", "manual", ()),
+        ("alwaysApply: false\nglobs: '*.py'", "glob", ("*.py",)),
         ("description: Always.", "always_on", ()),
     ],
 )
@@ -45,10 +45,28 @@ def test_the_trigger_is_the_first_that_applies(header, trigger, globs):
 @pytest.mark.parametrize(
     ("header", "reason"),
     [
-        ("trigger: sometimes", "trigger 'sometimes' is not always_on, glob, model_decision or manual"),
-        ("trigger: 3", "trigger '3' is not always_on, glob, model_decision or manual"),
+        ("trigger: sometimes", "trigger 'sometimes' is not always_on or glob"),
+        ("trigger: 3", "trigger '3' is not always_on or glob"),
         ("trigger: glob", "trigger glob needs globs"),
-        ("trigger: model_decision", "trigger model_decision needs a description"),
+        (
+            "trigger: model_decision\ndescription: When testing.",
+            "trigger 'model_decision' is a skill: write it as one",
+        ),
+        (
+            "trigger: model_decision\nglobs: a",
+            "trigger 'model_decision' is a skill: write it as one",
+        ),
+        ("trigger: manual", "trigger 'manual' is a command: write it as one"),
+        ("trigger: Manual", "trigger 'manual' is a command: write it as one"),
+        (
+            "alwaysApply: false\ndescription: When testing.",
+            "alwaysApply false with no globs is a skill: write it as one",
+        ),
+        (
+            "description: When testing.\nglobs:\nalwaysApply: false",
+            "alwaysApply false with no globs is a skill: write it as one",
+        ),
+        ("alwaysApply: false", "alwaysApply false with no globs is a command: write it as one"),
         ("paths: 3", "paths is not a string or a list of strings"),
         ("globs: [a, 1]", "globs is not a string or a list of strings"),
         ("description: [a]", "description is not a string"),
@@ -71,9 +89,9 @@ def test_a_header_that_does_not_read_skips(text, reason):
     assert parse_rule(text, "r") == reason
 
 
-def test_a_model_decision_rule_takes_its_heading():
-    rule = parse_rule("---\ntrigger: model_decision\n---\n# Testing\n\nBody.\n", "r")
-    assert (rule.trigger, rule.description) == ("model_decision", "Testing")
+def test_alwaysapply_false_with_a_heading_is_a_skill():
+    text = "---\nalwaysApply: false\n---\n# Testing\n\nBody.\n"
+    assert parse_rule(text, "r") == "alwaysApply false with no globs is a skill: write it as one"
 
 
 def test_globs_come_from_the_first_key_present():
@@ -113,8 +131,8 @@ def test_a_null_key_is_absent():
 
 
 def test_a_yaml_comment_is_not_the_description():
-    rule = parse_rule("---\n# owner: docs\ntrigger: model_decision\n---\n# Docs style\n", "r")
-    assert (rule.trigger, rule.description) == ("model_decision", "Docs style")
+    rule = parse_rule("---\n# owner: docs\npaths: a\n---\n# Docs style\n", "r")
+    assert (rule.trigger, rule.description) == ("glob", "Docs style")
 
 
 def test_rule_meta_has_a_description_only_when_the_rule_does():
@@ -478,14 +496,14 @@ def two_rules(tmp_path):
 
 async def test_a_rewrite_that_changes_the_trigger_fails_the_rule(tmp_path, caplog):
     mcp = two_rules(tmp_path)
-    mcp.add_rewriter(lambda site, text: text.replace("trigger: glob", "trigger: manual"))
+    mcp.add_rewriter(lambda site, text: text.replace("trigger: glob", "trigger: always_on"))
     with caplog.at_level(logging.ERROR):
         async with Client(mcp.server) as client:
             with pytest.raises(Exception, match="not found"):
                 await client.read_resource("rule://t/a.md")
             rows = await read_json(client, "rule://t/_index.json")
     assert [r["uri"] for r in rows] == ["rule://t/b.md"]
-    assert "its trigger is now 'manual', not 'glob'" in caplog.text
+    assert "its trigger is now 'always_on', not 'glob'" in caplog.text
 
 
 async def test_a_rewrite_that_breaks_the_rule_fails_it(tmp_path, caplog):

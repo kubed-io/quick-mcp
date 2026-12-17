@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING:** a rule is always on or scoped by paths. A rule with `trigger: model_decision` or `manual`, or `alwaysApply: false` and no globs, is skipped: write it as a skill or a command. `kubed.mcp.rules.TRIGGERS` is `("always_on", "glob")`.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added

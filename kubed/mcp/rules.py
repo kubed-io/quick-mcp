@@ -1,7 +1,8 @@
 """A plugin's rules: reading one rule file into its trigger, globs and description.
 
-A rule is Markdown with an optional YAML header. Its trigger is the first of
-``always_on``, ``glob``, ``model_decision`` and ``manual`` that applies (RUL-4).
+A rule is Markdown with an optional YAML header. Its trigger is ``always_on`` or
+``glob``, the first that applies (RUL-4): a rule read by description is a skill, and one
+a person names is a command.
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ __all__ = [
 
 EXTENSION_ID = "io.kubed/rules"
 META_KEY = "io.kubed/rule"
-TRIGGERS = ("always_on", "glob", "model_decision", "manual")
+TRIGGERS = ("always_on", "glob")
+_SKIPPED_TRIGGERS = {"model_decision": "a skill", "manual": "a command"}
 GLOB_KEYS = ("globs", "paths", "glob", "applyTo")
 
 
@@ -93,11 +95,11 @@ def parse_rule(text: str, name: str) -> Rule | str:
     trigger = header.get("trigger")
     if trigger is not None:
         trigger = trigger.lower() if isinstance(trigger, str) else str(trigger)
+        if trigger in _SKIPPED_TRIGGERS:
+            what = _SKIPPED_TRIGGERS[trigger]
+            return f"trigger {trigger!r} is {what}: write it as one"
         if trigger not in TRIGGERS:
-            return (
-                f"trigger {str(header['trigger'])!r} is not "
-                "always_on, glob, model_decision or manual"
-            )
+            return f"trigger {str(header['trigger'])!r} is not always_on or glob"
     globs = _globs(header)
     if isinstance(globs, str):
         return globs
@@ -116,13 +118,12 @@ def parse_rule(text: str, name: str) -> Rule | str:
         elif globs:
             trigger = "glob"
         elif always is False:
-            trigger = "model_decision" if description else "manual"
+            what = "a skill" if description else "a command"
+            return f"alwaysApply false with no globs is {what}: write it as one"
         else:
             trigger = "always_on"
     if trigger == "glob" and not globs:
         return "trigger glob needs globs"
-    if trigger == "model_decision" and not description:
-        return "trigger model_decision needs a description"
     return Rule(name, trigger, globs if trigger == "glob" else (), description, header)
 
 
