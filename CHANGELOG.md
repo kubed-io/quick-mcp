@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Supports Python 3.15.
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
