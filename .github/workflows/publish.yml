@@ -3,7 +3,7 @@ name: 🧬 Publish Version
 # Manual, intentional release. Each job owns one thing, ordered so nothing
 # outward-facing happens until every artifact it refers to exists:
 #
-#   test    → the full 3.11 → 3.14 matrix; gates everything below
+#   test    → the full 3.11 → 3.15 matrix; gates everything below
 #   version → a final rolls CHANGELOG [Unreleased], commits + tags on main; an rc
 #             only tags its branch head (no commit). The ONLY job
 #             that writes a file or a tag; it emits the tag used downstream.
