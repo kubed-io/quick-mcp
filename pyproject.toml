@@ -1,10 +1,21 @@
 [project]
 name = "kubed-mcp"
-description = "An opinionated platform on top of FastMCP: how an MCP server serves plugins (skills, agents, commands, rules) and the server plumbing around them: config, state, tasks, probes, OpenAPI, a CLI and logging."
+description = "Build FastMCP servers that serve plugins (skills, agents, commands, rules), plumbing included."
 readme = "README.md"
 dynamic = ["version"]
 requires-python = ">=3.11"
-keywords = ["mcp", "fastmcp", "plugins", "skills", "agent-skills", "ai"]
+keywords = [
+  "mcp",
+  "fastmcp",
+  "mcp-framework",
+  "model-context-protocol",
+  "python",
+  "agent-skills",
+  "claude-plugins",
+  "mcp-server",
+  "redis",
+  "openapi",
+]
 license = "MIT"
 license-files = ["LICENSE"]
 # One entry per interpreter CI actually sweeps, so the metadata and
@@ -87,6 +98,7 @@ build-backend = "setuptools.build_meta"
 
 [project.urls]
 Homepage = "https://github.com/kubed-io"
+Documentation = "https://github.com/kubed-io/quick-mcp/wiki"
 Repository = "https://github.com/kubed-io/quick-mcp"
 Issues = "https://github.com/kubed-io/quick-mcp/issues"
 Changelog = "https://github.com/kubed-io/quick-mcp/blob/main/CHANGELOG.md"
