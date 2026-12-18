@@ -66,6 +66,11 @@ serves their JSON Schema and logs one line saying where each value came from. A 
 section by type:
 
 ```python
+from pydantic import BaseModel, ConfigDict
+
+from kubed.mcp import Field, Inject, config
+
+
 @config("greeter")
 class Greeter(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -114,7 +119,7 @@ STORE_ENGINE=redis REDIS_HOST=localhost python server.py
 ```
 
 Every key sits under the server's name, so servers that share one Redis never see each other's
-keys. These need the `store` extra, and tasks the `tasks` extra (see [Install](#-install)).
+keys. These need the `store` extra, and tasks the `tasks` extra, both under Install below.
 
 📖 [Keeping state][wiki-keeping-state] · [Store][wiki-store] · [Bus][wiki-bus] ·
 [Queue][wiki-queue] · [Tasks][wiki-tasks]
@@ -124,8 +129,9 @@ keys. These need the `store` extra, and tasks the `tasks` extra (see [Install](#
 ## 🩺 Ready for Kubernetes
 
 Run a server over HTTP and it answers three probes with no code from you: `/started`, `/health`
-and `/ready`, for a [Kubernetes][] pod's startup, liveness and readiness checks. Declare an HTTP route with `mcp.route` and it lands in the OpenAPI document the server serves at
-`/openapi.yaml`, beside the config's schema at `/config.schema.json`.
+and `/ready`, for a [Kubernetes][] pod's startup, liveness and readiness checks. Declare an HTTP
+route with `mcp.route` and it lands in the OpenAPI document the server serves at `/openapi.yaml`,
+beside the config's schema at `/config.schema.json`.
 
 One command writes your wiki's Tools, Configuration and Endpoints pages from the server itself,
 and `--check` fails CI when they fall behind:
