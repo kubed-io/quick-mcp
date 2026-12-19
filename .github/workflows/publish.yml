@@ -19,9 +19,6 @@ name: 🧬 Publish Version
 # Run once with push=false (a dry run: tests, the next version, and both builds,
 # nothing pushed), then push=true. A failed build after a successful tag strands
 # a tag that never reached PyPI, which is what the dry run buys.
-#
-# Auth for the version job: tokenless WIF → GCP Secret Manager → the kubed.io
-# GitHub App creds, which let the version job commit and tag on main.
 
 on:
   workflow_dispatch:
@@ -126,7 +123,6 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write   # a final: commit the rolled CHANGELOG and tag; an rc: the tag only
-      id-token: write   # GCP workload-identity federation, for the App token
     # No release-notes output: GitHub drops a job output that contains a
     # registered secret's substring (`kubed-io` is in every PR link), silently.
     # The notes travel as an artifact instead.
@@ -147,27 +143,14 @@ jobs:
           exit 1
         fi
 
-    - name: Authenticate to GCP
-      uses: google-github-actions/auth@v3
-      with:
-        workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
-        service_account: github@${{ vars.GCP_PROJECT }}.iam.gserviceaccount.com
-
-    # github-app = kubed.io app creds (JSON: github_app_client_id /
-    # github_app_private_key) pushed by apps/github/providers/gcp.
-    - name: Get secrets
-      id: secrets
-      uses: google-github-actions/get-secretmanager-secrets@v3
-      with:
-        secrets: |-
-          github_app:${{ vars.GCP_PROJECT }}/github-app
-
+    # The kubed.io App's org-level credentials, which a public repository can read; the
+    # App token lets version-bump commit and tag on main.
     - name: Mint kubed.io app token
       id: app-token
       uses: actions/create-github-app-token@v3
       with:
-        client-id: ${{ fromJson(steps.secrets.outputs.github_app).github_app_client_id }}
-        private-key: ${{ fromJson(steps.secrets.outputs.github_app).github_app_private_key }}
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
         permission-contents: write
 
     # Nothing here pushes through git: version-bump writes through the API with
