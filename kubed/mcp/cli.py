@@ -35,9 +35,10 @@ from ._config import (
     _compose,
     _is_hooked,
     _json,
+    _load_config,
+    _LooseSection,
     _masked,
     config_schema,
-    load_config,
 )
 from .components import Component, _components
 from .logs import LOGS, LoggingSettings
@@ -166,7 +167,7 @@ def _exit_for(error: BaseException) -> tuple[int, str | None]:
     for each in _leaves(error):
         if isinstance(each, Refused):
             return each.code, str(each)
-        if isinstance(each, ConfigError):
+        if isinstance(each, (ConfigError, _LooseSection)):
             return 2, str(each)
         if isinstance(each, KeyboardInterrupt):
             return 130, None
@@ -368,7 +369,10 @@ class Cli:
                 return self._own(tokens[0], command, tokens[1:], env)
         before = tokens[: tokens.index("--")] if "--" in tokens else tokens
         if "-h" in before or "--help" in before:
-            print(_help(self))
+            try:
+                print(_help(self))
+            except _LooseSection as error:
+                return self._failed(error)
             return 0
         if "--version" in before:
             print(f"{self._prog} {_version(self._prog, self._distribution)}")
@@ -440,7 +444,7 @@ class Cli:
         loaded: LoadedConfig | None = None
         mcp: QuickMCP | None = None
         if reach >= 1:
-            loaded = load_config(
+            loaded = _load_config(
                 sections=self._extra,
                 components=self._components,
                 # A command with arguments owns its tokens: the config is the file's
@@ -448,6 +452,7 @@ class Cli:
                 argv=() if command.arguments is not None else argv,
                 environ=environ,
                 hooks=self._hooks,
+                commands=self._commands.keys() if name == "serve" else frozenset(),
             )
         if reach >= 2:
             assert loaded is not None
