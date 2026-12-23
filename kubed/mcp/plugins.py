@@ -77,6 +77,7 @@ from ._rewrite import (
     Rewriter,
     Site,
     name_of,
+    qualified_skill,
     run,
     to_mcp_form,
 )
@@ -90,6 +91,7 @@ from .agents import (
     parse_agent,
     served_as,
 )
+from .agents import _strings as _names
 from .agents import usable_name as _usable
 from .delivery import BinaryPointer, SkillCount, _resolved
 from .entrypoints import Group
@@ -1204,6 +1206,32 @@ def _addressed_agent(agent: Agent, uri: str) -> Agent:
     return Agent(name=agent.name, card=card, detail=detail)
 
 
+def _linked(
+    served: _Served,
+    file: _File,
+    item: Prompt | Agent | Rule,
+    admitted: tuple[Plugin, ...],
+) -> Prompt | Agent | Rule:
+    """``item``, an agent served from ``file``, its ``_meta["io.kubed/agent"]``
+    ``skills`` resolved for one build (PLUG-33): each name in the ``skills`` of the
+    file as read, before any rewriter, as a skill of its own plugin or as
+    ``<plugin>:<skill>`` among the ``admitted`` plugins. ``item`` itself when that is
+    what it holds already, or when it is not an agent."""
+    if not isinstance(item, Agent):
+        return item
+    read = file.item.detail["_meta"][META_KEY]["frontmatter"]
+    found: dict[str, str] = {}
+    for name in _names(read.get("skills")):
+        uri = served.by_name.get(name) or qualified_skill(admitted, name)
+        if uri is not None:
+            found[name] = uri
+    if item.detail["_meta"][META_KEY]["skills"] == found:
+        return item
+    detail = copy.deepcopy(item.detail)
+    detail["_meta"][META_KEY]["skills"] = found
+    return Agent(name=item.name, card=item.card, detail=detail)
+
+
 def _as_served(file: _File, text: str | None) -> str:
     """What ``file`` reads as: the bytes read unless a build changed its text (None)."""
     return file.data.decode("utf-8") if text is None else text
@@ -1875,7 +1903,7 @@ class _Rewrite:
         if new is None:
             return None
         if new == file.text:
-            return item, None
+            return _linked(served, file, item, self._admitted), None
         agent = parse_agent(
             new, served.by_name, served.prefix, stem=file.stem, folders=file.folders
         )
@@ -1886,7 +1914,8 @@ class _Rewrite:
             reason = f"its name is now {agent.name!r}, not {file.read_name!r}"
             self._failed(served, None, file.path, what, reason)
             return None
-        return _addressed_agent(served_as(agent, item.name, file.meta), file.uri), new
+        addressed = _addressed_agent(served_as(agent, item.name, file.meta), file.uri)
+        return _linked(served, file, addressed, self._admitted), new
 
     def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
         """A rule, rewritten, and its text when that changed (else None): the one read
@@ -2578,7 +2607,8 @@ class Plugins:
         """A build of what ``view`` admits of ``state``, from what was read: it never
         reads the disk. With no rewriter it serves the objects read; with any, the
         rewritten text, and each folder's indexes, rendered now. Either way it holds
-        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68)."""
+        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68), and
+        each agent's skills are resolved among the plugins it admits (PLUG-33)."""
         chain = self._chain(key)
         prefix = self._prefix_of(key)
         if prefix is not None:
@@ -2587,7 +2617,7 @@ class Plugins:
         plugins = tuple(s.plugin for s in admitted)
         if not chain:
             read = [
-                _material(s, f, f.item, _as_served(f, None))
+                _material(s, f, _linked(s, f, f.item, plugins), _as_served(f, None))
                 for s in admitted
                 for f in (*s.prompts, *s.agents, *s.rules)
             ]
@@ -2598,7 +2628,7 @@ class Plugins:
                 admitted=plugins,
                 catalogue=plain,
                 prompts=tuple(f.item for s in admitted for f in s.prompts),
-                agents=tuple(f.item for s in admitted for f in s.agents),
+                agents=tuple(m.item for m in read if isinstance(m.item, Agent)),
                 rewritten=False,
                 indexes=MappingProxyType({}),
                 files=MappingProxyType({m.file.uri: m for m in read}),

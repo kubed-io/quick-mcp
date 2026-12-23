@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- An agent's `skills:` can name another plugin's skill as `<plugin>:<skill>`, resolved among the plugins each view admits.
+
 ### Fixed
 
 - `initialize` reports the server's version, the one `/health` and the OpenAPI document give, never FastMCP's.
