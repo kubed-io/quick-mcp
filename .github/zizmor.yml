@@ -45,15 +45,10 @@ rules:
   # pr.yml calls this repository's own check workflows, and each gets the secrets it would
   # have had on its own `pull_request` trigger: `inherit` passes the same set, so a check
   # that starts using a secret needs no second edit in the caller. A fork's pull_request
-  # run gets no secrets either way. The agent workflows call kubed-io/actions' shared ones
-  # the same way, the convention of that repo's workflows; they run on a dispatch only,
-  # which always runs main's copy.
+  # run gets no secrets either way.
   secrets-inherit:
     ignore:
     - pr.yml
-    - agent-issue.yml
-    - agent-pr.yml
-    - agent-review.yml
 
   # wiki.yml pushes from inside the `docs/` submodule, which authenticates with
   # what checkout left in that submodule's remote — so the credential has to
