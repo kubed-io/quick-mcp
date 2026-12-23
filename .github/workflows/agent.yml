@@ -3,8 +3,8 @@ name: 🤖 Agent
 run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.event.client_payload.agent }}${{ (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '' }}${{ (inputs.turn || github.event.client_payload.turn) && format(' turn {0}', inputs.turn || github.event.client_payload.turn) || '' }} · ${{ inputs.concurrency || github.event.client_payload.concurrency || format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '')  }}
 
 # quick-mcp's own agent workflow, adapted from the example in kubed-io/github. That repository is
-# private and reads its secrets from a secret manager; this one is public, so the App's key and
-# the channel's token come from the organisation's secrets and variables instead. The turn of any
+# private and reads its secrets from a secret manager; this one is public, so the App's key
+# comes from the organisation's secrets and variables instead. The turn of any
 # agent, on the claude runner, as visible steps, each one a tool action of kubed-io/actions. The
 # order of the steps is this file's; an action only does its one task. `settings` and `output` go to
 # issue-agent as they arrive, so where they are kept is the caller's to say. It routes nothing;
@@ -127,8 +127,6 @@ jobs:
       conclusion: ${{ steps.run.outputs.conclusion }}
       address: ${{ steps.address.outputs.address }}
     env:
-      # the channel's token, for issue-agent's hooks and the last step
-      AGENT_FLOW_N8N_TOKEN: ${{ secrets.AGENT_FLOW_N8N_TOKEN }}
       # the thread, empty for none: a JSON number in a payload reaches here as its text, and 0 is
       # no thread
       TURN_NUMBER: ${{ (inputs.number || github.event.client_payload.number) != '0' && (inputs.number || github.event.client_payload.number) || '' }}
