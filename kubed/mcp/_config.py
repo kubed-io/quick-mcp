@@ -52,8 +52,11 @@ class ConfigError(ValueError):
     """A config that did not load: the message names each path and its source."""
 
 
-class _LooseSection(TypeError):
-    """A section accepts unknown keys. The CLI can report this without a traceback."""
+class _SectionError(TypeError):
+    """A section the config refuses when it composes them.
+
+    A ``TypeError`` to a library caller. The CLI prints its one line and exits 2.
+    """
 
 
 # The stamp ``config`` leaves on a class. A dunder name, so pydantic leaves it alone,
@@ -286,12 +289,12 @@ def _register(
     replaced: dict[str | None, list[type[BaseModel]]],
 ) -> None:
     if not isinstance(cls, type):
-        raise TypeError(
+        raise _SectionError(
             f"Sections are classes, got an instance of {type(cls).__qualname__}: "
             "values for the config go in config="
         )
     if _STAMP not in vars(cls):
-        raise TypeError(
+        raise _SectionError(
             f"{cls.__qualname__} has no @config of its own: add @config(...) to it"
         )
     key = vars(cls)[_STAMP]
@@ -413,7 +416,7 @@ def _check_item_keywords(cls: type[BaseModel], name: str, path: str) -> None:
     ]
     if named and not (alias is None or isinstance(alias, str)):
         written = " and ".join(f"{k}=" for k in named)
-        raise TypeError(
+        raise _SectionError(
             f"{path}: a named item takes a plain string alias or none, not an "
             f"{type(alias).__name__}: drop its {written} or its validation_alias"
         )
@@ -422,7 +425,7 @@ def _check_item_keywords(cls: type[BaseModel], name: str, path: str) -> None:
             given = [k for k in _ITEM_KEYWORDS if k in part.json_schema_extra]
             if given:
                 written = " and ".join(f"{k}=" for k in given)
-                raise TypeError(
+                raise _SectionError(
                     f"{path}: {written} in a Field inside the annotation is never "
                     "read: put Field(...) on the field itself"
                 )
@@ -432,7 +435,7 @@ def _check_item_keywords(cls: type[BaseModel], name: str, path: str) -> None:
         and extra.get("sensitive")
         and name not in _sensitive_fields(cls)
     ):
-        raise TypeError(
+        raise _SectionError(
             f"{path}: sensitive=True needs a secret type: use SecretStr, "
             "SecretBytes or Secret[T]"
         )
@@ -477,7 +480,7 @@ def _check_inherited_names(cls: type[BaseModel], name: str, path: str) -> None:
     written = " and ".join(f"{k}={v!r}" for k, v in dropped.items())
     restated = ", ".join(f"{k}={v!r}" for k, v in dropped.items())
     them = "them" if len(dropped) > 1 else "it"
-    raise TypeError(
+    raise _SectionError(
         f"{path}: redefines {nearest.__qualname__}.{name} without its "
         f"{written}: restate Field(..., {restated}) to keep {them}"
     )
@@ -507,12 +510,12 @@ def _check_strict(
     seen.add(cls)
     if isinstance(cls, type) and issubclass(cls, BaseModel):
         if issubclass(cls, RootModel):
-            raise TypeError(
+            raise _SectionError(
                 f"{cls.__qualname__} at {path} is a RootModel, which can't forbid "
                 "unknown keys: use a model with named fields"
             )
         if cls.model_config.get("extra") != "forbid":
-            raise _LooseSection(
+            raise _SectionError(
                 f"{cls.__qualname__} at {path} allows unknown keys: "
                 "give it model_config = ConfigDict(extra='forbid')"
             )
@@ -520,7 +523,7 @@ def _check_strict(
             try:
                 cls.model_rebuild(raise_errors=True)
             except (PydanticUndefinedAnnotation, PydanticUserError) as exc:
-                raise TypeError(
+                raise _SectionError(
                     f"{cls.__qualname__} at {path} has an annotation that doesn't "
                     "resolve, so its fields can't be checked"
                 ) from exc
@@ -530,7 +533,7 @@ def _check_strict(
             for inner in _models_in(info.annotation):
                 _check_strict(inner, f"{prefix}{name}", seen)
     elif dataclasses.is_dataclass(cls) or _is_typed_dict(cls):
-        raise TypeError(
+        raise _SectionError(
             f"{cls.__qualname__} at {path} is a dataclass or TypedDict, which doesn't "
             "refuse unknown keys: make it a pydantic model that forbids them"
         )
@@ -703,14 +706,14 @@ def _check_names(
                     _refuse_clash(kind, name, taken, item, builtins)
                 continue
             if kind == "arg" and not (isinstance(name, str) and _FLAG.fullmatch(name)):
-                raise TypeError(
+                raise _SectionError(
                     f"{item.path}: arg={name!r} isn't a flag: a flag starts with '--', "
                     "then a name with no space or '='"
                 )
             if kind == "env" and not (
                 isinstance(name, str) and name and "=" not in name and "\0" not in name
             ):
-                raise TypeError(
+                raise _SectionError(
                     f"{item.path}: env={name!r} isn't an env var name: it must be a "
                     "non-empty str with no '=' or NUL character"
                 )
@@ -770,7 +773,7 @@ def _check_held(held_in: dict[type, str], direct: set[type]) -> None:
                 continue
             for kind in ("env", "arg"):
                 if kind in extra:
-                    raise TypeError(
+                    raise _SectionError(
                         f"{path}: {cls.__qualname__}.{name} can't be set by name, as "
                         f"{cls.__qualname__} is reached only through a list, dict, "
                         f"tuple or union: drop its {kind}={extra[kind]!r}"
@@ -1379,7 +1382,7 @@ def _read_argv(
             # Only registered command names can be shown, never a flag's value or
             # anything after --. Both have already been set aside.
             if token in commands:
-                hint = f"{token} is a command. Put it first, before the flags"
+                hint = f"{token} is a command: put it first"
             continue
         errors.append(
             f"  the arguments ({Source('arg', flag)}): no item takes this flag"
@@ -1976,11 +1979,11 @@ def _load(
 class LoadedConfig:
     """A server's loaded config, as ``load_config()`` returns it.
 
-    Made by ``load_config()``, never directly, and passed to ``QuickMCP(name,
-    loaded=...)``. ``config`` is the validated config and ``sources`` says where each
-    of its values came from, by dotted path. Both are read-only. It builds one server:
-    a second ``QuickMCP(loaded=...)`` given the same one raises ``TypeError``, as the
-    two would share its component instances.
+    Made by ``load_config()`` or ``Cli``, never by a server, and passed to
+    ``QuickMCP(name, loaded=...)``. ``config`` is the validated config and ``sources``
+    says where each of its values came from, by dotted path. Both are read-only. It
+    builds one server: a second ``QuickMCP(loaded=...)`` given the same one raises
+    ``TypeError``, as the two would share its component instances.
     """
 
     __slots__ = ("_built", "_components", "_loaded")
@@ -2027,27 +2030,19 @@ def load_config(
     reads no source again. Two ``HealthComponent`` instances in ``components=`` are a
     ``ValueError``.
     """
-    return _load_config(
-        sections=sections,
-        components=components,
+    checked = _checked_components(components)
+    loaded = _load(
+        [[c.section for c in checked if c.section is not None], sections],
+        config,
         argv=argv,
         environ=environ,
-        config=config,
         hooks=hooks,
     )
+    return LoadedConfig(loaded, checked)
 
 
-def _load_config(
-    *,
-    sections: Iterable[type[BaseModel]],
-    components: Iterable[Component],
-    argv: Sequence[str] | None,
-    environ: Mapping[str, str] | None,
-    hooks: Mapping[str, Callable[[Config], BaseModel]] | None,
-    config: Mapping[str, Any] | BaseModel | Iterable[BaseModel] | None = None,
-    commands: AbstractSet[str] = frozenset(),
-) -> LoadedConfig:
-    """Only the CLI knows which command names can explain a stray positional."""
+def _checked_components(components: Iterable[Component]) -> tuple[Component, ...]:
+    """The components, checked, with at most one ``HealthComponent`` among them."""
     checked = _components(components)
     if checked:
         # Imported only here: the probes need anyio, which a bare load must not load.
@@ -2059,15 +2054,7 @@ def _load_config(
                 f"components= holds {held} HealthComponent instances: pass one, "
                 "which takes the health built-in's place"
             )
-    loaded = _load(
-        [[c.section for c in checked if c.section is not None], sections],
-        config,
-        argv=argv,
-        environ=environ,
-        hooks=hooks,
-        commands=commands,
-    )
-    return LoadedConfig(loaded, checked)
+    return checked
 
 
 # Schema keywords whose value maps a name to a schema, so a name there is data.
