@@ -32,12 +32,13 @@ from ._config import (
     ConfigError,
     LoadedConfig,
     _check_hook_mapping,
+    _checked_components,
     _compose,
     _is_hooked,
     _json,
-    _load_config,
-    _LooseSection,
+    _load,
     _masked,
+    _SectionError,
     config_schema,
 )
 from .components import Component, _components
@@ -167,7 +168,7 @@ def _exit_for(error: BaseException) -> tuple[int, str | None]:
     for each in _leaves(error):
         if isinstance(each, Refused):
             return each.code, str(each)
-        if isinstance(each, (ConfigError, _LooseSection)):
+        if isinstance(each, (ConfigError, _SectionError)):
             return 2, str(each)
         if isinstance(each, KeyboardInterrupt):
             return 130, None
@@ -325,10 +326,9 @@ class Cli:
         self._prog = prog
         self._build = build
         self._components = checked
-        self._extra = tuple(sections)
         self._sections = (
             *(c.section for c in checked if c.section is not None),
-            *self._extra,
+            *sections,
         )
         self._hooks = _check_hook_mapping(hooks)
         self._hooked = frozenset(self._hooks)
@@ -371,7 +371,7 @@ class Cli:
         if "-h" in before or "--help" in before:
             try:
                 print(_help(self))
-            except _LooseSection as error:
+            except _SectionError as error:
                 return self._failed(error)
             return 0
         if "--version" in before:
@@ -444,15 +444,21 @@ class Cli:
         loaded: LoadedConfig | None = None
         mcp: QuickMCP | None = None
         if reach >= 1:
-            loaded = _load_config(
-                sections=self._extra,
-                components=self._components,
-                # A command with arguments owns its tokens: the config is the file's
-                # and the env vars' alone.
-                argv=() if command.arguments is not None else argv,
-                environ=environ,
-                hooks=self._hooks,
-                commands=self._commands.keys() if name == "serve" else frozenset(),
+            # As load_config() loads, but only the CLI knows the command names that
+            # explain a stray positional.
+            checked = _checked_components(self._components)
+            loaded = LoadedConfig(
+                _load(
+                    [self._sections],
+                    None,
+                    # A command with arguments owns its tokens: the config is the
+                    # file's and the env vars' alone.
+                    argv=() if command.arguments is not None else argv,
+                    environ=environ,
+                    hooks=self._hooks,
+                    commands=self._commands.keys() if name == "serve" else frozenset(),
+                ),
+                checked,
             )
         if reach >= 2:
             assert loaded is not None
