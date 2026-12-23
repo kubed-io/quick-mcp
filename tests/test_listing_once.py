@@ -57,10 +57,14 @@ async def test_the_rows_are_fastmcps(rewritten):
         mcp.add_rewriter(lambda site, text: text + "\n<!-- r -->\n")
     async with Client(mcp.server) as client:
         seen = [await skill_rows(client) for _ in range(3)]
+    # FastMCP's rows, with the plugin's name added to each one's _meta (PLUG-86).
     oracle = [
-        skills._wire(r)
-        for r in await SkillManifestProvider._list_resources(mcp._plugins._skills)
-        if isinstance(r, SkillFileResource) and r.file_path == skills.ENTRY
+        {**row, "_meta": {skills.META_KEY: {"plugin": "demo"}, **row["_meta"]}}
+        for row in (
+            skills._wire(r)
+            for r in await SkillManifestProvider._list_resources(mcp._plugins._skills)
+            if isinstance(r, SkillFileResource) and r.file_path == skills.ENTRY
+        )
     ]
     assert oracle
     assert seen == [oracle] * 3

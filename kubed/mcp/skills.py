@@ -87,6 +87,8 @@ ENTRY = "SKILL.md"
 MANIFEST = "_manifest"
 INDEX_JSON = "_index.json"
 INDEX_MD = "_index.md"
+# A plugin's skill names its plugin under this key (PLUG-86); a server's own names none.
+META_KEY = "io.kubed/skill"
 INODE_DIRECTORY = "inode/directory"
 DIRECTORY_READ = "resources/directory/read"
 SETTINGS = {"directoryRead": True}

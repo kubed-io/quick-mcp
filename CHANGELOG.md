@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Each plugin skill names its plugin in `_meta["io.kubed/skill"]` on its `resources/list` row and Skills entry.
+
 ### Fixed
 
 - `initialize` reports the server's version, the one `/health` and the OpenAPI document give, never FastMCP's.
