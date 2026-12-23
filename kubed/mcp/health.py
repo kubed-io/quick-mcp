@@ -106,10 +106,7 @@ class _Health:
         self._cached: tuple[int, dict[str, Any]] | None = None
         self._ended = 0.0
         self._runs = 0
-        from .openapi import _about
-
-        given = mcp.server.version if mcp._versioned else None
-        self._version = given or _about(mcp.distribution).version or "0.0.0"
+        self._version = mcp.server.version
 
     def reset(self) -> None:
         """Forgets the last answer, so a new lifespan answers from its own."""

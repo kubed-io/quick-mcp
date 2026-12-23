@@ -594,7 +594,10 @@ def test_a_named_file_that_cannot_be_used_stops_the_load(
     assert "s3cret" not in message
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root reads any file, and Windows has no euid",
+)
 def test_an_unreadable_file_names_the_error_class(tmp_path) -> None:
     p = tmp_path / "c.yaml"
     p.write_text("port: 1\n")
@@ -1540,3 +1543,14 @@ def test_a_load_error_is_a_config_error() -> None:
     with pytest.raises(ConfigError, match=r"^the config did not load:") as caught:
         load(argv=["--nope"])
     assert isinstance(caught.value, ValueError)
+
+
+def test_this_module_imports_where_the_os_has_no_euid(monkeypatch) -> None:
+    import importlib.util
+
+    monkeypatch.delattr(os, "geteuid", raising=False)
+    spec = importlib.util.spec_from_file_location("_no_euid_copy", __file__)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)

@@ -135,6 +135,7 @@ jobs:
       with:
         ref: ${{ inputs.ref || github.event.client_payload.ref }}
         persist-credentials: false
+        submodules: true
 
     # GitHub's names are case-insensitive: one agent has one address however it was typed
     - name: Address
