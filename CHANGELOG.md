@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A plugin skill's row in a folder listing and in `_index.json` names its plugin, as its `resources/list` row does.
+
 ## [0.16.0] - 2026-12-23
 
 ### Added
