@@ -96,17 +96,34 @@ _ENTRY = "/SKILL.md"
 def _qualified(site: Site, match: re.Match[str]) -> str:
     if match["slash"]:
         return match[0]  # a command: stays as written
-    for plugin in site.admitted:
-        if plugin.name != match["plugin"]:
+    uri = _entry(site.admitted, match["plugin"], match["skill"])
+    if uri is None:
+        return match[0]
+    return uri[: -len(_ENTRY)] + match["path"] if match["path"] else uri
+
+
+def _entry(admitted: Sequence[Plugin], name: str, skill: str) -> str | None:
+    """The ``SKILL.md`` URI of ``skill`` in the first of ``admitted`` whose manifest
+    name is ``name`` and that serves it, or None (PLUG-33, PLUG-60)."""
+    for plugin in admitted:
+        if plugin.name != name:
             continue
         for uri in plugin.skills:
             folder = uri[: -len(_ENTRY)] if uri.endswith(_ENTRY) else None
-            if (
-                folder is not None
-                and unquote(folder.rsplit("/", 1)[-1]) == match["skill"]
-            ):
-                return folder + match["path"] if match["path"] else uri
-    return match[0]
+            if folder is not None and unquote(folder.rsplit("/", 1)[-1]) == skill:
+                return uri
+    return None
+
+
+def qualified_skill(admitted: Sequence[Plugin], name: str) -> str | None:
+    """The ``SKILL.md`` URI a qualified name, ``<plugin>:<skill>``, names among
+    ``admitted``, as ``to_mcp_form`` resolves it in text; None for any other name,
+    a deep one, ``<plugin>:<skill>/<path>``, included, or one that names nothing
+    served."""
+    match = _QUALIFIED.fullmatch(name)
+    if match is None or match["slash"] or match["path"]:
+        return None
+    return _entry(admitted, match["plugin"], match["skill"])
 
 
 def to_mcp_form(site: Site, text: str) -> str:

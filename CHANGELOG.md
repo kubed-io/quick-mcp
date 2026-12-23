@@ -28,9 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `to_mcp_form` serves a link to another plugin's skill file, `<plugin>:<skill>/<path>`, as that file's `skill://` address.
+- A plugin's `@${CLAUDE_PLUGIN_ROOT}/…` and `@${CLAUDE_SKILL_DIR}/…` lines in skill and command bodies are served with the file's text inlined, as Claude Code reads them.
+- Each plugin skill names its plugin in `_meta["io.kubed/skill"]` on its `resources/list` row and Skills entry.
+- An agent's `skills:` can name another plugin's skill as `<plugin>:<skill>`, resolved among the plugins each view admits.
 
 ### Fixed
 
+- The CLI says to put a command first when it follows the flags.
+- The CLI reports a section the config refuses on one line and exits 2, with no traceback.
 - `initialize` reports the server's version, the one `/health` and the OpenAPI document give, never FastMCP's.
 - The CLI explains when a command belongs before the flags and reports sections missing `extra="forbid"` on one line.
 - The Endpoints page's curl lines run as written: the page sets `URL` and `TOKEN`, and bodies and path parameters carry values from the schema's examples.

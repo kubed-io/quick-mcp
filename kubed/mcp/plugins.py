@@ -69,7 +69,7 @@ from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
-from . import gateway, skills
+from . import _include, gateway, skills
 from ._media import text_of
 from ._rewrite import (
     Kind,
@@ -77,6 +77,7 @@ from ._rewrite import (
     Rewriter,
     Site,
     name_of,
+    qualified_skill,
     run,
     to_mcp_form,
 )
@@ -90,6 +91,7 @@ from .agents import (
     parse_agent,
     served_as,
 )
+from .agents import _strings as _names
 from .agents import usable_name as _usable
 from .delivery import BinaryPointer, SkillCount, _resolved
 from .entrypoints import Group
@@ -282,6 +284,52 @@ def _readable(base: Path, rel: str | Path) -> Path | None:
     """
     target = _inside(base / rel, base)
     return target if target is not None and target.is_file() else None
+
+
+def _inlined(
+    plugin: Plugin, base: Path, path: str, text: str, skill_dir: str | None
+) -> str:
+    """``text``, the file at root-relative ``path``, with its `@` includes inlined
+    (PLUG-87): ``skill_dir`` is its skill's folder, ``""`` for the root, None in a
+    command. An include left as written is logged, once, as this runs once per read."""
+
+    def read(var: str, rel: str) -> str:
+        if var == "CLAUDE_SKILL_DIR":
+            if skill_dir is None:
+                raise LookupError("${CLAUDE_SKILL_DIR} names no folder in a command")
+            rel = _joined(skill_dir, rel)
+        target = _readable(base, rel)
+        if target is None:
+            raise LookupError("no such file inside the plugin")
+        try:
+            return _decoded(target.read_bytes())
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LookupError(str(exc) or type(exc).__name__) from exc
+
+    text, left = _include.inline(text, read)
+    for include, reason in left:
+        log.warning(
+            "plugin %s: %s: %s is not inlined: %s", plugin.name, path, include, reason
+        )
+    return text
+
+
+def _with_includes(
+    plugin: Plugin, base: Path, where: str, skill: skills.Skill
+) -> skills.Skill | str:
+    """``skill``, its ``SKILL.md`` body's includes inlined (PLUG-87), rebuilt only
+    when that changed it; the reason FastMCP refuses the rebuilt one in its place."""
+    data = skill.files.get(skills.ENTRY)
+    if data is None:
+        return skill
+    text = data.decode("utf-8") if isinstance(data, bytes) else data
+    new = _inlined(plugin, base, _joined(where, skills.ENTRY), text, where)
+    if new == text:
+        return skill
+    try:
+        return skills.Skill.from_files({**skill.files, skills.ENTRY: new})
+    except ValueError as exc:
+        return skills._reason(exc)
 
 
 def _text(value: object) -> str | None:
@@ -726,7 +774,18 @@ class _Skills(skills.EntryOnlySkillProvider):
         # (DLV-17), and merges, sorts and pages after this: the cut is across the
         # whole listing.
         entries = await super()._list_skill_entries(context)
-        return list(entries)[: await self._room_left()]
+        owners = (await self._plugins.pinned()).build.owners
+        return [
+            entry.model_copy(update={"meta": _named(entry.meta, entry.uri, owners)})
+            for entry in list(entries)[: await self._room_left()]
+        ]
+
+    async def _get_skill_entry(self, uri: str, context: Any) -> Any:
+        entry = await super()._get_skill_entry(uri, context)
+        if entry is None:
+            return None
+        owners = (await self._plugins.pinned()).build.owners
+        return entry.model_copy(update={"meta": _named(entry.meta, entry.uri, owners)})
 
     async def _room_left(self) -> int | None:
         """How many of the plugins' skills the cap lets the listing hold, or None."""
@@ -1204,6 +1263,32 @@ def _addressed_agent(agent: Agent, uri: str) -> Agent:
     return Agent(name=agent.name, card=card, detail=detail)
 
 
+def _linked(
+    served: _Served,
+    file: _File,
+    item: Prompt | Agent | Rule,
+    admitted: tuple[Plugin, ...],
+) -> Prompt | Agent | Rule:
+    """``item``, an agent served from ``file``, its ``_meta["io.kubed/agent"]``
+    ``skills`` resolved for one build (PLUG-33): each name in the ``skills`` of the
+    file as read, before any rewriter, as a skill of its own plugin or as
+    ``<plugin>:<skill>`` among the ``admitted`` plugins. ``item`` itself when that is
+    what it holds already, or when it is not an agent."""
+    if not isinstance(item, Agent):
+        return item
+    read = file.item.detail["_meta"][META_KEY]["frontmatter"]
+    found: dict[str, str] = {}
+    for name in _names(read.get("skills")):
+        uri = served.by_name.get(name) or qualified_skill(admitted, name)
+        if uri is not None:
+            found[name] = uri
+    if item.detail["_meta"][META_KEY]["skills"] == found:
+        return item
+    detail = copy.deepcopy(item.detail)
+    detail["_meta"][META_KEY]["skills"] = found
+    return Agent(name=item.name, card=item.card, detail=detail)
+
+
 def _as_served(file: _File, text: str | None) -> str:
     """What ``file`` reads as: the bytes read unless a build changed its text (None)."""
     return file.data.decode("utf-8") if text is None else text
@@ -1358,6 +1443,18 @@ def _owners(
         for uri, _ in _folders_in(material)[2]:
             owners.setdefault(uri, material.served.plugin)
     return MappingProxyType(owners)
+
+
+def _named(
+    meta: Mapping[str, Any] | None, uri: object, owners: Mapping[str, Plugin]
+) -> dict[str, Any] | None:
+    """``meta`` with the plugin that serves the skill whose ``SKILL.md`` is ``uri``
+    named under ``skills.META_KEY`` (PLUG-86), or ``meta`` as it is for a skill no
+    plugin serves."""
+    owner = owners.get(str(uri).removesuffix(f"/{skills.ENTRY}"))
+    if owner is None:
+        return None if meta is None else dict(meta)
+    return {**(meta or {}), skills.META_KEY: {"plugin": owner.name}}
 
 
 _INDEXES = (skills.INDEX_MD, skills.INDEX_JSON)
@@ -1875,7 +1972,7 @@ class _Rewrite:
         if new is None:
             return None
         if new == file.text:
-            return item, None
+            return _linked(served, file, item, self._admitted), None
         agent = parse_agent(
             new, served.by_name, served.prefix, stem=file.stem, folders=file.folders
         )
@@ -1886,7 +1983,8 @@ class _Rewrite:
             reason = f"its name is now {agent.name!r}, not {file.read_name!r}"
             self._failed(served, None, file.path, what, reason)
             return None
-        return _addressed_agent(served_as(agent, item.name, file.meta), file.uri), new
+        addressed = _addressed_agent(served_as(agent, item.name, file.meta), file.uri)
+        return _linked(served, file, addressed, self._admitted), new
 
     def rule(self, served: _Served, file: _File) -> tuple[Rule, str | None] | None:
         """A rule, rewritten, and its text when that changed (else None): the one read
@@ -2578,7 +2676,8 @@ class Plugins:
         """A build of what ``view`` admits of ``state``, from what was read: it never
         reads the disk. With no rewriter it serves the objects read; with any, the
         rewritten text, and each folder's indexes, rendered now. Either way it holds
-        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68)."""
+        each prompt, agent and rule file and their folders (PLUG-66, PLUG-68), and
+        each agent's skills are resolved among the plugins it admits (PLUG-33)."""
         chain = self._chain(key)
         prefix = self._prefix_of(key)
         if prefix is not None:
@@ -2587,24 +2686,25 @@ class Plugins:
         plugins = tuple(s.plugin for s in admitted)
         if not chain:
             read = [
-                _material(s, f, f.item, _as_served(f, None))
+                _material(s, f, _linked(s, f, f.item, plugins), _as_served(f, None))
                 for s in admitted
                 for f in (*s.prompts, *s.agents, *s.rules)
             ]
             plain = MappingProxyType(
                 {k: skill for s in admitted for k, skill in s.catalogue.items()}
             )
+            owners = _owners(admitted, plain, read)
             return _Build(
                 admitted=plugins,
                 catalogue=plain,
                 prompts=tuple(f.item for s in admitted for f in s.prompts),
-                agents=tuple(f.item for s in admitted for f in s.agents),
+                agents=tuple(m.item for m in read if isinstance(m.item, Agent)),
                 rewritten=False,
                 indexes=MappingProxyType({}),
                 files=MappingProxyType({m.file.uri: m for m in read}),
                 folders=MappingProxyType(_folder_rows(read)),
-                entries=self._rows(plain),
-                owners=_owners(admitted, plain, read),
+                entries=self._rows(plain, owners),
+                owners=owners,
                 rules=_rule_entries(read),
             )
         rewrite = _Rewrite(chain, view.key, plugins)
@@ -2666,6 +2766,7 @@ class Plugins:
                     )
                     await anyio.lowlevel.checkpoint()
         indexes |= rewrite.file_indexes(folders, files)
+        owners = _owners(admitted, catalogue, materials)
         return _Build(
             admitted=plugins,
             catalogue=MappingProxyType(catalogue),
@@ -2675,20 +2776,24 @@ class Plugins:
             indexes=MappingProxyType(indexes),
             files=MappingProxyType(files),
             folders=MappingProxyType(folders),
-            entries=self._rows(catalogue),
-            owners=_owners(admitted, catalogue, materials),
+            entries=self._rows(catalogue, owners),
+            owners=owners,
             rules=_rule_entries(materials),
         )
 
     def _rows(
-        self, catalogue: Mapping[str, skills.Skill]
+        self, catalogue: Mapping[str, skills.Skill], owners: Mapping[str, Plugin]
     ) -> tuple[skills.SkillFileResource, ...]:
         """Each skill's ``SKILL.md`` row, made from the build's own catalogue, rewritten
-        or not, with the server's one skills provider. Without one there is no skill to
+        or not, with the server's one skills provider, its ``_meta`` naming the plugin
+        ``owners`` gives for it (PLUG-86). Without a provider there is no skill to
         list."""
         if self._skills is None:
             return ()
-        return skills._entries(self._skills, skills._manifests(catalogue))
+        return tuple(
+            row.model_copy(update={"meta": _named(row.meta, row.uri, owners)})
+            for row in skills._entries(self._skills, skills._manifests(catalogue))
+        )
 
     def add(
         self,
@@ -2828,12 +2933,15 @@ class Plugins:
                 ):
                     continue
                 skill = skills._load_skill(location)
+                where = location.relative_to(base).as_posix()
+                where = "" if where == "." else where
+                if not isinstance(skill, str):
+                    skill = _with_includes(plugin, base, where, skill)
                 if isinstance(skill, str):
                     skip(location, skill)
                     continue
                 catalogue[key] = skill
-                where = location.relative_to(base).as_posix()
-                skill_dirs[key] = "" if where == "." else where
+                skill_dirs[key] = where
                 by_name.setdefault(skill.name, uri)
         # The server is already a scope for prompts, agents and rules: only an explicit
         # namespace other than its own is a prefix, and only its first segment
@@ -2864,6 +2972,9 @@ class Plugins:
                 log.warning("prompt %s is skipped: %s", path, exc)
                 skip(path, str(exc))
                 continue
+            inlined = _inlined(plugin, base, skip.relative(path), text, None)
+            if inlined != text:
+                text, data = inlined, inlined.encode("utf-8")
             prompt = _read_command(reader, text, skip.relative(path), name, plugin)
             if isinstance(prompt, str):
                 log.warning("prompt %s is skipped: %s", path, prompt)
