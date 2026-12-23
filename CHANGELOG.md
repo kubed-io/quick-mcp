@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The CLI explains when a command belongs before the flags and reports sections missing `extra="forbid"` on one line.
+- The Endpoints page's curl lines run as written: the page sets `URL` and `TOKEN`, and bodies and path parameters carry values from the schema's examples.
 
 ## [0.15.1] - 2026-12-19
 
