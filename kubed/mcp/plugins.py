@@ -808,6 +808,13 @@ class _Skills(skills.EntryOnlySkillProvider):
                 return build.indexes.get(uri)
         return await super()._get_resource(uri, version)
 
+    async def children(self, uri: str) -> list[dict] | None:
+        """The children of folder ``uri`` (``skills.Folders``), or None."""
+        found = await super().children(uri)
+        if found is None:
+            return None
+        return _as_listed(found, (await self._plugins.pinned()).build.owners)
+
 
 class _Prompts(Provider):
     """The server's one prompts provider: the commands of the request's build."""
@@ -1457,6 +1464,18 @@ def _named(
     return {**(meta or {}), skills.META_KEY: {"plugin": owner.name}}
 
 
+def _as_listed(children: Iterable[dict], owners: Mapping[str, Plugin]) -> list[dict]:
+    """A skill folder's ``children``, the skill's ``SKILL.md`` naming its plugin as its
+    ``resources/list`` row does (SKL-12)."""
+    rows = []
+    for child in children:
+        root, _, name = child["uri"].rpartition("/")
+        if name == skills.ENTRY and root in owners:
+            child = {**child, "_meta": _named(child.get("_meta"), child["uri"], owners)}
+        rows.append(child)
+    return rows
+
+
 _INDEXES = (skills.INDEX_MD, skills.INDEX_JSON)
 
 
@@ -2051,19 +2070,22 @@ class _Rewrite:
         key: str,
         skill: skills.Skill,
         provider: skills.SkillManifestProvider,
+        owners: Mapping[str, Plugin],
     ) -> dict[str, TextResource | None]:
         """Each folder's ``_index.md`` and ``_index.json`` of ``skill``, at ``key``,
         both rendered from its folders' children, listed in one pass with ``provider``,
-        and rewritten; None for one that failed. The skill was trimmed of its reserved
-        files when it was read, so it is not trimmed (or warned of) again."""
+        and rewritten; None for one that failed. ``owners`` is the build's. The skill
+        was trimmed of its reserved files when it was read, so it is not trimmed (or
+        warned of) again."""
         found: dict[str, TextResource | None] = {}
-        listed = await skills._skill_children(provider, key, skill)
-        for rel in sorted(listed):
+        folders = await skills._skill_children(provider, key, skill)
+        for rel in sorted(folders):
+            children = _as_listed(folders[rel], owners)
             path = _joined(served.skill_dirs[key], rel)
             folder = skills._folder_uri(key, rel)
             for name in (skills.INDEX_MD, skills.INDEX_JSON):
                 uri = f"{folder}/{name}"
-                resource = skills._index_of(uri, listed[rel])
+                resource = skills._index_of(uri, children)
                 site = self._site(served, "index", path, uri)
                 new = self._run(served, site, resource.text, uri)
                 found[uri] = (
@@ -2755,6 +2777,7 @@ class Plugins:
                 materials.append(_material(served, file, rule, _as_served(file, text)))
         files = {m.file.uri: m for m in materials}
         folders = _folder_rows(materials)
+        owners = _owners(admitted, catalogue, materials)
         indexes: dict[str, TextResource | None] = {}
         for served in admitted:
             for k in served.catalogue:
@@ -2762,11 +2785,10 @@ class Plugins:
                     # Set whenever a plugin serves a skill (_providers).
                     assert self._skills is not None
                     indexes |= await rewrite.indexes(
-                        served, k, catalogue[k], self._skills
+                        served, k, catalogue[k], self._skills, owners
                     )
                     await anyio.lowlevel.checkpoint()
         indexes |= rewrite.file_indexes(folders, files)
-        owners = _owners(admitted, catalogue, materials)
         return _Build(
             admitted=plugins,
             catalogue=MappingProxyType(catalogue),
