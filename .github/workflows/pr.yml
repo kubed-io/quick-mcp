@@ -80,7 +80,7 @@ jobs:
       if: >-
         github.event.pull_request.user.login != 'dependabot[bot]' &&
         !contains(steps.labels.outputs.names, ',no changelog,')
-      uses: tarides/changelog-check-action@v4
+      uses: tarides/changelog-check-action@v5
       with:
         changelog: CHANGELOG.md
 
