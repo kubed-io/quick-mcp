@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The CLI explains when a command belongs before the flags and reports sections missing `extra="forbid"` on one line.
+- The CLI says to put a command first when it follows the flags.
+- The CLI reports a section the config refuses on one line and exits 2, with no traceback.
 
 ## [0.15.1] - 2026-12-19
 
