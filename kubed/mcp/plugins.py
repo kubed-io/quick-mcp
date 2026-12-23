@@ -774,7 +774,18 @@ class _Skills(skills.EntryOnlySkillProvider):
         # (DLV-17), and merges, sorts and pages after this: the cut is across the
         # whole listing.
         entries = await super()._list_skill_entries(context)
-        return list(entries)[: await self._room_left()]
+        owners = (await self._plugins.pinned()).build.owners
+        return [
+            entry.model_copy(update={"meta": _named(entry.meta, entry.uri, owners)})
+            for entry in list(entries)[: await self._room_left()]
+        ]
+
+    async def _get_skill_entry(self, uri: str, context: Any) -> Any:
+        entry = await super()._get_skill_entry(uri, context)
+        if entry is None:
+            return None
+        owners = (await self._plugins.pinned()).build.owners
+        return entry.model_copy(update={"meta": _named(entry.meta, entry.uri, owners)})
 
     async def _room_left(self) -> int | None:
         """How many of the plugins' skills the cap lets the listing hold, or None."""
@@ -1432,6 +1443,18 @@ def _owners(
         for uri, _ in _folders_in(material)[2]:
             owners.setdefault(uri, material.served.plugin)
     return MappingProxyType(owners)
+
+
+def _named(
+    meta: Mapping[str, Any] | None, uri: object, owners: Mapping[str, Plugin]
+) -> dict[str, Any] | None:
+    """``meta`` with the plugin that serves the skill whose ``SKILL.md`` is ``uri``
+    named under ``skills.META_KEY`` (PLUG-86), or ``meta`` as it is for a skill no
+    plugin serves."""
+    owner = owners.get(str(uri).removesuffix(f"/{skills.ENTRY}"))
+    if owner is None:
+        return None if meta is None else dict(meta)
+    return {**(meta or {}), skills.META_KEY: {"plugin": owner.name}}
 
 
 _INDEXES = (skills.INDEX_MD, skills.INDEX_JSON)
@@ -2670,6 +2693,7 @@ class Plugins:
             plain = MappingProxyType(
                 {k: skill for s in admitted for k, skill in s.catalogue.items()}
             )
+            owners = _owners(admitted, plain, read)
             return _Build(
                 admitted=plugins,
                 catalogue=plain,
@@ -2679,8 +2703,8 @@ class Plugins:
                 indexes=MappingProxyType({}),
                 files=MappingProxyType({m.file.uri: m for m in read}),
                 folders=MappingProxyType(_folder_rows(read)),
-                entries=self._rows(plain),
-                owners=_owners(admitted, plain, read),
+                entries=self._rows(plain, owners),
+                owners=owners,
                 rules=_rule_entries(read),
             )
         rewrite = _Rewrite(chain, view.key, plugins)
@@ -2742,6 +2766,7 @@ class Plugins:
                     )
                     await anyio.lowlevel.checkpoint()
         indexes |= rewrite.file_indexes(folders, files)
+        owners = _owners(admitted, catalogue, materials)
         return _Build(
             admitted=plugins,
             catalogue=MappingProxyType(catalogue),
@@ -2751,20 +2776,24 @@ class Plugins:
             indexes=MappingProxyType(indexes),
             files=MappingProxyType(files),
             folders=MappingProxyType(folders),
-            entries=self._rows(catalogue),
-            owners=_owners(admitted, catalogue, materials),
+            entries=self._rows(catalogue, owners),
+            owners=owners,
             rules=_rule_entries(materials),
         )
 
     def _rows(
-        self, catalogue: Mapping[str, skills.Skill]
+        self, catalogue: Mapping[str, skills.Skill], owners: Mapping[str, Plugin]
     ) -> tuple[skills.SkillFileResource, ...]:
         """Each skill's ``SKILL.md`` row, made from the build's own catalogue, rewritten
-        or not, with the server's one skills provider. Without one there is no skill to
+        or not, with the server's one skills provider, its ``_meta`` naming the plugin
+        ``owners`` gives for it (PLUG-86). Without a provider there is no skill to
         list."""
         if self._skills is None:
             return ()
-        return skills._entries(self._skills, skills._manifests(catalogue))
+        return tuple(
+            row.model_copy(update={"meta": _named(row.meta, row.uri, owners)})
+            for row in skills._entries(self._skills, skills._manifests(catalogue))
+        )
 
     def add(
         self,

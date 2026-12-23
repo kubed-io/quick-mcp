@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A plugin's `@${CLAUDE_PLUGIN_ROOT}/…` and `@${CLAUDE_SKILL_DIR}/…` lines in skill and command bodies are served with the file's text inlined, as Claude Code reads them.
+- Each plugin skill names its plugin in `_meta["io.kubed/skill"]` on its `resources/list` row and Skills entry.
 - An agent's `skills:` can name another plugin's skill as `<plugin>:<skill>`, resolved among the plugins each view admits.
 
 ### Fixed
