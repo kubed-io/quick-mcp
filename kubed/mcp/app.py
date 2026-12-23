@@ -196,6 +196,18 @@ def _with_teardown(
     return run
 
 
+def _installed(distribution: str | None) -> str | None:
+    """The installed version of ``distribution``; None when it is None or missing."""
+    if distribution is None:
+        return None
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(distribution) or None
+    except PackageNotFoundError:
+        return None
+
+
 def _refuse_serving_options(
     config: BaseModel,
     server: ServerSettings,
@@ -307,7 +319,9 @@ class QuickMCP:
 
     ``distribution`` names the installed distribution the server describes itself from
     (its version, summary, license and repository); None describes none.
-    ``mcp.distribution`` reads it back.
+    ``mcp.distribution`` reads it back. The server's version is ``version=`` when
+    given, else that distribution's, else ``0.0.0``: ``initialize``, ``/health`` and
+    the OpenAPI document all name it.
 
     ``sections`` are the config classes the server takes, each stamped with ``@config``,
     beside the built-in ``server``, ``telemetry``, ``delivery``, ``logging``,
@@ -406,8 +420,9 @@ class QuickMCP:
         self._openapi_servers: list[dict[str, Any]] = []
         self._distribution = distribution
         self._schema = loaded_config.schema
-        # Whether the server named its own version, which the document then shows.
-        self._versioned = fastmcp_options.get("version") is not None
+        # One version for initialize, /health and the document, never FastMCP's own.
+        if not fastmcp_options.get("version"):
+            fastmcp_options["version"] = _installed(distribution) or "0.0.0"
         # Before the components register, so a route they declare is recorded.
         self._routes = _Routes()
         self._container = Container()

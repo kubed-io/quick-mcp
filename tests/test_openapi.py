@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
 from typing import Any
 from unittest.mock import patch
 
@@ -13,10 +14,12 @@ from fastmcp.server.auth.providers.jwt import (
     RSAKeyPair,
     StaticTokenVerifier,
 )
+from gateway_server import over_http
 from openapi_spec_validator import validate
 from pydantic import BaseModel, computed_field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.testclient import TestClient
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.openapi import OpenAPI, tool
@@ -408,8 +411,6 @@ async def test_info_comes_from_the_distribution():
 
 async def test_the_version_falls_back_to_the_distribution():
     doc = await built(QuickMCP("t", environ={}, distribution="kubed-mcp"))
-    from importlib.metadata import version
-
     assert doc["info"]["version"] == version("kubed-mcp")
 
 
@@ -537,6 +538,24 @@ async def test_a_version_equal_to_fastmcps_own_is_the_servers():
     assert (await built(unversioned))["info"]["version"] != fastmcp.__version__
     unset = QuickMCP("t", environ={}, version=None, distribution="kubed-mcp")
     assert (await built(unset))["info"]["version"] == (await built(unversioned))["info"]["version"]
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({"version": "1.2.3"}, "1.2.3"),
+        ({"distribution": "kubed-mcp"}, version("kubed-mcp")),
+        ({"distribution": "no-such-distribution"}, "0.0.0"),
+        ({}, "0.0.0"),
+    ],
+)
+async def test_initialize_health_and_the_document_name_one_version(options, expected):
+    mcp = QuickMCP("t", environ={}, **options)
+    async with over_http(mcp, mode="legacy") as client:
+        assert client.initialize_result.server_info.version == expected
+    with TestClient(mcp.server.http_app()) as client:
+        assert client.get("/health").json()["version"] == expected
+    assert (await built(mcp))["info"]["version"] == expected
 
 
 async def test_a_callers_change_to_the_document_is_not_served():

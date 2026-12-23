@@ -575,15 +575,17 @@ def test_a_component_may_set_its_name_per_instance() -> None:
 
 
 def test_health_reads_the_version_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    from kubed.mcp import openapi
+    import importlib.metadata
 
     calls = []
-    real = openapi._about
-    monkeypatch.setattr(openapi, "_about", lambda d: calls.append(1) or real(d))
-    with TestClient(_server().server.http_app()) as client:
+    real = importlib.metadata.version
+    monkeypatch.setattr(
+        importlib.metadata, "version", lambda d: calls.append(d) or real(d)
+    )
+    with TestClient(_server(distribution="kubed-mcp").server.http_app()) as client:
         for _ in range(3):
             client.get("/health")
-    assert len(calls) <= 1
+    assert calls.count("kubed-mcp") == 1
 
 
 async def test_the_store_reports_its_engine_and_prefix() -> None:  # HLT-10
