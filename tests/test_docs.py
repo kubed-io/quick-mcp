@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -84,7 +85,8 @@ async def test_configuration_lists_every_item_at_any_depth():
 async def test_endpoints_lists_each_route_with_a_curl_line():
     text = await page("Endpoints.md")
     assert "## PUT /flows/{name}" in text
-    assert 'curl -X PUT "$URL/flows/{name}" --json \'{"name":"string"}\'' in text
+    # Flow's name has no value to send, so the line sends no body (#232)
+    assert 'curl -X PUT "$URL/flows/string"\n' in text
     assert "| 404 | No such flow. |" in text
     assert text.index("## Schemas") < text.index("### Flow")
     assert "Authorization" not in text  # no auth on this server
@@ -439,3 +441,188 @@ async def test_tools_expand_a_model_argument_into_its_fields():
     assert "| `stores[].path` (`Local`) |" in text
     # one model names no member
     assert "| `target.css` (" not in text
+
+
+# -- curl lines that run (#232)
+
+import re  # noqa: E402
+import shlex  # noqa: E402
+from typing import Literal  # noqa: E402
+
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier  # noqa: E402
+from pydantic import BaseModel, ConfigDict  # noqa: E402
+from pydantic import Field as Described  # noqa: E402
+from starlette.requests import Request  # noqa: E402
+from starlette.responses import JSONResponse  # noqa: E402
+from starlette.testclient import TestClient  # noqa: E402
+
+from kubed.mcp.openapi import Param  # noqa: E402
+
+
+class Job(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"name": "nightly", "every": 5}]}
+    )
+
+    name: str
+    every: int = 1
+
+
+class Step(BaseModel):
+    kind: Literal["shell"]
+    run: str = Described(examples=["echo 'done'"])
+
+
+class Task(BaseModel):
+    version: Literal["1"]
+    level: Literal["low", "high"]
+    name: str = Described(examples=["build"])
+    step: Step
+    note: str | None = None
+
+
+def jobs_server(environ=None, auth=None) -> QuickMCP:
+    mcp = QuickMCP("jobs", environ=environ or {}, distribution=None)
+    mcp.auth = auth
+
+    @mcp.route("POST", "/jobs", body=Job, response=Job)
+    async def add_job(request: Request) -> JSONResponse:
+        """Add a job."""
+        return JSONResponse(Job.model_validate(await request.json()).model_dump())
+
+    @mcp.route(
+        "POST",
+        "/tasks/{task_id:int}/{slot}",
+        body=Task,
+        parameters=[
+            Param(
+                "mode",
+                schema={"type": "string", "enum": ["dry", "real"]},
+                required=True,
+            ),
+            Param(
+                "Trace",
+                in_="header",
+                schema={"type": "string", "default": "on"},
+                required=True,
+            ),
+        ],
+    )
+    async def run_task(request: Request) -> JSONResponse:
+        """Run a task."""
+        task = Task.model_validate(await request.json())
+        return JSONResponse(
+            {
+                "task": task.model_dump(exclude_none=True),
+                "path": dict(request.path_params),
+                "mode": request.query_params["mode"],
+                "trace": request.headers["trace"],
+            }
+        )
+
+    return mcp
+
+
+def curl_line(text: str, heading: str) -> str:
+    section = text[text.index(f"## {heading}\n") :]
+    return next(line for line in section.splitlines() if line.startswith("curl "))
+
+
+def sent(client: TestClient, text: str, heading: str):
+    """The request the page's curl line under ``heading`` makes, sent to ``client``."""
+    url = re.search(r"^export URL=(\S+)$", text, re.M)[1]
+    line = curl_line(text, heading).replace("$URL", url)
+    words = shlex.split(line)
+    assert words[:2] == ["curl", "-X"]
+    flags = dict(zip(words[4::2], words[5::2], strict=True))
+    headers = dict(
+        words[i + 1].split(": ", 1) for i, w in enumerate(words) if w == "-H"
+    )
+    body = flags.get("--json")
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    return client.request(words[2], words[3], headers=headers, content=body)
+
+
+async def test_the_endpoints_page_opens_by_setting_url():
+    text = await page("Endpoints.md")
+    assert text.split("\n", 2)[2].startswith(
+        "# Endpoints\n\n```sh\nexport URL=http://localhost:8000\n```\n"
+    )
+    assert "TOKEN" not in text  # no route needs auth
+
+
+async def test_url_is_the_servers_port_and_its_first_relative_server_url():
+    mcp = jobs_server(environ={"PORT": "9000"})
+    mcp.openapi_servers(
+        [
+            {"url": "https://example.com/v1"},
+            {"url": "//example.com/v2"},
+            {"url": "/api/"},
+            {"url": "/other"},
+        ]
+    )
+    assert "\nexport URL=http://localhost:9000/api\n" in await page("Endpoints.md", mcp)
+
+
+async def test_token_is_set_only_when_a_route_needs_auth():
+    verifier = StaticTokenVerifier(tokens={"t": {"client_id": "c", "scopes": []}})
+    text = await page("Endpoints.md", jobs_server(auth=verifier))
+    assert "\nexport URL=http://localhost:8000\nexport TOKEN=" in text
+    assert '-H "Authorization: Bearer $TOKEN"' in curl_line(text, "POST /jobs")
+    opened = QuickMCP("open", environ={}, distribution=None)
+    opened.auth = verifier
+    opened.route("GET", "/ping", public=True)(lambda request: JSONResponse({}))
+    assert "TOKEN" not in await page("Endpoints.md", opened)
+
+
+async def test_a_body_is_the_models_example_or_each_required_fields_value():
+    text = await page("Endpoints.md", jobs_server())
+    assert curl_line(text, "POST /jobs") == (
+        'curl -X POST "$URL/jobs" --json \'{"every":5,"name":"nightly"}\''
+    )
+    # const, first enum value, first example, a nested model's own; never `note`;
+    # a quote in a value closes and reopens the single-quoted word
+    assert curl_line(text, "POST /tasks/{task_id}/{slot}").endswith(
+        r"""--json '{"version":"1","level":"low","name":"build","""
+        r""""step":{"kind":"shell","run":"echo '\''done'\''"}}'"""
+    )
+
+
+async def test_a_body_with_a_required_field_without_a_value_is_left_out():
+    text = await page("Endpoints.md")
+    assert curl_line(text, "PUT /flows/{name}") == 'curl -X PUT "$URL/flows/string"'
+    assert "--json" not in text
+
+
+async def test_path_parameters_are_filled_never_left_for_curl_to_glob():
+    text = await page("Endpoints.md", jobs_server())
+    line = curl_line(text, "POST /tasks/{task_id}/{slot}")
+    assert line.startswith(
+        'curl -X POST "$URL/tasks/0/string?mode=dry" -H "Trace: on" --json '
+    )
+    for line in text.splitlines():
+        if line.startswith("curl "):
+            assert "{" not in line.split("--json")[0], line
+
+
+def test_each_written_line_is_accepted_by_its_server():
+    mcp = jobs_server()
+    text = asyncio.run(page("Endpoints.md", mcp))
+    with TestClient(mcp.server.http_app()) as client:
+        job = sent(client, text, "POST /jobs")
+        assert job.status_code == 200, job.text
+        assert job.json() == {"name": "nightly", "every": 5}
+        task = sent(client, text, "POST /tasks/{task_id}/{slot}")
+        assert task.status_code == 200, task.text
+        assert task.json() == {
+            "task": {
+                "version": "1",
+                "level": "low",
+                "name": "build",
+                "step": {"kind": "shell", "run": "echo 'done'"},
+            },
+            "path": {"task_id": 0, "slot": "string"},
+            "mode": "dry",
+            "trace": "on",
+        }
