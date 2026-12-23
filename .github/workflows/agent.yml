@@ -458,6 +458,17 @@ jobs:
         # what `base` gained since the checkout's pin
         submodule_base: ${{ env.TURN_BASE }}
 
+    # a token that may mark the pull request ready, minted only when a built plan asks for it:
+    # GitHub refuses the marking to a token that cannot write contents beside pull requests
+    - id: mark
+      if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+
     # the plan is built: the pull request of `ref` leaves draft, after the last commit is on it
     # (PROC-75). Only the build task's `ready` says so; a plan that is ready waits as a draft.
     # With no title git/pr opens nothing
@@ -465,7 +476,7 @@ jobs:
       if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
       uses: kubed-io/actions/git/pr@main
       with:
-        token: ${{ steps.fresh.outputs.token || steps.app.outputs.token }}
+        token: ${{ steps.mark.outputs.token }}
         branch: ${{ env.TURN_REF }}
         base: ${{ env.TURN_BASE }}
         draft: false
