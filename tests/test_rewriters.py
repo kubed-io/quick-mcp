@@ -415,6 +415,11 @@ def site(kind="skill", path="skills/writing/SKILL.md", admitted=(KIT,), skills=F
         ("Use kit:writing.", "Use skill://kit/writing/SKILL.md."),
         ("(kit:writing)", "(skill://kit/writing/SKILL.md)"),
         ("`kit:writing-tools`", "`skill://kit/writing-tools/SKILL.md`"),
+        ("kit:writing/refs/a.md", "skill://kit/writing/refs/a.md"),
+        ("See kit:writing/refs/a.md.", "See skill://kit/writing/refs/a.md."),
+        ("[a](kit:writing/refs/a.md)", "[a](skill://kit/writing/refs/a.md)"),
+        ("kit:writing-tools/x.json#k", "skill://kit/writing-tools/x.json#k"),
+        ("kit:writing/SKILL.md", "skill://kit/writing/SKILL.md"),
     ],
 )
 def test_local_forms_become_addresses(text, expected):
@@ -431,8 +436,16 @@ def test_local_forms_become_addresses(text, expected):
         "https://kit:writing",
         "a/kit:writing",
         "kit:writing.md",
-        "kit:writing/x",
         "kit:writing:x",
+        "kit:writing/",
+        "kit:writing/refs/",
+        "kit:writing/../x.md",
+        "kit:writing/.hidden",
+        "kit:writing/refs/a.md:3",
+        "kit:missing/x.md",
+        "other:writing/x.md",
+        "/kit:writing/x.md",
+        "https://kit:writing/x.md",
         "${input:topic}",
         "#tool:x",
         "kit:missing",
@@ -506,3 +519,40 @@ async def test_a_server_serves_its_plugin_in_mcp_form(tmp_path):
     async with Client(mcp.server) as client:
         rendered = await client.get_prompt("read")
     assert rendered.messages[0].content.text == f"Read {GUIDE} and {ENTRY}.\n"
+
+
+# The deep form, ``<plugin>:<skill>/<path>``: a file of another plugin's skill.
+MODELING = {
+    "skills/uml/SKILL.md": skill("uml"),
+    "skills/uml/references/use-case.md": "# Use cases\n",
+}
+DRAWIO = {
+    "skills/style/SKILL.md": skill("style")
+    + "\nRead [use cases](modeling:uml/references/use-case.md) first.\n",
+}
+
+
+async def test_a_deep_link_is_served_as_the_files_address(tmp_path):
+    mcp = served(
+        (write(tmp_path / "modeling", MODELING), "modeling"),
+        (write(tmp_path / "drawio", DRAWIO), "drawio"),
+    )
+    mcp.add_rewriter(to_mcp_form)
+    async with Client(mcp.server) as client:
+        text = (await client.read_resource("skill://drawio/style/SKILL.md"))[0].text
+        address = "skill://modeling/uml/references/use-case.md"
+        linked = (await client.read_resource(address))[0].text
+    assert f"[use cases]({address})" in text
+    assert linked == "# Use cases\n"
+
+
+async def test_a_deep_link_to_a_plugin_the_view_leaves_out_stays(tmp_path):
+    mcp = served(
+        (write(tmp_path / "modeling", MODELING), "modeling"),
+        (write(tmp_path / "drawio", DRAWIO), "drawio"),
+    )
+    mcp.plugin_view(lambda: View("solo", lambda plugin: plugin.name == "drawio"))
+    mcp.add_rewriter(to_mcp_form)
+    async with Client(mcp.server) as client:
+        text = (await client.read_resource("skill://drawio/style/SKILL.md"))[0].text
+    assert "[use cases](modeling:uml/references/use-case.md)" in text

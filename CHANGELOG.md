@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `to_mcp_form` serves a link to another plugin's skill file, `<plugin>:<skill>/<path>`, as that file's `skill://` address.
+
 ### Fixed
 
 - `initialize` reports the server's version, the one `/health` and the OpenAPI document give, never FastMCP's.
