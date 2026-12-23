@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The CLI explains when a command belongs before the flags and reports sections missing `extra="forbid"` on one line.
+
 ## [0.15.1] - 2026-12-19
 
 ## [0.15.0] - 2026-12-17

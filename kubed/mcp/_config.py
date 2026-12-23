@@ -52,6 +52,10 @@ class ConfigError(ValueError):
     """A config that did not load: the message names each path and its source."""
 
 
+class _LooseSection(TypeError):
+    """A section accepts unknown keys. The CLI can report this without a traceback."""
+
+
 # The stamp ``config`` leaves on a class. A dunder name, so pydantic leaves it alone,
 # and read from the class's own ``vars()``, so a subclass never inherits a key.
 _STAMP = "__kubed_config_key__"
@@ -508,7 +512,7 @@ def _check_strict(
                 "unknown keys: use a model with named fields"
             )
         if cls.model_config.get("extra") != "forbid":
-            raise TypeError(
+            raise _LooseSection(
                 f"{cls.__qualname__} at {path} allows unknown keys: "
                 "give it model_config = ConfigDict(extra='forbid')"
             )
@@ -1311,10 +1315,7 @@ class _Parser(argparse.ArgumentParser):
         raise _ArgvError(message)
 
 
-_POSITIONAL = (
-    "  the arguments (arg): no item takes a positional argument, got {}; "
-    "a server passes argv=sys.argv[1:]"
-)
+_POSITIONAL = "  the arguments (arg): no item takes a positional argument, got {}; {}"
 
 
 def _flag_in(token: str) -> str | None:
@@ -1327,7 +1328,9 @@ def _flag_in(token: str) -> str | None:
 
 
 def _read_argv(
-    items: Sequence[_Item], argv: Sequence[str]
+    items: Sequence[_Item],
+    argv: Sequence[str],
+    commands: AbstractSet[str] = frozenset(),
 ) -> tuple[dict[int, str], str | None, list[str], bool]:
     """Parse ``argv`` into each item's raw flag value, by item index.
 
@@ -1365,6 +1368,7 @@ def _read_argv(
     }
     errors: list[str] = []
     positionals = len(after)
+    hint = "a server passes argv=sys.argv[1:]"
     at = 0
     while at < len(extras):
         token = extras[at]
@@ -1372,6 +1376,10 @@ def _read_argv(
         flag = _flag_in(token)
         if flag is None:
             positionals += 1
+            # Only registered command names can be shown, never a flag's value or
+            # anything after --. Both have already been set aside.
+            if token in commands:
+                hint = f"{token} is a command. Put it first, before the flags"
             continue
         errors.append(
             f"  the arguments ({Source('arg', flag)}): no item takes this flag"
@@ -1379,7 +1387,7 @@ def _read_argv(
         if "=" not in token and at < len(extras) and _flag_in(extras[at]) is None:
             at += 1  # its value, never shown
     if positionals:
-        errors.append(_POSITIONAL.format(positionals))
+        errors.append(_POSITIONAL.format(positionals, hint))
     return values, found.get("config_file"), errors, False
 
 
@@ -1824,6 +1832,7 @@ def _load(
     argv: Sequence[str] | None = None,
     environ: Mapping[str, str] | None = None,
     hooks: Mapping[str, Callable[[Config], BaseModel]] | None = None,
+    commands: AbstractSet[str] = frozenset(),
 ) -> _Loaded:
     """Compose the sections and load one config.
 
@@ -1905,7 +1914,7 @@ def _load(
         path: str | None = None
         failed = False
         if argv is not None:
-            flags, path, lines, failed = _read_argv(read, argv)
+            flags, path, lines, failed = _read_argv(read, argv, commands)
         if not failed:
             if _blank(path):
                 path = environ.get(_RESERVED["env"])
@@ -2018,6 +2027,27 @@ def load_config(
     reads no source again. Two ``HealthComponent`` instances in ``components=`` are a
     ``ValueError``.
     """
+    return _load_config(
+        sections=sections,
+        components=components,
+        argv=argv,
+        environ=environ,
+        config=config,
+        hooks=hooks,
+    )
+
+
+def _load_config(
+    *,
+    sections: Iterable[type[BaseModel]],
+    components: Iterable[Component],
+    argv: Sequence[str] | None,
+    environ: Mapping[str, str] | None,
+    hooks: Mapping[str, Callable[[Config], BaseModel]] | None,
+    config: Mapping[str, Any] | BaseModel | Iterable[BaseModel] | None = None,
+    commands: AbstractSet[str] = frozenset(),
+) -> LoadedConfig:
+    """Only the CLI knows which command names can explain a stray positional."""
     checked = _components(components)
     if checked:
         # Imported only here: the probes need anyio, which a bare load must not load.
@@ -2035,6 +2065,7 @@ def load_config(
         argv=argv,
         environ=environ,
         hooks=hooks,
+        commands=commands,
     )
     return LoadedConfig(loaded, checked)
 
