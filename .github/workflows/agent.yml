@@ -1,20 +1,19 @@
 name: 🤖 Agent
 
-run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.event.client_payload.agent }}${{ (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '' }}${{ (inputs.turn || github.event.client_payload.turn) && format(' turn {0}', inputs.turn || github.event.client_payload.turn) || '' }} · ${{ inputs.concurrency || github.event.client_payload.concurrency || format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '')  }}
+run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.event.client_payload.agent }}${{ (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '' }}${{ (inputs.turn || github.event.client_payload.turn) && format(' turn {0}', inputs.turn || github.event.client_payload.turn) || '' }} · ${{ format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
 
 # quick-mcp's own agent workflow, adapted from the example in kubed-io/github. That repository is
-# private and reads its secrets from a secret manager; this one is public, so the App's key
-# comes from the organisation's secrets and variables instead. The turn of any
-# agent, on the claude runner, as visible steps, each one a tool action of kubed-io/actions. The
-# order of the steps is this file's; an action only does its one task. `settings` and `output` go to
-# issue-agent as they arrive, so where they are kept is the caller's to say. It routes nothing;
-# n8n decides which agent runs and when, and what an agent answers is this workflow's outputs,
-# for a caller. The last step always runs and sends the turn's output to n8n. The run name
-# carries the agent's address, for n8n's backstop to read.
+# private and reads its secrets from a secret manager; this one is public, so the App's key comes
+# from the organisation's secrets and variables instead. The turn of any agent, on the claude
+# runner, as visible steps, each one a tool action of kubed-io/actions. The order of the steps is
+# this file's; an action only does its one task. The agent's settings and the output's schema are
+# found by name in the runner's kubed-runner plugin. It routes nothing; n8n decides which agent runs
+# and when, and what an agent answers is this workflow's outputs, for a caller. The last step always
+# runs and sends the turn's output to n8n. The run name carries the agent's address, for n8n's
+# backstop to read.
 #
-# n8n sends the `agent` dispatch, {agent, prompt, number, context, ref, settings, output,
-# concurrency, turn}; the turn is an opaque id the report sends back, so n8n knows which run
-# an answer is of.
+# n8n sends the `agent` dispatch, {agent, prompt, number, ref, output, turn}; the turn is an
+# opaque id the report sends back, so n8n knows which run an answer is of.
 # The same inputs run it by hand (workflow_dispatch) or from another workflow (workflow_call).
 #
 # The gate names ids, not variables: a job's `if` is decided before any runner, so only
@@ -49,10 +48,6 @@ on:
         description: The turn's words
         type: string
         required: true
-      context:
-        description: The session key to resume; empty for the agent's own
-        type: string
-        default: ""
       number:
         description: The issue or PR the turn is about; empty for none
         type: string
@@ -61,16 +56,8 @@ on:
         description: The branch, tag or sha to check out; empty for the event's own
         type: string
         default: ""
-      settings:
-        description: Claude Code settings for the turn, as issue-agent takes them; empty for none
-        type: string
-        default: ""
       output:
-        description: The answer's schema, as issue-agent takes it; empty for none
-        type: string
-        default: ""
-      concurrency:
-        description: The line to wait in; empty for the agent and this repository
+        description: The answer's schema, by name from kubed-runner's tasks/, or a path; empty for none
         type: string
         default: ""
       turn:
@@ -110,7 +97,7 @@ jobs:
     # one line per agent and thread: a task for a busy one waits its turn. A queue, so no
     # cancel-in-progress
     concurrency:
-      group: agent-${{ inputs.concurrency || github.event.client_payload.concurrency || format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
+      group: agent-${{ format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
       queue: max
     # past the App token's hour: the answer is posted on a token minted after the turn
     timeout-minutes: 120
@@ -137,15 +124,31 @@ jobs:
         persist-credentials: false
         submodules: true
 
-    # GitHub's names are case-insensitive: one agent has one address however it was typed
-    - name: Address
+    # GitHub's names are case-insensitive: one agent has one address however it was typed. The
+    # session, the settings and the schema follow from the agent, the thread and the output
+    - name: Address, settings and schema
       id: address
       shell: bash
       env:
         AGENT: ${{ inputs.agent || github.event.client_payload.agent }}
+        OUTPUT: ${{ inputs.output || github.event.client_payload.output }}
       run: |
         address="${GITHUB_REPOSITORY##*/}/${AGENT}${TURN_NUMBER:+-${TURN_NUMBER}}"
         echo "address=${address,,}" >> "$GITHUB_OUTPUT"
+        # one session per agent and thread, resumed by each of its turns
+        echo "session=${AGENT}${TURN_NUMBER:+-${TURN_NUMBER}}" >> "$GITHUB_OUTPUT"
+        # the agent's settings and the answer's schema are the runner's kubed-runner plugin's
+        runner="${CLAUDE_KUBED_RUNNER:?the runner image sets CLAUDE_KUBED_RUNNER}"
+        settings="$runner/settings/${AGENT,,}.json"
+        case "$OUTPUT" in
+          ''|/*) schema="$OUTPUT" ;;
+          *) schema="$runner/tasks/$OUTPUT.json" ;;
+        esac
+        for f in "$settings" $schema; do
+          [ -f "$f" ] || { echo "::error::$f is not on this runner"; exit 1; }
+        done
+        echo "settings=$settings" >> "$GITHUB_OUTPUT"
+        echo "schema=$schema" >> "$GITHUB_OUTPUT"
 
     # the thread's token: what it posts wakes workflows. The turn keeps the job's own
     - id: app
@@ -195,11 +198,11 @@ jobs:
         # 0, not empty, for no number: empty would fall back to a calling event's issue or PR
         number: ${{ env.TURN_NUMBER || '0' }}
         comment_id: ${{ steps.comment.outputs.comment_id }}
-        settings: ${{ inputs.settings || github.event.client_payload.settings }}
-        schema: ${{ inputs.output || github.event.client_payload.output }}
+        settings: ${{ steps.address.outputs.settings }}
+        schema: ${{ steps.address.outputs.schema }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
         prompt_when: always
-        session_key: ${{ inputs.context || github.event.client_payload.context }}
+        session_key: ${{ steps.address.outputs.session }}
         trusted: ${{ steps.bot.outputs.trusted }}
         live_messages: "true"
         # the live record is keyed by the address, <repository>/<agent>-<number>, which the push
@@ -234,7 +237,7 @@ jobs:
         agent: ${{ inputs.agent || github.event.client_payload.agent }}
         number: ${{ env.TURN_NUMBER }}
         address: ${{ steps.address.outputs.address }}
-        context: ${{ inputs.context || github.event.client_payload.context }}
+        context: ${{ steps.address.outputs.session }}
         turn: ${{ inputs.turn || github.event.client_payload.turn }}
         conclusion: ${{ steps.run.outputs.conclusion }}
         outcome: ${{ steps.run.outcome }}
