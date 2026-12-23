@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -12,9 +13,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Annotated, Any
 
 import pytest
-from pydantic import SecretStr
+from pydantic import AliasChoices, BaseModel, RootModel, SecretStr, create_model
+from typing_extensions import TypedDict
 
 from kubed.mcp import (
     Cli,
@@ -28,6 +31,7 @@ from kubed.mcp import (
     Refused,
     config,
     config_schema,
+    load_config,
 )
 from kubed.mcp.cli import Invocation
 
@@ -673,6 +677,151 @@ def test_version_after_the_command_word_is_the_commands(capsys):
 
 
 # -- the real entrypoint, in a process of its own -----------------------------
+
+# -- diagnostics: a misplaced command word, and a section the config refuses
+
+
+@config("grid")
+class Flagged(Config):
+    url: str = Field("", arg="--grid-url")
+
+
+def _unbuilt(loaded: LoadedConfig) -> QuickMCP:
+    pytest.fail("the server should not be built")
+
+
+def _diagnosing(**options) -> Cli:
+    return Cli("grid", build=_unbuilt, **options)
+
+
+@pytest.mark.parametrize("name", ["check", "inspect"])
+def test_a_misplaced_command_names_the_command_but_no_values(name, capsys):
+    run = _diagnosing(
+        sections=[Flagged],
+        commands={"inspect": Command(lambda inv: 0, "load", "inspect the grid")},
+    )
+    assert run(["--grid-url", "private-value", name], {}) == 2
+    assert capsys.readouterr().err == (
+        "grid: the config did not load:\n"
+        "  the arguments (arg): no item takes a positional argument, got 1; "
+        f"{name} is a command: put it first\n"
+    )
+
+
+def test_a_command_word_can_still_be_a_flag_value(capsys):
+    assert _diagnosing(sections=[Flagged])(["check", "--grid-url", "schema"], {}) == 0
+    assert 'grid.url="schema"' in capsys.readouterr().out
+
+
+def test_the_library_keeps_its_argv_hint_for_a_positional():
+    with pytest.raises(ConfigError) as error:
+        load_config(sections=[Flagged], argv=["--grid-url", "x", "check"], environ={})
+    assert "argv=sys.argv[1:]" in str(error.value)
+    assert "check" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--grid-url", "check", "private-value"],
+        ["--unknown", "check", "private-value"],
+        ["--", "check", "private-value"],
+    ],
+)
+def test_values_and_tokens_after_double_dash_are_never_commands(argv, capsys):
+    assert _diagnosing(sections=[Flagged])(argv, {}) == 2
+    err = capsys.readouterr().err
+    assert "positional argument" in err
+    assert "check" not in err
+    assert "private-value" not in err
+
+
+@dataclasses.dataclass
+class Point:
+    x: int = 0
+
+
+class Typed(TypedDict):
+    x: int
+
+
+class Pod(Config):
+    host: str = Field("", env="POD_HOST")
+
+
+class Named(Config):
+    url: str = Field("", env="GRID_URL")
+
+
+@config("grid")
+class Hosts(RootModel[list[str]]):
+    pass
+
+
+@config("grid")
+class Unresolved(Config):
+    later: NeverDefined | None = None  # noqa: F821
+
+
+class Unstamped(Config):
+    url: str = ""
+
+
+def _section(base: type[BaseModel] = Config, **fields: Any) -> type[BaseModel]:
+    return config("grid")(create_model("GridSection", __base__=base, **fields))
+
+
+# Every refusal the config makes while it composes the sections, one of each kind.
+REFUSED = {
+    "loose": lambda: _section(BaseModel, url=(str, "")),
+    "root model": lambda: Hosts,
+    "dataclass": lambda: _section(point=(Point | None, None)),
+    "typed dict": lambda: _section(value=(Typed | None, None)),
+    "unresolved": lambda: Unresolved,
+    "not secret": lambda: _section(token=(str, Field("", sensitive=True))),
+    "drops a name": lambda: _section(Named, url=(str, "")),
+    "alias": lambda: _section(
+        url=(str, Field("", env="GRID_URL", validation_alias=AliasChoices("a", "b")))
+    ),
+    "inside": lambda: _section(urls=(list[Annotated[str, Field(env="GRID_URL")]], [])),
+    "not a flag": lambda: _section(url=(str, Field("", arg="grid-url"))),
+    "not an env": lambda: _section(url=(str, Field("", env="A=B"))),
+    "held": lambda: _section(pods=(list[Pod], [])),
+    "unstamped": lambda: Unstamped,
+    "instance": lambda: Flagged(),
+}
+
+
+@pytest.mark.parametrize("kind", REFUSED)
+def test_every_refused_section_is_a_type_error_for_the_library(kind):
+    sections = [REFUSED[kind]()]
+    with pytest.raises(TypeError) as schema:
+        config_schema(*sections)
+    with pytest.raises(TypeError) as loaded:
+        load_config(sections=sections, environ={})
+    assert str(schema.value) == str(loaded.value)
+    assert "\n" not in str(loaded.value)
+
+
+@pytest.mark.parametrize("words", [["--help"], ["schema"], ["check"], []])
+@pytest.mark.parametrize("kind", REFUSED)
+def test_every_refused_section_is_one_line_and_exit_2(kind, words, capsys):
+    sections = [REFUSED[kind]()]
+    with pytest.raises(TypeError) as refused:
+        load_config(sections=sections, environ={})
+    assert _diagnosing(sections=sections)(words, {}) == 2
+    out, err = capsys.readouterr()
+    assert (out, err) == ("", f"grid: {refused.value}\n")
+
+
+def test_a_commands_own_type_error_keeps_its_traceback(capsys):
+    def broken(inv):
+        raise TypeError("unexpected failure")
+
+    run = _diagnosing(commands={"broken": Command(broken, "compose", "")})
+    assert run(["broken"], {}) == 1
+    assert "Traceback" in capsys.readouterr().err
+
 
 CLI_SERVER = Path(__file__).with_name("cli_server.py")
 
