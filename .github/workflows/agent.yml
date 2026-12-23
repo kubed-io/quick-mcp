@@ -5,7 +5,7 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # quick-mcp's agent workflow: the one of kubed-io/github, the same in every repository the flow
 # runs in, changed only where this repository differs. That one is private and mints the App's
 # token from a secret manager; this one is public, so each mint reads the organisation's secrets
-# and variables, and the job needs no `id-token`. The wiki is a submodule here (`docs`, where the
+# and variables, and no job needs an `id-token`. The wiki is a submodule here (`docs`, where the
 # specs and the plans live), which the commit after the turn may commit inside.
 #
 # The turn of any agent, on the claude runner, as visible steps, each one a tool action of
@@ -38,10 +38,16 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # calls it by its full path at `@main`, not as `./.github/workflows/agent.yml`: the local form
 # from a branch's run is expected to be refused, as the group lists the file at `refs/heads/main`.
 #
-# A job that calls it through `workflow_call` must itself grant the read permissions (`contents`,
-# `issues`, `pull-requests`): a called workflow can only narrow its caller's permissions. A run
-# chained from a workflow that a `repository_dispatch` of another type started is skipped by the
-# gate, on purpose: the action must be `agent`.
+# A job that calls it through `workflow_call` must itself grant `contents` and `issues` to read,
+# and `pull-requests` to write, which the review's job asks for: a called workflow can only narrow
+# its caller's permissions. A run chained from a workflow that a `repository_dispatch` of another
+# type started is skipped by the gate, on purpose: the action must be `agent`.
+#
+# The steps are written once and run in one of two jobs, by the agent's name. `review` is the
+# review agent's: the same steps with a job token that may write pull requests, since a review is
+# posted with that token, as GitHub Actions and not as the App that wrote the code. Its settings
+# deny it a shell, and no step here writes that token to a file. Every other agent's turn is
+# `agent`'s, whose token only reads.
 #
 # `number` may arrive as a JSON number in a dispatch's payload; it reaches the action as the
 # text of that number, and an empty or 0 number means no thread.
@@ -85,19 +91,19 @@ on:
     outputs:
       output:
         description: The part of the structured output the schema asked for, as JSON
-        value: ${{ jobs.agent.outputs.output }}
+        value: ${{ jobs.agent.outputs.output || jobs.review.outputs.output }}
       reply:
         description: The agent's reply
-        value: ${{ jobs.agent.outputs.reply }}
+        value: ${{ jobs.agent.outputs.reply || jobs.review.outputs.reply }}
       session_id:
         description: The Claude session id
-        value: ${{ jobs.agent.outputs.session_id }}
+        value: ${{ jobs.agent.outputs.session_id || jobs.review.outputs.session_id }}
       conclusion:
         description: success or failure of the Claude run
-        value: ${{ jobs.agent.outputs.conclusion }}
+        value: ${{ jobs.agent.outputs.conclusion || jobs.review.outputs.conclusion }}
       address:
         description: The agent's address, `<repository>/<agent>[-<number>]`
-        value: ${{ jobs.agent.outputs.address }}
+        value: ${{ jobs.agent.outputs.address || jobs.review.outputs.address }}
 
 permissions: {}
 
@@ -107,12 +113,13 @@ jobs:
     name: Agent
     if: >-
       (github.event_name != 'repository_dispatch' || github.event.action == 'agent') &&
-      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427)
+      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427) &&
+      (inputs.agent || github.event.client_payload.agent) != 'review'
     runs-on: claude
     environment: claude
     # one line per agent and thread: a task for a busy one waits its turn. A queue, so no
     # cancel-in-progress
-    concurrency:
+    concurrency: &line
       group: agent-${{ format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
       queue: max
     # past the App token's hour: the answer is posted on a token minted after the turn
@@ -122,13 +129,13 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-    outputs:
+    outputs: &outputs
       output: ${{ steps.run.outputs.output }}
       reply: ${{ steps.run.outputs.reply }}
       session_id: ${{ steps.run.outputs.session_id }}
       conclusion: ${{ steps.run.outputs.conclusion }}
       address: ${{ steps.address.outputs.address }}
-    env:
+    env: &env
       # the thread, empty for none: a JSON number in a payload reaches here as its text, and 0 is
       # no thread
       TURN_NUMBER: ${{ (inputs.number || github.event.client_payload.number) != '0' && (inputs.number || github.event.client_payload.number) || '' }}
@@ -136,7 +143,12 @@ jobs:
       TURN_REF: ${{ inputs.ref || github.event.client_payload.ref }}
       # where that branch starts and its pull request goes; empty for no pull request
       TURN_BASE: ${{ inputs.base || github.event.client_payload.base }}
-    steps:
+      # `true` for the review agent's turn: it is about the pull request of `ref`, and its answer
+      # is the job's own
+      TURN_REVIEW: ${{ (inputs.agent || github.event.client_payload.agent) == 'review' }}
+      # above a review's answer, filled by issue-agent from the output the decider reads
+      VERDICT_HEADER: "**Verdict: {{ output.verdict }}**"
+    steps: &steps
     # a ref or a base is refused before anything uses it: each names a branch, never a commit or
     # anything git reads as more than a name. A base is of a ref, and is another branch
     - name: Ref
@@ -227,9 +239,11 @@ jobs:
 
     # git may fetch, in a private repository too, and never push: the job's own token, which only
     # reads. A credential helper and not the checkout's persisted header, which git would send
-    # beside the header git/commit sets, and GitHub refuses two
+    # beside the header git/commit sets, and GitHub refuses two. The review's job token writes
+    # pull requests, so it is never put in this file, which the checkout's config names
     - name: Read-only git
       id: git
+      if: env.TURN_REVIEW != 'true'
       shell: bash
       env:
         TOKEN: ${{ github.token }}
@@ -344,6 +358,16 @@ jobs:
         title: ${{ steps.ask.outputs.title }}
         body: "${{ env.TURN_NUMBER && format('Closes #{0}', env.TURN_NUMBER) || '' }}"
 
+    # a review is of the pull request of `ref`, where its comment, its turn and its answer go.
+    # With none there is nothing to review, and the turn stops before Claude starts
+    - name: No pull request to review
+      id: unreviewable
+      if: env.TURN_REVIEW == 'true' && steps.pr.outputs.number == ''
+      shell: bash
+      run: |
+        echo "::error::a review is of the pull request of ref, and none is open from '${TURN_REF}' into '${TURN_BASE}'"
+        exit 1
+
     # n8n's dispatch is the App's: Claude starts only for an allowed bot, by id (how issue-agent
     # trusts one) and by login (how Claude Code allows one)
     - name: Trusted senders
@@ -366,12 +390,16 @@ jobs:
             core.setFailed(`${login} could not be read: ${err.message}`);
           }
 
+    # the turn's comment, on the thread `number` names and the App's. A review's is on the pull
+    # request and the job's own, GitHub Actions'. n8n moves a live comment by posting it again as
+    # the App, so that one is never live
     - id: comment
-      if: env.TURN_NUMBER != ''
+      if: env.TURN_NUMBER != '' || env.TURN_REVIEW == 'true'
       uses: kubed-io/actions/comment/start@main
       with:
-        github_token: ${{ steps.app.outputs.token }}
-        number: ${{ env.TURN_NUMBER }}
+        github_token: ${{ env.TURN_REVIEW == 'true' && github.token || steps.app.outputs.token }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
+        live: ${{ env.TURN_REVIEW != 'true' }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
 
     # the dispatched prompt is always the turn, never dropped for something new in the thread
@@ -380,7 +408,7 @@ jobs:
       with:
         github_token: ${{ steps.app.outputs.token }}
         # 0, not empty, for no number: empty would fall back to a calling event's issue or PR
-        number: ${{ env.TURN_NUMBER || '0' }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER || '0' }}
         comment_id: ${{ steps.comment.outputs.comment_id }}
         settings: ${{ steps.address.outputs.settings }}
         schema: ${{ steps.address.outputs.schema }}
@@ -394,6 +422,10 @@ jobs:
         lane: ${{ inputs.agent || github.event.client_payload.agent }}
         # how the branch stands against its base is worked out before the turn (TURN-38)
         base: ${{ env.TURN_BASE }}
+        # a review says its verdict first, and answers no review thread: its line comments are
+        # in its output, for comment/end
+        header: ${{ env.TURN_REVIEW == 'true' && env.VERDICT_HEADER || '' }}
+        threads: ${{ env.TURN_REVIEW != 'true' }}
         model: ${{ vars.AGENT_MODEL }}
         max_turns: ${{ vars.AGENT_MAX_TURNS }}
 
@@ -413,8 +445,9 @@ jobs:
     - if: always() && steps.comment.outputs.comment_id != ''
       uses: kubed-io/actions/comment/end@main
       with:
-        github_token: ${{ steps.fresh.outputs.token || steps.app.outputs.token }}
-        number: ${{ env.TURN_NUMBER }}
+        # a review is posted with the job's own token, which lasts the job
+        github_token: ${{ env.TURN_REVIEW == 'true' && github.token || steps.fresh.outputs.token || steps.app.outputs.token }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
         comment_id: ${{ steps.run.outputs.comment_id }}
         # the output's line comments: with any, the answer is one review with them under it, on
         # the commit the turn ended at; with none, the comment as ever
@@ -500,3 +533,26 @@ jobs:
         session_id: ${{ steps.run.outputs.session_id }}
         comment_id: ${{ steps.run.outputs.comment_id }}
         structured_file: ${{ steps.run.outputs.structured_file }}
+        # the pull request of `ref`, and the commit the turn left on it, or else the head it read
+        # or its arrange steps left
+        pr: ${{ steps.pr.outputs.number }}
+        sha: ${{ steps.commit.outputs.sha || steps.run.outputs.reviewed_sha || steps.start.outputs.sha || steps.branch.outputs.sha }}
+
+  review:
+    name: Review
+    if: >-
+      (github.event_name != 'repository_dispatch' || github.event.action == 'agent') &&
+      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427) &&
+      (inputs.agent || github.event.client_payload.agent) == 'review'
+    runs-on: claude
+    environment: claude
+    concurrency: *line
+    timeout-minutes: 120
+    # pull requests alone: enough to post a review, and not to push, merge or set a status
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    outputs: *outputs
+    env: *env
+    steps: *steps
