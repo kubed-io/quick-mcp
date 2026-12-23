@@ -16,9 +16,10 @@ import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, urlsplit
 
+from ._builtins import ServerSettings
 from .generate import _first, _load_app, _settle, _Unusable
 
 if TYPE_CHECKING:
@@ -292,34 +293,65 @@ def _sample(schema: Any, components: dict[str, Any]) -> Any:
     return {}
 
 
+_NO_VALUE = object()
+
+
+def _example(
+    schema: Any, components: dict[str, Any], seen: frozenset[str] = frozenset()
+) -> Any:
+    """The value a curl line sends for ``schema``: its default, const, first enum
+    value or first example; for an object, each required field's; else ``_NO_VALUE``."""
+    ref = schema.get("$ref") if isinstance(schema, dict) else None
+    if ref in seen:
+        return _NO_VALUE
+    resolved = _resolve(schema, components)
+    if not isinstance(resolved, dict):
+        return _NO_VALUE
+    if "default" in resolved:
+        return resolved["default"]
+    if "const" in resolved:
+        return resolved["const"]
+    for key in ("enum", "examples"):
+        if resolved.get(key):
+            return resolved[key][0]
+    if isinstance(ref, str):
+        seen |= {ref}
+    for key in ("anyOf", "oneOf"):
+        for option in resolved.get(key) or []:
+            if isinstance(option, dict) and option.get("type") == "null":
+                continue
+            found = _example(option, components, seen)
+            if found is not _NO_VALUE:
+                return found
+    if resolved.get("type") != "object" and "properties" not in resolved:
+        return _NO_VALUE
+    props = resolved.get("properties") or {}
+    body = {}
+    for key in resolved.get("required") or []:
+        body[key] = _example(props.get(key, {}), components, seen)
+        if body[key] is _NO_VALUE:
+            return _NO_VALUE
+    return body
+
+
 def _body(operation: dict[str, Any], components: dict[str, Any]) -> str | None:
+    """The JSON body a curl line sends, or nothing when a required field has no
+    value."""
     content = (operation.get("requestBody") or {}).get("content") or {}
     media = content.get("application/json")
     if media is None:
         return None
-    schema = _resolve(media.get("schema"), components)
-    props = (schema or {}).get("properties") or {}
-    body = {
-        key: _sample(props.get(key, {}), components)
-        for key in (schema or {}).get("required") or []
-    }
+    body = _example(media.get("schema"), components)
+    if body is _NO_VALUE:
+        return None
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
 
 
 def _value(schema: Any, components: dict[str, Any]) -> str:
-    """A parameter's sample value: its default, const, first enum value or example,
-    else one of its type."""
-    resolved = _resolve(schema, components)
-    found: Any = _sample(resolved, components)
-    if isinstance(resolved, dict):
-        if "default" in resolved:
-            found = resolved["default"]
-        elif "const" in resolved:
-            found = resolved["const"]
-        elif resolved.get("enum"):
-            found = resolved["enum"][0]
-        elif resolved.get("examples"):
-            found = resolved["examples"][0]
+    """A parameter's sample value: ``_example``'s, else one of its type."""
+    found = _example(schema, components)
+    if found is _NO_VALUE:
+        found = _sample(schema, components)
     if isinstance(found, str):
         return found
     return json.dumps(found, ensure_ascii=False, separators=(",", ":"))
@@ -328,30 +360,38 @@ def _value(schema: Any, components: dict[str, Any]) -> str:
 def _curl(
     method: str, path: str, op: dict[str, Any], components: dict[str, Any]
 ) -> str:
-    """A curl line that sends the body's required keys and each required query and
-    header parameter."""
-    required = [
+    """A curl line that fills the path, and sends the body and each required query
+    and header parameter."""
+    values = [
         (p["in"], p["name"], _value(p.get("schema"), components))
         for p in op.get("parameters") or []
-        if p.get("required") and p.get("in") in ("query", "header")
+        if p.get("required") and p.get("in") in ("path", "query", "header")
     ]
+    for where, name, value in values:
+        if where == "path":
+            path = path.replace(f"{{{name}}}", quote(value, safe=""))
     query = "&".join(
         f"{quote(name, safe='')}={quote(value, safe='')}"
-        for where, name, value in required
+        for where, name, value in values
         if where == "query"
     )
     target = f"{path}?{query}" if query else path
     line = f'curl -X {method} "$URL{target}"'
     if op.get("security"):
         line += ' -H "Authorization: Bearer $TOKEN"'
-    for where, name, value in required:
+    for where, name, value in values:
         if where == "header":
             header = _quoted(f"{name}: {value}")
             line += f' -H "{header}"'
     body = _body(op, components)
     if body is not None:
-        line += f" --json '{body}'"
+        line += f" --json '{_single_quoted(body)}'"
     return line
+
+
+def _single_quoted(text: str) -> str:
+    """``text`` for a single-quoted shell word."""
+    return text.replace("'", "'\\''")
 
 
 def _quoted(text: str) -> str:
@@ -386,10 +426,27 @@ def _link(schema: Any) -> str:
     return _type(schema)
 
 
-def _endpoints_page(document: dict[str, Any]) -> str:
+def _base_url(port: int, document: dict[str, Any]) -> str:
+    """``http://localhost:<port>`` and the first relative server url."""
+    prefix = next(
+        (
+            url.strip("/")
+            for url in (s["url"] for s in document.get("servers") or [])
+            if not urlsplit(url).scheme and not urlsplit(url).netloc
+        ),
+        "",
+    )
+    return f"http://localhost:{port}" + (f"/{prefix}" if prefix else "")
+
+
+def _endpoints_page(document: dict[str, Any], port: int) -> str:
     components = (document.get("components") or {}).get("schemas") or {}
-    out = ["# Endpoints"]
-    for path, item in (document.get("paths") or {}).items():
+    paths = document.get("paths") or {}
+    out = ["# Endpoints", "", "```sh", f"export URL={_base_url(port, document)}"]
+    if any(op.get("security") for item in paths.values() for op in item.values()):
+        out.append("export TOKEN=your-token")
+    out.append("```")
+    for path, item in paths.items():
         for method, op in item.items():
             out += ["", f"## {method.upper()} {path}", ""]
             for text in (op.get("summary"), op.get("description")):
@@ -492,7 +549,10 @@ async def _pages(mcp: QuickMCP, app: str) -> dict[str, str]:
         ),
         "Endpoints.md": (
             "the OpenAPI document",
-            _endpoints_page(await api.written()),
+            _endpoints_page(
+                await api.written(),
+                cast(ServerSettings, mcp._provided[ServerSettings]).port,
+            ),
         ),
     }
     if mcp.libraries:
