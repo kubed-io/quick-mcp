@@ -69,7 +69,7 @@ from pydantic import PrivateAttr
 
 from mcp.shared.exceptions import MCPError
 
-from . import gateway, skills
+from . import _include, gateway, skills
 from ._media import text_of
 from ._rewrite import (
     Kind,
@@ -282,6 +282,52 @@ def _readable(base: Path, rel: str | Path) -> Path | None:
     """
     target = _inside(base / rel, base)
     return target if target is not None and target.is_file() else None
+
+
+def _inlined(
+    plugin: Plugin, base: Path, path: str, text: str, skill_dir: str | None
+) -> str:
+    """``text``, the file at root-relative ``path``, with its `@` includes inlined
+    (PLUG-87): ``skill_dir`` is its skill's folder, ``""`` for the root, None in a
+    command. An include left as written is logged, once, as this runs once per read."""
+
+    def read(var: str, rel: str) -> str:
+        if var == "CLAUDE_SKILL_DIR":
+            if skill_dir is None:
+                raise LookupError("${CLAUDE_SKILL_DIR} names no folder in a command")
+            rel = _joined(skill_dir, rel)
+        target = _readable(base, rel)
+        if target is None:
+            raise LookupError("no such file inside the plugin")
+        try:
+            return _decoded(target.read_bytes())
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LookupError(str(exc) or type(exc).__name__) from exc
+
+    text, left = _include.inline(text, read)
+    for include, reason in left:
+        log.warning(
+            "plugin %s: %s: %s is not inlined: %s", plugin.name, path, include, reason
+        )
+    return text
+
+
+def _with_includes(
+    plugin: Plugin, base: Path, where: str, skill: skills.Skill
+) -> skills.Skill | str:
+    """``skill``, its ``SKILL.md`` body's includes inlined (PLUG-87), rebuilt only
+    when that changed it; the reason FastMCP refuses the rebuilt one in its place."""
+    data = skill.files.get(skills.ENTRY)
+    if data is None:
+        return skill
+    text = data.decode("utf-8") if isinstance(data, bytes) else data
+    new = _inlined(plugin, base, _joined(where, skills.ENTRY), text, where)
+    if new == text:
+        return skill
+    try:
+        return skills.Skill.from_files({**skill.files, skills.ENTRY: new})
+    except ValueError as exc:
+        return skills._reason(exc)
 
 
 def _text(value: object) -> str | None:
@@ -2828,12 +2874,15 @@ class Plugins:
                 ):
                     continue
                 skill = skills._load_skill(location)
+                where = location.relative_to(base).as_posix()
+                where = "" if where == "." else where
+                if not isinstance(skill, str):
+                    skill = _with_includes(plugin, base, where, skill)
                 if isinstance(skill, str):
                     skip(location, skill)
                     continue
                 catalogue[key] = skill
-                where = location.relative_to(base).as_posix()
-                skill_dirs[key] = "" if where == "." else where
+                skill_dirs[key] = where
                 by_name.setdefault(skill.name, uri)
         # The server is already a scope for prompts, agents and rules: only an explicit
         # namespace other than its own is a prefix, and only its first segment
@@ -2864,6 +2913,9 @@ class Plugins:
                 log.warning("prompt %s is skipped: %s", path, exc)
                 skip(path, str(exc))
                 continue
+            inlined = _inlined(plugin, base, skip.relative(path), text, None)
+            if inlined != text:
+                text, data = inlined, inlined.encode("utf-8")
             prompt = _read_command(reader, text, skip.relative(path), name, plugin)
             if isinstance(prompt, str):
                 log.warning("prompt %s is skipped: %s", path, prompt)
