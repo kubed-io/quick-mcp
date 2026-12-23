@@ -79,8 +79,11 @@ def run(rewriters: Sequence[Rewriter], site: Site, text: str) -> str:
 
 # A qualified name, ``<plugin>:<skill>``, after kb's ``catalogue/names.py``: not inside
 # a path, a URL, a placeholder or a longer word, and not a file (``kit:writing.md``).
+# ``/<path>`` after it is a file of that skill: no segment starts with a dot, so the
+# path stays inside the skill, and a sentence's closing ``.`` is not part of it.
 _QUALIFIED = re.compile(
     r"(?<![\w./:@+~%{$#-])(?P<slash>/)?(?P<plugin>[\w-]+(?:\.[\w-]+)*):(?P<skill>[\w-]+)"
+    r"(?P<path>(?:/[\w~%+@-]+(?:\.[\w~%+@-]+)*)+)?"
     r"(?![\w:/~%+@-])(?!\.[\w.~%+@-])"
 )
 # What may not follow a folder in a path, so ``writing`` does not match ``writing.md``.
@@ -93,7 +96,10 @@ _ENTRY = "/SKILL.md"
 def _qualified(site: Site, match: re.Match[str]) -> str:
     if match["slash"]:
         return match[0]  # a command: stays as written
-    return _entry(site.admitted, match["plugin"], match["skill"]) or match[0]
+    uri = _entry(site.admitted, match["plugin"], match["skill"])
+    if uri is None:
+        return match[0]
+    return uri[: -len(_ENTRY)] + match["path"] if match["path"] else uri
 
 
 def _entry(admitted: Sequence[Plugin], name: str, skill: str) -> str | None:
@@ -112,18 +118,20 @@ def _entry(admitted: Sequence[Plugin], name: str, skill: str) -> str | None:
 def qualified_skill(admitted: Sequence[Plugin], name: str) -> str | None:
     """The ``SKILL.md`` URI a qualified name, ``<plugin>:<skill>``, names among
     ``admitted``, as ``to_mcp_form`` resolves it in text; None for any other name,
-    or one that names nothing served."""
+    a deep one, ``<plugin>:<skill>/<path>``, included, or one that names nothing
+    served."""
     match = _QUALIFIED.fullmatch(name)
-    if match is None or match["slash"]:
+    if match is None or match["slash"] or match["path"]:
         return None
     return _entry(admitted, match["plugin"], match["skill"])
 
 
 def to_mcp_form(site: Site, text: str) -> str:
     """``text`` with a plugin's local forms written as the addresses it is served at
-    (PLUG-60): a qualified name of an admitted plugin's skill, ``${CLAUDE_PLUGIN_ROOT}``
-    at or below a skill folder, and ``${CLAUDE_SKILL_DIR}`` inside a skill. What names
-    nothing served stays as written."""
+    (PLUG-60): a qualified name of an admitted plugin's skill, with a path to one of
+    its files or without, ``${CLAUDE_PLUGIN_ROOT}`` at or below a skill folder, and
+    ``${CLAUDE_SKILL_DIR}`` inside a skill. What names nothing served stays as
+    written."""
     text = _QUALIFIED.sub(lambda match: _qualified(site, match), text)
     pattern = _folders(tuple(site.skills))
     if pattern is not None:

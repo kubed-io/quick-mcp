@@ -28,6 +28,7 @@ NAMES = [
     "ghost:x",  # no such plugin
     "modeling:ghost",  # no such skill
     "/modeling:bpmn",  # a command, not a skill
+    "modeling:uml/references/x.md",  # a file of another plugin's skill, not a skill
 ]
 
 
@@ -51,6 +52,8 @@ def plugins(tmp_path: Path) -> list[tuple[Path, str]]:
         {
             ".claude-plugin/plugin.json": json.dumps({"name": "modeling"}),
             "skills/bpmn/SKILL.md": skill("bpmn"),
+            "skills/uml/SKILL.md": skill("uml"),
+            "skills/uml/references/x.md": "# x\n",
         },
     )
     return [(drawio, "drawio"), (modeling, "modeling")]
@@ -109,6 +112,20 @@ async def test_a_plugin_the_build_does_not_admit_resolves_nothing(tmp_path, rewr
     assert alone == {"editor": EDITOR, "drawio:editor": EDITOR}
     assert alone_row == alone
     assert both["modeling:bpmn"] == BPMN
+
+
+@pytest.mark.parametrize("rewriter", REWRITERS.values(), ids=REWRITERS.keys())
+async def test_a_deep_name_resolves_nothing(tmp_path, rewriter):
+    """``<plugin>:<skill>/<path>`` names a file in a skill, not a skill: the agent
+    gets nothing for it, never the skill's ``SKILL.md``."""
+    mcp, _ = scoped(tmp_path)
+    if rewriter is not None:
+        mcp.add_rewriter(rewriter)
+    async with Client(mcp.server) as client:
+        got, row = await skills_of(client)
+    assert "modeling:uml/references/x.md" not in got
+    assert "skill://modeling/uml/SKILL.md" not in got.values()
+    assert row == got
 
 
 async def test_a_rewriter_that_changes_the_names_does_not_change_what_resolves(
