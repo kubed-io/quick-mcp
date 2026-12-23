@@ -441,11 +441,7 @@ class OpenAPI:
             shape_of[key] = lift(raw[key])
 
         about = _about(mcp.distribution)
-        given = mcp.server.version if mcp._versioned else None
-        info: dict[str, Any] = {
-            "title": mcp.server.name,
-            "version": given or about.version or "0.0.0",
-        }
+        info: dict[str, Any] = {"title": mcp.server.name, "version": mcp.server.version}
         if about.summary:
             info["description"] = about.summary
         if about.license:

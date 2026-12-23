@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `initialize` reports the server's version, the one `/health` and the OpenAPI document give, never FastMCP's.
 - The CLI explains when a command belongs before the flags and reports sections missing `extra="forbid"` on one line.
 
 ## [0.15.1] - 2026-12-19
