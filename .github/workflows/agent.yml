@@ -2,17 +2,32 @@ name: 🤖 Agent
 
 run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.event.client_payload.agent }}${{ (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '' }}${{ (inputs.turn || github.event.client_payload.turn) && format(' turn {0}', inputs.turn || github.event.client_payload.turn) || '' }} · ${{ format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
 
-# quick-mcp's own agent workflow, adapted from the example in kubed-io/github. That repository is
-# private and reads its secrets from a secret manager; this one is public, so the App's key comes
-# from the organisation's secrets and variables instead. The turn of any agent, on the claude
-# runner, as visible steps, each one a tool action of kubed-io/actions. The order of the steps is
-# this file's; an action only does its one task. The agent's settings and the output's schema are
-# found by name in the runner's kubed-runner plugin. It routes nothing; n8n decides which agent runs
-# and when, and what an agent answers is this workflow's outputs, for a caller. The last step always
-# runs and sends the turn's output to n8n. The run name carries the agent's address, for n8n's
-# backstop to read.
+# quick-mcp's agent workflow: the one of kubed-io/github, the same in every repository the flow
+# runs in, changed only where this repository differs. That one is private and mints the App's
+# token from a secret manager; this one is public, so each mint reads the organisation's secrets
+# and variables, and no job needs an `id-token`. The wiki is a submodule here (`docs`, where the
+# specs and the plans live), which the commit after the turn may commit inside.
 #
-# n8n sends the `agent` dispatch, {agent, prompt, number, ref, output, turn}; the turn is an
+# The turn of any agent, on the claude runner, as visible steps, each one a tool action of
+# kubed-io/actions. The order of the steps is this file's; an action only does its one task. The
+# agent's settings and the output's schema are found by name in the runner's kubed-runner plugin.
+# It routes nothing; n8n decides which agent runs and when, and what an agent answers is this
+# workflow's outputs, for a caller. The last step always runs and writes the turn's output to the
+# hand-off file; the runner's job-completed hook publishes it to the broker (TURN-16 to TURN-18
+# of docs/superpowers/specs/agent-flow/turn.md in kubed-io/github). The run name carries the
+# agent's address, for the backstop to read.
+#
+# A step before the turn runs only when an input asks for it (TURN-8), and a step after it only
+# when the turn's output has its key (TURN-15): a turn that asks for neither runs neither.
+#
+# What a repository's checks need installed is its own `.github/actions/agent-setup` action, which
+# the job runs before the code agent's turn when the checkout has one (TURN-49).
+#
+# What differs between repositories is in their variables, each the agent's own when unset:
+# AGENT_MODEL is the model of the turn and of its subagents, and AGENT_MAX_TURNS the turn's cap.
+# A repository of test turns sets a cheap model and a low cap.
+#
+# n8n sends the `agent` dispatch, {agent, prompt, number, ref, base, output, turn}; the turn is an
 # opaque id the report sends back, so n8n knows which run an answer is of.
 # The same inputs run it by hand (workflow_dispatch) or from another workflow (workflow_call).
 #
@@ -26,10 +41,16 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # calls it by its full path at `@main`, not as `./.github/workflows/agent.yml`: the local form
 # from a branch's run is expected to be refused, as the group lists the file at `refs/heads/main`.
 #
-# A job that calls it through `workflow_call` must itself grant `id-token: write` and the read
-# permissions (`contents`, `issues`, `pull-requests`): a called workflow can only narrow its
-# caller's permissions. A run chained from a workflow that a `repository_dispatch` of another
+# A job that calls it through `workflow_call` must itself grant `contents` and `issues` to read,
+# and `pull-requests` to write, which the review's job asks for: a called workflow can only narrow
+# its caller's permissions. A run chained from a workflow that a `repository_dispatch` of another
 # type started is skipped by the gate, on purpose: the action must be `agent`.
+#
+# The steps are written once and run in one of two jobs, by the agent's name. `review` is the
+# review agent's: the same steps with a job token that may write pull requests, since a review is
+# posted with that token, as GitHub Actions and not as the App that wrote the code. Its settings
+# deny it a shell, and no step here writes that token to a file. Every other agent's turn is
+# `agent`'s, whose token only reads.
 #
 # `number` may arrive as a JSON number in a dispatch's payload; it reaches the action as the
 # text of that number, and an empty or 0 number means no thread.
@@ -53,7 +74,11 @@ on:
         type: string
         default: ""
       ref:
-        description: The branch, tag or sha to check out; empty for the event's own
+        description: The branch to check out, made when new from `base`, or else the default branch; empty for the event's own
+        type: string
+        default: ""
+      base:
+        description: The branch `ref` starts from and its pull request goes into, which asks for that pull request; empty for none
         type: string
         default: ""
       output:
@@ -69,19 +94,19 @@ on:
     outputs:
       output:
         description: The part of the structured output the schema asked for, as JSON
-        value: ${{ jobs.agent.outputs.output }}
+        value: ${{ jobs.agent.outputs.output || jobs.review.outputs.output }}
       reply:
         description: The agent's reply
-        value: ${{ jobs.agent.outputs.reply }}
+        value: ${{ jobs.agent.outputs.reply || jobs.review.outputs.reply }}
       session_id:
         description: The Claude session id
-        value: ${{ jobs.agent.outputs.session_id }}
+        value: ${{ jobs.agent.outputs.session_id || jobs.review.outputs.session_id }}
       conclusion:
         description: success or failure of the Claude run
-        value: ${{ jobs.agent.outputs.conclusion }}
+        value: ${{ jobs.agent.outputs.conclusion || jobs.review.outputs.conclusion }}
       address:
         description: The agent's address, `<repository>/<agent>[-<number>]`
-        value: ${{ jobs.agent.outputs.address }}
+        value: ${{ jobs.agent.outputs.address || jobs.review.outputs.address }}
 
 permissions: {}
 
@@ -91,12 +116,13 @@ jobs:
     name: Agent
     if: >-
       (github.event_name != 'repository_dispatch' || github.event.action == 'agent') &&
-      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427)
+      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427) &&
+      (inputs.agent || github.event.client_payload.agent) != 'review'
     runs-on: claude
     environment: claude
     # one line per agent and thread: a task for a busy one waits its turn. A queue, so no
     # cancel-in-progress
-    concurrency:
+    concurrency: &line
       group: agent-${{ format('{0}-{1}{2}', inputs.agent || github.event.client_payload.agent, github.event.repository.name, (inputs.number || github.event.client_payload.number) && (inputs.number || github.event.client_payload.number) != '0' && format('-{0}', inputs.number || github.event.client_payload.number) || '') }}
       queue: max
     # past the App token's hour: the answer is posted on a token minted after the turn
@@ -106,23 +132,131 @@ jobs:
       contents: read
       issues: read
       pull-requests: read
-      id-token: write
-    outputs:
+    outputs: &outputs
       output: ${{ steps.run.outputs.output }}
       reply: ${{ steps.run.outputs.reply }}
       session_id: ${{ steps.run.outputs.session_id }}
       conclusion: ${{ steps.run.outputs.conclusion }}
       address: ${{ steps.address.outputs.address }}
-    env:
+    env: &env
       # the thread, empty for none: a JSON number in a payload reaches here as its text, and 0 is
       # no thread
       TURN_NUMBER: ${{ (inputs.number || github.event.client_payload.number) != '0' && (inputs.number || github.event.client_payload.number) || '' }}
-    steps:
+      # the turn's branch, empty for the event's own ref
+      TURN_REF: ${{ inputs.ref || github.event.client_payload.ref }}
+      # where that branch starts and its pull request goes; empty for no pull request
+      TURN_BASE: ${{ inputs.base || github.event.client_payload.base }}
+      # `true` for the review agent's turn: it is about the pull request of `ref`, and its answer
+      # is the job's own
+      TURN_REVIEW: ${{ (inputs.agent || github.event.client_payload.agent) == 'review' }}
+      # above a review's answer, filled by issue-agent from the output the decider reads
+      VERDICT_HEADER: "**Verdict: {{ output.verdict }}**"
+    steps: &steps
+    # a ref or a base is refused before anything uses it: each names a branch, never a commit or
+    # anything git reads as more than a name. A base is of a ref, and is another branch
+    - name: Ref
+      id: ref
+      if: env.TURN_REF != '' || env.TURN_BASE != ''
+      shell: bash
+      run: |
+        for name in ref base; do
+          [ "$name" = ref ] && value="$TURN_REF" || value="$TURN_BASE"
+          case "$value" in
+            -* | refs/* | *..* | */ | *//* | *.lock | *[!A-Za-z0-9._/-]*)
+              echo "::error::$name is not a plain branch name"; exit 1 ;;
+          esac
+          if [[ "$value" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::$name is a commit, not a branch"; exit 1
+          fi
+        done
+        if [ -n "$TURN_BASE" ] && [ -z "$TURN_REF" ]; then
+          echo "::error::base is set with no ref: there is no branch to open a pull request from"; exit 1
+        fi
+        if [ -n "$TURN_BASE" ] && [ "$TURN_BASE" = "$TURN_REF" ]; then
+          echo "::error::base is the ref itself"; exit 1
+        fi
+
+    # a token that may make the branch, minted only when `ref` asks for one: the thread's token,
+    # below, never writes contents
+    - id: arrange
+      if: env.TURN_REF != ''
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: write
+
+    # A base that is an issue branch is an epic's, and the first turn that needs it makes it
+    # (PROC-74): from the default branch, at a start commit, so its pull request can open. The
+    # branch is made at that commit, not moved to it: `ref` then starts with it and is never
+    # behind its base, and a branch that exists always has it. git/commit cannot do this, as it
+    # commits from a checkout, which comes after `ref` is made
+    - name: Epic branch
+      id: epic
+      if: startsWith(env.TURN_BASE, 'issue-')
+      uses: actions/github-script@v9
+      with:
+        github-token: ${{ steps.arrange.outputs.token }}
+        script: |
+          const { owner, repo } = context.repo;
+          const base = process.env.TURN_BASE;
+          const [, number] = /^issue-([1-9][0-9]*)$/.exec(base) || [];
+          if (!number) return;
+          const found = await github.rest.git.getRef({ owner, repo, ref: `heads/${base}` }).then(() => true, (err) => {
+            if (err.status === 404) return false;
+            throw err;
+          });
+          if (found) return core.setOutput('created', 'false');
+          const from = context.payload.repository?.default_branch
+            || (await github.rest.repos.get({ owner, repo })).data.default_branch;
+          const { data: head } = await github.rest.repos.getBranch({ owner, repo, branch: from });
+          // no author or committer of its own, so GitHub signs it as the App's
+          const { data: start } = await github.rest.git.createCommit({ owner, repo, message: `Start #${number}`, tree: head.commit.commit.tree.sha, parents: [head.commit.sha] });
+          try {
+            await github.rest.git.createRef({ owner, repo, ref: `refs/heads/${base}`, sha: start.sha });
+          } catch (err) {
+            // another turn of the same epic made it meanwhile, and opens its pull request
+            if (err.status !== 422) throw err;
+            return core.setOutput('created', 'false');
+          }
+          core.setOutput('created', 'true');
+          core.setOutput('number', number);
+
+    # makes the branch `ref` names, from `base` or else the default branch, or finds it: the
+    # checkout needs it
+    - id: branch
+      if: env.TURN_REF != ''
+      uses: kubed-io/actions/git/branch@main
+      with:
+        token: ${{ steps.arrange.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        base: ${{ env.TURN_BASE }}
+
     - uses: actions/checkout@v7
       with:
         ref: ${{ inputs.ref || github.event.client_payload.ref }}
         persist-credentials: false
         submodules: true
+        # the whole history: the turn reads it, and merging the base in needs it
+        fetch-depth: 0
+
+    # git may fetch, in a private repository too, and never push: the job's own token, which only
+    # reads. A credential helper and not the checkout's persisted header, which git would send
+    # beside the header git/commit sets, and GitHub refuses two. The review's job token writes
+    # pull requests, so it is never put in this file, which the checkout's config names
+    - name: Read-only git
+      id: git
+      if: env.TURN_REVIEW != 'true'
+      shell: bash
+      env:
+        TOKEN: ${{ github.token }}
+      run: |
+        helper="$RUNNER_TEMP/git-read-only"
+        (umask 077; printf '#!/bin/sh\ntest "$1" = get || exit 0\necho username=x-access-token\necho password=%s\n' "$TOKEN" > "$helper")
+        chmod 700 "$helper"
+        git config --local "credential.$GITHUB_SERVER_URL.helper" "$helper"
+        HELPER="$helper" git submodule foreach --quiet --recursive \
+          'git config --local "credential.$GITHUB_SERVER_URL.helper" "$HELPER"'
 
     # GitHub's names are case-insensitive: one agent has one address however it was typed. The
     # session, the settings and the schema follow from the agent, the thread and the output
@@ -132,6 +266,7 @@ jobs:
       env:
         AGENT: ${{ inputs.agent || github.event.client_payload.agent }}
         OUTPUT: ${{ inputs.output || github.event.client_payload.output }}
+        SUBAGENT_MODEL: ${{ vars.AGENT_MODEL }}
       run: |
         address="${GITHUB_REPOSITORY##*/}/${AGENT}${TURN_NUMBER:+-${TURN_NUMBER}}"
         echo "address=${address,,}" >> "$GITHUB_OUTPUT"
@@ -149,6 +284,14 @@ jobs:
         done
         echo "settings=$settings" >> "$GITHUB_OUTPUT"
         echo "schema=$schema" >> "$GITHUB_OUTPUT"
+        # the task is the schema's name, whether the output gave a name or a path
+        task="${schema##*/}"
+        echo "task=${task%.json}" >> "$GITHUB_OUTPUT"
+        # a subagent takes its model from the environment. Set only when the variable is: an
+        # empty value there is not known to mean the agent's own
+        if [ -n "${SUBAGENT_MODEL:-}" ]; then
+          echo "CLAUDE_CODE_SUBAGENT_MODEL=$SUBAGENT_MODEL" >> "$GITHUB_ENV"
+        fi
 
     # the thread's token: what it posts wakes workflows. The turn keeps the job's own
     - id: app
@@ -159,6 +302,74 @@ jobs:
         permission-contents: read
         permission-issues: write
         permission-pull-requests: write
+
+    # what the pull request needs and no action gives: how far the branch is ahead of its base,
+    # and the title of the issue it is for; and of the epic's issue, for an epic branch this turn
+    # made
+    - name: Pull request asked
+      id: ask
+      if: env.TURN_BASE != ''
+      uses: actions/github-script@v9
+      env:
+        EPIC: ${{ steps.epic.outputs.number }}
+      with:
+        github-token: ${{ steps.app.outputs.token }}
+        script: |
+          const { owner, repo } = context.repo;
+          const { TURN_BASE, TURN_REF, TURN_NUMBER, EPIC } = process.env;
+          const { data } = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${TURN_BASE}...${TURN_REF}` });
+          core.setOutput('ahead', String(data.ahead_by));
+          if (TURN_NUMBER) {
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: Number(TURN_NUMBER) });
+            core.setOutput('title', issue.title);
+          }
+          if (EPIC) {
+            const { data: epic } = await github.rest.issues.get({ owner, repo, issue_number: Number(EPIC) });
+            core.setOutput('epic_title', epic.title);
+          }
+
+    # the epic PR, a draft from the new epic branch into the default branch. An epic branch that
+    # was there is left as it is, with or without a pull request
+    - id: epic_pr
+      if: steps.epic.outputs.created == 'true'
+      uses: kubed-io/actions/git/pr@main
+      with:
+        token: ${{ steps.app.outputs.token }}
+        branch: ${{ env.TURN_BASE }}
+        title: ${{ steps.ask.outputs.epic_title }}
+        body: "Closes #${{ steps.epic.outputs.number }}"
+
+    # GitHub opens no pull request on a branch with nothing beyond its base
+    - id: start
+      if: env.TURN_BASE != '' && steps.ask.outputs.ahead == '0'
+      uses: kubed-io/actions/git/commit@main
+      with:
+        token: ${{ steps.arrange.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        message: Start ${{ env.TURN_NUMBER && format('#{0}', env.TURN_NUMBER) || env.TURN_REF }}
+        allow_empty: true
+
+    # opens the draft, or finds the open one and leaves it as it is; with no issue to take a
+    # title from it only finds
+    - id: pr
+      if: env.TURN_BASE != ''
+      uses: kubed-io/actions/git/pr@main
+      with:
+        token: ${{ steps.app.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        base: ${{ env.TURN_BASE }}
+        title: ${{ steps.ask.outputs.title }}
+        body: "${{ env.TURN_NUMBER && format('Closes #{0}', env.TURN_NUMBER) || '' }}"
+
+    # a review is of the pull request of `ref`, where its comment, its turn and its answer go.
+    # With none there is nothing to review, and the turn stops before Claude starts
+    - name: No pull request to review
+      id: unreviewable
+      if: env.TURN_REVIEW == 'true' && steps.pr.outputs.number == ''
+      shell: bash
+      run: |
+        echo "::error::a review is of the pull request of ref, and none is open from '${TURN_REF}' into '${TURN_BASE}'"
+        exit 1
 
     # n8n's dispatch is the App's: Claude starts only for an allowed bot, by id (how issue-agent
     # trusts one) and by login (how Claude Code allows one)
@@ -182,13 +393,29 @@ jobs:
             core.setFailed(`${login} could not be read: ${err.message}`);
           }
 
+    # the turn's comment, on the thread `number` names and the App's. A review's is on the pull
+    # request and the job's own, GitHub Actions'. n8n moves a live comment by posting it again as
+    # the App, so that one is never live
     - id: comment
-      if: env.TURN_NUMBER != ''
+      if: env.TURN_NUMBER != '' || env.TURN_REVIEW == 'true'
       uses: kubed-io/actions/comment/start@main
       with:
-        github_token: ${{ steps.app.outputs.token }}
-        number: ${{ env.TURN_NUMBER }}
+        github_token: ${{ env.TURN_REVIEW == 'true' && github.token || steps.app.outputs.token }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
+        live: ${{ env.TURN_REVIEW != 'true' }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
+
+    # the repository's own setup, from the checkout: what it installs is there for the turn's
+    # checks. The code agent's alone: the others have no shell to run a check with, and the
+    # review's job may write pull requests, which a branch's action must not be handed. A setup
+    # that fails does not stop the turn, since the code agent is the one to repair it
+    - name: Agent setup
+      id: setup
+      if: (inputs.agent || github.event.client_payload.agent) == 'code' && hashFiles('.github/actions/agent-setup/action.yml') != ''
+      continue-on-error: true
+      timeout-minutes: 15
+      # the checkout's own, at the turn's ref, and not the workflow's commit
+      uses: ./.github/actions/agent-setup # zizmor: ignore[self-repository]
 
     # the dispatched prompt is always the turn, never dropped for something new in the thread
     - id: run
@@ -196,18 +423,30 @@ jobs:
       with:
         github_token: ${{ steps.app.outputs.token }}
         # 0, not empty, for no number: empty would fall back to a calling event's issue or PR
-        number: ${{ env.TURN_NUMBER || '0' }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER || '0' }}
         comment_id: ${{ steps.comment.outputs.comment_id }}
         settings: ${{ steps.address.outputs.settings }}
         schema: ${{ steps.address.outputs.schema }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
         prompt_when: always
+        # beside the prompt, the trusted comments no turn was given: a dispatch names one message,
+        # and the thread may hold more. Never for a review: its thread is the pull request's, where
+        # what was said went to a turn on the issue, and is no news to judge the change by
+        unseen: ${{ env.TURN_REVIEW != 'true' }}
         session_key: ${{ steps.address.outputs.session }}
         trusted: ${{ steps.bot.outputs.trusted }}
         live_messages: "true"
         # the live record is keyed by the address, <repository>/<agent>-<number>, which the push
         # into a running turn reads: so the lane is the agent, never a constant
         lane: ${{ inputs.agent || github.event.client_payload.agent }}
+        # how the branch stands against its base is worked out before the turn (TURN-38)
+        base: ${{ env.TURN_BASE }}
+        # a review says its verdict first, and answers no review thread: its line comments are
+        # in its output, for comment/end
+        header: ${{ env.TURN_REVIEW == 'true' && env.VERDICT_HEADER || '' }}
+        threads: ${{ env.TURN_REVIEW != 'true' }}
+        model: ${{ vars.AGENT_MODEL }}
+        max_turns: ${{ vars.AGENT_MAX_TURNS }}
 
     # the turn may have outlasted the first token's hour: the answer is posted on a fresh one.
     # A failed mint leaves the answer on the first
@@ -225,9 +464,130 @@ jobs:
     - if: always() && steps.comment.outputs.comment_id != ''
       uses: kubed-io/actions/comment/end@main
       with:
-        github_token: ${{ steps.fresh.outputs.token || steps.app.outputs.token }}
-        number: ${{ env.TURN_NUMBER }}
+        # a review is posted with the job's own token, which lasts the job
+        github_token: ${{ env.TURN_REVIEW == 'true' && github.token || steps.fresh.outputs.token || steps.app.outputs.token }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
         comment_id: ${{ steps.run.outputs.comment_id }}
+        # the output's line comments: with any, the answer is one review with them under it, on
+        # the commit the turn ended at; with none, the comment as ever
+        review: ${{ fromJSON(steps.run.outputs.output || '{}').review && toJSON(fromJSON(steps.run.outputs.output || '{}').review) || '' }}
+        review_sha: ${{ steps.run.outputs.reviewed_sha }}
+
+    # a turn never commits to the default branch, and never drops a commit in silence: one with
+    # no branch of its own fails here, and the hand-off says so
+    - name: No branch to commit to
+      id: refuse
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').commit_message && (env.TURN_REF == '' || !github.event.repository.default_branch || env.TURN_REF == github.event.repository.default_branch)
+      shell: bash
+      run: |
+        echo "::error::the turn answered a commit_message, but its ref '${TURN_REF}' is empty or the default branch, or the event names no default branch: nothing was committed"
+        exit 1
+
+    # a token that may push, minted only when the output has a commit to make
+    - id: push
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').commit_message && env.TURN_REF != '' && github.event.repository.default_branch && env.TURN_REF != github.event.repository.default_branch
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: write
+
+    # a repository that asks for a changelog line lets internal work go without one by this
+    # label. Before the commit, so the checks of that push already see it. A label that did not go
+    # on leaves a red check, never a failed turn
+    - name: No changelog
+      id: changelog
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').no_changelog && steps.pr.outputs.number
+      continue-on-error: true
+      uses: actions/github-script@v9
+      env:
+        PR: ${{ steps.pr.outputs.number }}
+        REASON: ${{ fromJSON(steps.run.outputs.output || '{}').no_changelog }}
+      with:
+        github-token: ${{ steps.fresh.outputs.token || steps.app.outputs.token }}
+        script: |
+          const { PR, REASON } = process.env;
+          await github.rest.issues.addLabels({ ...context.repo, issue_number: Number(PR), labels: ['no changelog'] });
+          await core.summary.addRaw(`\`no changelog\` on #${PR}: ${REASON}`, true).write();
+
+    # the turn's changes, one signed commit on the turn's branch
+    - id: commit
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').commit_message && env.TURN_REF != '' && github.event.repository.default_branch && env.TURN_REF != github.event.repository.default_branch
+      uses: kubed-io/actions/git/commit@main
+      with:
+        token: ${{ steps.push.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        message: ${{ fromJSON(steps.run.outputs.output || '{}').commit_message }}
+        # the App cannot write workflow files, and one in the commit refuses all of it
+        ignore: .github/workflows/**
+        # the wiki has no commit API: what the turn changed inside it is pushed with git to the
+        # wiki's branch of the same name, as the App's bot, and its pointer moves in this commit
+        submodules: docs
+        author: ${{ steps.app.outputs.app-slug }}
+        # a wiki branch this commit starts begins where `base` points the wiki now, so it holds
+        # what `base` gained since the checkout's pin
+        submodule_base: ${{ env.TURN_BASE }}
+
+    # a token that may mark a pull request ready, minted only for that: GitHub refuses the
+    # mutation to an App's token that cannot write contents as well as pull requests, and the
+    # thread's never writes contents. A failed mint fails the marking, which is said below
+    - id: mark
+      if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+
+    # the plan is built: the pull request of `ref` leaves draft, after the last commit is on it
+    # (PROC-75). Only the build task's `ready` says so; a plan that is ready waits as a draft.
+    # With no title git/pr opens nothing. The work is on the branch by now, so a marking that
+    # fails never fails the turn
+    - id: ready
+      if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
+      continue-on-error: true
+      uses: kubed-io/actions/git/pr@main
+      with:
+        token: ${{ steps.mark.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        base: ${{ env.TURN_BASE }}
+        draft: false
+
+    # once more: GitHub may have refused it in passing
+    - id: ready_again
+      if: steps.ready.outcome == 'failure'
+      continue-on-error: true
+      uses: kubed-io/actions/git/pr@main
+      with:
+        token: ${{ steps.mark.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        base: ${{ env.TURN_BASE }}
+        draft: false
+
+    # still a draft: the run says so, and so does the hand-off, in a copy of the turn's output
+    # with `pull_request: draft` added. The decider reads a failed turn's output not at all, and
+    # this turn did not fail: its build is done and committed
+    - name: Left a draft
+      id: unmarked
+      if: steps.ready_again.outcome == 'failure'
+      uses: actions/github-script@v9
+      env:
+        PR: ${{ steps.pr.outputs.number }}
+        STRUCTURED_FILE: ${{ steps.run.outputs.structured_file }}
+      with:
+        script: |
+          const fs = require('fs');
+          const { TURN_REF, PR, STRUCTURED_FILE, RUNNER_TEMP } = process.env;
+          const said = `The build is done and its work is on ${TURN_REF}. Only the marking failed, twice: ${PR ? `pull request #${PR}` : 'its pull request'} is still a draft.`;
+          core.warning(said);
+          const structured = JSON.parse(fs.readFileSync(STRUCTURED_FILE, 'utf8'));
+          structured.output = { ...structured.output, pull_request: 'draft' };
+          const file = `${RUNNER_TEMP}/agent-unmarked.json`;
+          fs.writeFileSync(file, JSON.stringify(structured));
+          core.setOutput('file', file);
+          await core.summary.addRaw(said, true).write();
 
     # always, so a failed or cancelled turn reaches n8n too; the action never fails the job
     - name: Report
@@ -240,7 +600,36 @@ jobs:
         context: ${{ steps.address.outputs.session }}
         turn: ${{ inputs.turn || github.event.client_payload.turn }}
         conclusion: ${{ steps.run.outputs.conclusion }}
-        outcome: ${{ steps.run.outcome }}
+        # n8n goes on from a success alone, so it is one only when each after-step the output
+        # asked for succeeded: a commit that failed, was refused or cancelled, or was skipped
+        # because the answer could not be posted, is not on the branch, and the turn failed. A
+        # pull request left a draft fails no turn whose work is on the branch, as long as the
+        # output says so: marked at either try, or said by `unmarked`
+        outcome: ${{ steps.run.outputs.conclusion == 'success' && ((fromJSON(steps.run.outputs.output || '{}').commit_message && steps.commit.outcome != 'success') || (steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != '' && steps.ready.outcome != 'success' && steps.ready_again.outcome != 'success' && steps.unmarked.outcome != 'success')) && 'failure' || steps.run.outcome }}
         session_id: ${{ steps.run.outputs.session_id }}
         comment_id: ${{ steps.run.outputs.comment_id }}
-        structured_file: ${{ steps.run.outputs.structured_file }}
+        # the turn's output, or the copy that says its pull request is still a draft
+        structured_file: ${{ steps.unmarked.outputs.file || steps.run.outputs.structured_file }}
+        # the pull request of `ref`, and the commit the turn left on it, or else the head it read
+        # or its arrange steps left
+        pr: ${{ steps.pr.outputs.number }}
+        sha: ${{ steps.commit.outputs.sha || steps.run.outputs.reviewed_sha || steps.start.outputs.sha || steps.branch.outputs.sha }}
+
+  review:
+    name: Review
+    if: >-
+      (github.event_name != 'repository_dispatch' || github.event.action == 'agent') &&
+      (github.event.sender.id == 235398881 || github.event.sender.id == 4399427) &&
+      (inputs.agent || github.event.client_payload.agent) == 'review'
+    runs-on: claude
+    environment: claude
+    concurrency: *line
+    timeout-minutes: 120
+    # pull requests alone: enough to post a review, and not to push, merge or set a status
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    outputs: *outputs
+    env: *env
+    steps: *steps
