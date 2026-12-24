@@ -20,6 +20,9 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # A step before the turn runs only when an input asks for it (TURN-8), and a step after it only
 # when the turn's output has its key (TURN-15): a turn that asks for neither runs neither.
 #
+# What a repository's checks need installed is its own `.github/actions/agent-setup` action, which
+# the job runs before the code agent's turn when the checkout has one (TURN-49).
+#
 # What differs between repositories is in their variables, each the agent's own when unset:
 # AGENT_MODEL is the model of the turn and of its subagents, and AGENT_MAX_TURNS the turn's cap.
 # A repository of test turns sets a cheap model and a low cap.
@@ -402,6 +405,18 @@ jobs:
         live: ${{ env.TURN_REVIEW != 'true' }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
 
+    # the repository's own setup, from the checkout: what it installs is there for the turn's
+    # checks. The code agent's alone: the others have no shell to run a check with, and the
+    # review's job may write pull requests, which a branch's action must not be handed. A setup
+    # that fails does not stop the turn, since the code agent is the one to repair it
+    - name: Agent setup
+      id: setup
+      if: (inputs.agent || github.event.client_payload.agent) == 'code' && hashFiles('.github/actions/agent-setup/action.yml') != ''
+      continue-on-error: true
+      timeout-minutes: 15
+      # the checkout's own, at the turn's ref, and not the workflow's commit
+      uses: ./.github/actions/agent-setup # zizmor: ignore[self-repository]
+
     # the dispatched prompt is always the turn, never dropped for something new in the thread
     - id: run
       uses: kubed-io/actions/issue-agent@main
@@ -415,8 +430,9 @@ jobs:
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
         prompt_when: always
         # beside the prompt, the trusted comments no turn was given: a dispatch names one message,
-        # and the thread may hold more
-        unseen: "true"
+        # and the thread may hold more. Never for a review: its thread is the pull request's, where
+        # what was said went to a turn on the issue, and is no news to judge the change by
+        unseen: ${{ env.TURN_REVIEW != 'true' }}
         session_key: ${{ steps.address.outputs.session }}
         trusted: ${{ steps.bot.outputs.trusted }}
         live_messages: "true"
@@ -475,6 +491,24 @@ jobs:
         client-id: ${{ vars.GH_CLIENT_ID }}
         private-key: ${{ secrets.GH_APP_KEY }}
         permission-contents: write
+
+    # a repository that asks for a changelog line lets internal work go without one by this
+    # label. Before the commit, so the checks of that push already see it. A label that did not go
+    # on leaves a red check, never a failed turn
+    - name: No changelog
+      id: changelog
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').no_changelog && steps.pr.outputs.number
+      continue-on-error: true
+      uses: actions/github-script@v9
+      env:
+        PR: ${{ steps.pr.outputs.number }}
+        REASON: ${{ fromJSON(steps.run.outputs.output || '{}').no_changelog }}
+      with:
+        github-token: ${{ steps.fresh.outputs.token || steps.app.outputs.token }}
+        script: |
+          const { PR, REASON } = process.env;
+          await github.rest.issues.addLabels({ ...context.repo, issue_number: Number(PR), labels: ['no changelog'] });
+          await core.summary.addRaw(`\`no changelog\` on #${PR}: ${REASON}`, true).write();
 
     # the turn's changes, one signed commit on the turn's branch
     - id: commit

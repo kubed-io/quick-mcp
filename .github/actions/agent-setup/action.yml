@@ -1,0 +1,20 @@
+name: Agent Setup
+description: |
+  What the checks of a build or fix turn need: Python and this package, editable, with its test
+  and build extras. agent.yml runs it before the code agent's turn.
+
+runs:
+  using: composite
+  steps:
+
+  # the floor CI tests, and 3.14 as the default
+  - name: Setup Python
+    uses: actions/setup-python@v7
+    with:
+      python-version: |
+        3.11
+        3.14
+
+  - name: Install
+    shell: bash
+    run: pip install --editable '.[test,build,tasks]'
