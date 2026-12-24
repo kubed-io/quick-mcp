@@ -414,6 +414,9 @@ jobs:
         schema: ${{ steps.address.outputs.schema }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
         prompt_when: always
+        # beside the prompt, the trusted comments no turn was given: a dispatch names one message,
+        # and the thread may hold more
+        unseen: "true"
         session_key: ${{ steps.address.outputs.session }}
         trusted: ${{ steps.bot.outputs.trusted }}
         live_messages: "true"
@@ -491,10 +494,12 @@ jobs:
         # what `base` gained since the checkout's pin
         submodule_base: ${{ env.TURN_BASE }}
 
-    # a token that may mark the pull request ready, minted only when a built plan asks for it:
-    # GitHub refuses the marking to a token that cannot write contents beside pull requests
+    # a token that may mark a pull request ready, minted only for that: GitHub refuses the
+    # mutation to an App's token that cannot write contents as well as pull requests, and the
+    # thread's never writes contents. A failed mint fails the marking, which is said below
     - id: mark
       if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
+      continue-on-error: true
       uses: actions/create-github-app-token@v3
       with:
         client-id: ${{ vars.GH_CLIENT_ID }}
@@ -504,15 +509,51 @@ jobs:
 
     # the plan is built: the pull request of `ref` leaves draft, after the last commit is on it
     # (PROC-75). Only the build task's `ready` says so; a plan that is ready waits as a draft.
-    # With no title git/pr opens nothing
+    # With no title git/pr opens nothing. The work is on the branch by now, so a marking that
+    # fails never fails the turn
     - id: ready
       if: steps.run.outputs.conclusion == 'success' && steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != ''
+      continue-on-error: true
       uses: kubed-io/actions/git/pr@main
       with:
         token: ${{ steps.mark.outputs.token }}
         branch: ${{ env.TURN_REF }}
         base: ${{ env.TURN_BASE }}
         draft: false
+
+    # once more: GitHub may have refused it in passing
+    - id: ready_again
+      if: steps.ready.outcome == 'failure'
+      continue-on-error: true
+      uses: kubed-io/actions/git/pr@main
+      with:
+        token: ${{ steps.mark.outputs.token }}
+        branch: ${{ env.TURN_REF }}
+        base: ${{ env.TURN_BASE }}
+        draft: false
+
+    # still a draft: the run says so, and so does the hand-off, in a copy of the turn's output
+    # with `pull_request: draft` added. The decider reads a failed turn's output not at all, and
+    # this turn did not fail: its build is done and committed
+    - name: Left a draft
+      id: unmarked
+      if: steps.ready_again.outcome == 'failure'
+      uses: actions/github-script@v9
+      env:
+        PR: ${{ steps.pr.outputs.number }}
+        STRUCTURED_FILE: ${{ steps.run.outputs.structured_file }}
+      with:
+        script: |
+          const fs = require('fs');
+          const { TURN_REF, PR, STRUCTURED_FILE, RUNNER_TEMP } = process.env;
+          const said = `The build is done and its work is on ${TURN_REF}. Only the marking failed, twice: ${PR ? `pull request #${PR}` : 'its pull request'} is still a draft.`;
+          core.warning(said);
+          const structured = JSON.parse(fs.readFileSync(STRUCTURED_FILE, 'utf8'));
+          structured.output = { ...structured.output, pull_request: 'draft' };
+          const file = `${RUNNER_TEMP}/agent-unmarked.json`;
+          fs.writeFileSync(file, JSON.stringify(structured));
+          core.setOutput('file', file);
+          await core.summary.addRaw(said, true).write();
 
     # always, so a failed or cancelled turn reaches n8n too; the action never fails the job
     - name: Report
@@ -527,12 +568,14 @@ jobs:
         conclusion: ${{ steps.run.outputs.conclusion }}
         # n8n goes on from a success alone, so it is one only when each after-step the output
         # asked for succeeded: a commit that failed, was refused or cancelled, or was skipped
-        # because the answer could not be posted, is not on the branch, and the turn failed. The
-        # same for the pull request left a draft
-        outcome: ${{ steps.run.outputs.conclusion == 'success' && ((fromJSON(steps.run.outputs.output || '{}').commit_message && steps.commit.outcome != 'success') || (steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != '' && steps.ready.outcome != 'success')) && 'failure' || steps.run.outcome }}
+        # because the answer could not be posted, is not on the branch, and the turn failed. A
+        # pull request left a draft fails no turn whose work is on the branch, as long as the
+        # output says so: marked at either try, or said by `unmarked`
+        outcome: ${{ steps.run.outputs.conclusion == 'success' && ((fromJSON(steps.run.outputs.output || '{}').commit_message && steps.commit.outcome != 'success') || (steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != '' && steps.ready.outcome != 'success' && steps.ready_again.outcome != 'success' && steps.unmarked.outcome != 'success')) && 'failure' || steps.run.outcome }}
         session_id: ${{ steps.run.outputs.session_id }}
         comment_id: ${{ steps.run.outputs.comment_id }}
-        structured_file: ${{ steps.run.outputs.structured_file }}
+        # the turn's output, or the copy that says its pull request is still a draft
+        structured_file: ${{ steps.unmarked.outputs.file || steps.run.outputs.structured_file }}
         # the pull request of `ref`, and the commit the turn left on it, or else the head it read
         # or its arrange steps left
         pr: ${{ steps.pr.outputs.number }}
