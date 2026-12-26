@@ -6,8 +6,9 @@ this module loads no FastMCP.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from fastmcp.server.auth import (
@@ -24,6 +25,7 @@ __all__ = [
     "AuthProvider",
     "JWTVerifier",
     "MultiAuth",
+    "Principal",
     "TokenVerifier",
     "get_access_token",
 ]
@@ -36,6 +38,48 @@ _LAZY = {
     "TokenVerifier": "fastmcp.server.auth",
     "get_access_token": "fastmcp.server.dependencies",
 }
+
+
+_RESERVED = {"anonymous": "anonymous", "token": "admin"}
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """The caller of a request: who it is, and whether it is an admin.
+
+    `anonymous` and `token` are admins, each with the one subject it can have.
+    An `oidc` principal is never an admin, and may not take either of those subjects.
+    """
+
+    kind: Literal["anonymous", "token", "oidc"]
+    subject: str
+    username: str | None = None
+    roles: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "roles", tuple(self.roles))
+        if self.kind in _RESERVED:
+            if self.subject != _RESERVED[self.kind]:
+                raise ValueError(
+                    f"a {self.kind} principal's subject is {_RESERVED[self.kind]!r}"
+                )
+            if self.username is not None or self.roles:
+                raise ValueError(f"a {self.kind} principal has no username or roles")
+        elif self.kind == "oidc":
+            if not self.subject:
+                raise ValueError("an oidc principal needs a non-empty subject")
+            if self.subject in _RESERVED.values():
+                raise ValueError(
+                    f"{self.subject!r} is the subject of another kind of principal"
+                )
+        else:
+            raise ValueError(
+                f"a principal's kind is anonymous, token or oidc, not {self.kind!r}"
+            )
+
+    @property
+    def admin(self) -> bool:
+        return self.kind != "oidc"
 
 
 # Hidden from type checkers, so an unknown name stays an error to them.
