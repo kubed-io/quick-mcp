@@ -179,3 +179,6 @@ jobs:
       with:
         client-id: ${{ vars.GH_CLIENT_ID }}
         private-key: ${{ secrets.GH_APP_KEY }}
+        # starts no workflow, unlike the default, which starts a turn of the old flow
+        event-type: branch-update
+        label: conflict

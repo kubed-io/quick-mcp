@@ -21,7 +21,7 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # when the turn's output has its key (TURN-15): a turn that asks for neither runs neither.
 #
 # What a repository's checks need installed is its own `.github/actions/agent-setup` action, which
-# the job runs before the code agent's turn when the checkout has one (TURN-49).
+# the job runs before a turn of the code agent or of renovate when the checkout has one (TURN-49).
 #
 # What differs between repositories is in their variables, each the agent's own when unset:
 # AGENT_MODEL is the model of the turn and of its subagents, and AGENT_MAX_TURNS the turn's cap.
@@ -41,16 +41,17 @@ run-name: agent ${{ github.event.repository.name }}/${{ inputs.agent || github.e
 # calls it by its full path at `@main`, not as `./.github/workflows/agent.yml`: the local form
 # from a branch's run is expected to be refused, as the group lists the file at `refs/heads/main`.
 #
-# A job that calls it through `workflow_call` must itself grant `contents` and `issues` to read,
-# and `pull-requests` to write, which the review's job asks for: a called workflow can only narrow
-# its caller's permissions. A run chained from a workflow that a `repository_dispatch` of another
-# type started is skipped by the gate, on purpose: the action must be `agent`.
+# A job that calls it through `workflow_call` must itself grant `contents`, `issues`, `checks`
+# and `security-events` to read, and `pull-requests` to write, which the review's job asks for: a
+# called workflow can only narrow its caller's permissions. A run chained from a workflow that a
+# `repository_dispatch` of another type started is skipped by the gate, on purpose: the action must
+# be `agent`.
 #
 # The steps are written once and run in one of two jobs, by the agent's name. `review` is the
 # review agent's: the same steps with a job token that may write pull requests, since a review is
-# posted with that token, as GitHub Actions and not as the App that wrote the code. Its settings
-# deny it a shell, and no step here writes that token to a file. Every other agent's turn is
-# `agent`'s, whose token only reads.
+# posted with that token, as GitHub Actions and not as the App that wrote the code. Any agent may
+# have a shell, or a subagent that does, the review agent too (ADV-12), so no step here writes
+# that token to a file. Every other agent's turn is `agent`'s, whose token only reads.
 #
 # `number` may arrive as a JSON number in a dispatch's payload; it reaches the action as the
 # text of that number, and an empty or 0 number means no thread.
@@ -131,6 +132,9 @@ jobs:
     permissions:
       contents: read
       issues: read
+      # what a fix and a review are told of the checks
+      checks: read
+      security-events: read
       pull-requests: read
     outputs: &outputs
       output: ${{ steps.run.outputs.output }}
@@ -149,7 +153,10 @@ jobs:
       # `true` for the review agent's turn: it is about the pull request of `ref`, and its answer
       # is the job's own
       TURN_REVIEW: ${{ (inputs.agent || github.event.client_payload.agent) == 'review' }}
-      # above a review's answer, filled by issue-agent from the output the decider reads
+      # `true` for the agent of Renovate's pull requests: `number` is the pull request itself, and
+      # `ref` is Renovate's own branch, which only a commit of the turn's output may change
+      TURN_BUMP: ${{ (inputs.agent || github.event.client_payload.agent) == 'renovate' }}
+      # above the answer of either, filled by issue-agent from the output the decider reads
       VERDICT_HEADER: "**Verdict: {{ output.verdict }}**"
     steps: &steps
     # a ref or a base is refused before anything uses it: each names a branch, never a commit or
@@ -176,6 +183,20 @@ jobs:
           echo "::error::base is the ref itself"; exit 1
         fi
 
+    # Renovate deletes the branch of a pull request it closes, and a turn may have waited in its
+    # line since: the branch would be made again, and a pull request opened from it
+    - name: The bump is still open
+      id: bump
+      if: env.TURN_BUMP == 'true'
+      uses: actions/github-script@v9
+      with:
+        script: |
+          const { TURN_REF, TURN_NUMBER } = process.env;
+          const { data } = await github.rest.pulls.get({ ...context.repo, pull_number: Number(TURN_NUMBER) });
+          if (data.state !== 'open' || data.head.ref !== TURN_REF || data.head.repo?.full_name !== data.base.repo.full_name) {
+            core.setFailed(`#${TURN_NUMBER} is no open pull request from '${TURN_REF}': there is nothing to look at`);
+          }
+
     # a token that may make the branch, minted only when `ref` asks for one: the thread's token,
     # below, never writes contents
     - id: arrange
@@ -185,6 +206,45 @@ jobs:
         client-id: ${{ vars.GH_CLIENT_ID }}
         private-key: ${{ secrets.GH_APP_KEY }}
         permission-contents: write
+        # and what the look at the work, next, reads
+        permission-issues: read
+        permission-pull-requests: read
+        permission-actions: read
+
+    # nobody can recall a dispatched turn, and it may have waited in its line until its work was over:
+    # its branch would be made again, with a pull request for a closed issue. Its failure is what
+    # skips every step but the report, which hands off a turn that had nothing to do (TURN-62). An
+    # issue opened again and started anew has an old pull request, so only one that ended since this
+    # run was made counts
+    - name: The work is still open
+      id: over
+      if: env.TURN_NUMBER != '' && env.TURN_BUMP != 'true'
+      uses: actions/github-script@v9
+      with:
+        github-token: ${{ steps.arrange.outputs.token || github.token }}
+        script: |
+          const { TURN_NUMBER, TURN_REF, TURN_BASE, RUNNER_TEMP } = process.env;
+          const { owner, repo } = context.repo;
+          const closed = async (n) => (await github.rest.issues.get({ owner, repo, issue_number: Number(n) })).data.state === 'closed';
+          const ended = async () => {
+            const { data: pulls } = await github.rest.pulls.list({ owner, repo, head: `${owner}:${TURN_REF}`, state: 'all', sort: 'updated', direction: 'desc', per_page: 30 });
+            if (pulls.some((p) => p.state === 'open')) return null;
+            const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            return pulls.find((p) => Date.parse(p.closed_at) >= Date.parse(run.created_at));
+          };
+          const [, epic] = /^issue-([1-9][0-9]*)$/.exec(TURN_BASE) || [];
+          let over = '';
+          if (await closed(TURN_NUMBER)) over = `#${TURN_NUMBER} is closed`;
+          else if (epic && await closed(epic)) over = `the epic #${epic} is closed`;
+          else if (TURN_REF) {
+            const pull = await ended();
+            if (pull) over = `pull request #${pull.number} was ${pull.merged_at ? 'merged' : 'closed'}`;
+          }
+          if (!over) return;
+          const file = `${RUNNER_TEMP}/agent-over.json`;
+          require('fs').writeFileSync(file, JSON.stringify({ output: { over } }));
+          core.setOutput('file', file);
+          core.setFailed(`${over}, so this turn has nothing to do: it changed and posted nothing`);
 
     # A base that is an issue branch is an epic's, and the first turn that needs it makes it
     # (PROC-74): from the default branch, at a start commit, so its pull request can open. The
@@ -302,6 +362,8 @@ jobs:
         permission-contents: read
         permission-issues: write
         permission-pull-requests: write
+        # reads runs alone: to tell that the run behind an old placeholder has ended
+        permission-actions: read
 
     # what the pull request needs and no action gives: how far the branch is ahead of its base,
     # and the title of the issue it is for; and of the epic's issue, for an epic branch this turn
@@ -341,7 +403,7 @@ jobs:
 
     # GitHub opens no pull request on a branch with nothing beyond its base
     - id: start
-      if: env.TURN_BASE != '' && steps.ask.outputs.ahead == '0'
+      if: env.TURN_BASE != '' && steps.ask.outputs.ahead == '0' && env.TURN_BUMP != 'true'
       uses: kubed-io/actions/git/commit@main
       with:
         token: ${{ steps.arrange.outputs.token }}
@@ -358,7 +420,7 @@ jobs:
         token: ${{ steps.app.outputs.token }}
         branch: ${{ env.TURN_REF }}
         base: ${{ env.TURN_BASE }}
-        title: ${{ steps.ask.outputs.title }}
+        title: ${{ env.TURN_BUMP != 'true' && steps.ask.outputs.title || '' }}
         body: "${{ env.TURN_NUMBER && format('Closes #{0}', env.TURN_NUMBER) || '' }}"
 
     # a review is of the pull request of `ref`, where its comment, its turn and its answer go.
@@ -404,18 +466,53 @@ jobs:
         number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
         live: ${{ env.TURN_REVIEW != 'true' }}
         prompt: ${{ inputs.prompt || github.event.client_payload.prompt }}
+        # a turn whose runner was lost left its spinner: this one turns it into a failure note
+        runs_token: ${{ steps.app.outputs.token }}
 
     # the repository's own setup, from the checkout: what it installs is there for the turn's
-    # checks. The code agent's alone: the others have no shell to run a check with, and the
-    # review's job may write pull requests, which a branch's action must not be handed. A setup
-    # that fails does not stop the turn, since the code agent is the one to repair it
+    # checks. For the code agent and renovate alone: their commits are what the checks judge, and
+    # the review's job may write pull requests, so it must not run an action that a branch can
+    # change. A setup that fails does not stop the turn, since its agent is the one to repair it
     - name: Agent setup
       id: setup
-      if: (inputs.agent || github.event.client_payload.agent) == 'code' && hashFiles('.github/actions/agent-setup/action.yml') != ''
+      if: ((inputs.agent || github.event.client_payload.agent) == 'code' || env.TURN_BUMP == 'true') && hashFiles('.github/actions/agent-setup/action.yml') != ''
       continue-on-error: true
       timeout-minutes: 15
       # the checkout's own, at the turn's ref, and not the workflow's commit
       uses: ./.github/actions/agent-setup # zizmor: ignore[self-repository]
+
+    # what the pull request's checks found, for the turns that answer to them: the code scanning
+    # alerts open on it and the annotations on its head, as files the agent reads. Read with the
+    # job's own token, as the App may not read code scanning. A gathering that fails costs the
+    # turn those files, never the turn
+    - name: What the checks found
+      id: checks
+      if: (steps.address.outputs.task == 'fix' || steps.address.outputs.task == 'review-pr' || steps.address.outputs.task == 'bump-review') && steps.pr.outputs.number
+      continue-on-error: true
+      uses: kubed-io/actions/pr-checks@main
+      with:
+        number: ${{ steps.pr.outputs.number }}
+
+    # a sub-issue's agent starts from what its epic's agent knows: its first turn forks the
+    # epic's session, which is in this repository's store alone. Spec and debug turns only, the
+    # first of a sub-issue: plan and code have its own thread to read
+    - name: The epic's session
+      id: family
+      if: env.TURN_NUMBER != '' && ((inputs.agent || github.event.client_payload.agent) == 'spec' || (inputs.agent || github.event.client_payload.agent) == 'debug')
+      continue-on-error: true
+      uses: actions/github-script@v9
+      with:
+        github-token: ${{ steps.app.outputs.token }}
+        script: |
+          const { owner, repo } = context.repo;
+          try {
+            const { data } = await github.request('GET /repos/{owner}/{repo}/issues/{issue_number}/parent', { owner, repo, issue_number: Number(process.env.TURN_NUMBER) });
+            if (!String(data.repository_url).toLowerCase().endsWith(`/repos/${owner}/${repo}`.toLowerCase())) return;
+            core.setOutput('fork_from', `${data.type?.name === 'Bug' ? 'debug' : 'spec'}-${data.number}`);
+          } catch (err) {
+            // 404: the issue has no parent
+            if (err.status !== 404) core.warning(`the epic was not read, so this session starts fresh: ${err.message}`);
+          }
 
     # the dispatched prompt is always the turn, never dropped for something new in the thread
     - id: run
@@ -434,6 +531,15 @@ jobs:
         # what was said went to a turn on the issue, and is no news to judge the change by
         unseen: ${{ env.TURN_REVIEW != 'true' }}
         session_key: ${{ steps.address.outputs.session }}
+        fork_from: ${{ steps.family.outputs.fork_from }}
+        # the one cap on a turn that commits and never gets there: past it the thread says so, and
+        # no turn starts. The other agents are stopped by Dr K or by the decider's own limits
+        max_runs: ${{ ((inputs.agent || github.event.client_payload.agent) == 'code' || env.TURN_BUMP == 'true') && '40' || '0' }}
+        # the first fix comes after the build, whose steps its session need not carry
+        compact: >-
+          ${{ steps.address.outputs.task == 'fix' && 'The plan is built. Keep the rulings of Dr K,
+          what each task built and where, the deviations recorded, and anything a fix needs. Drop
+          the step-by-step implementation: the code, the plan and your notes are the record.' || '' }}
         trusted: ${{ steps.bot.outputs.trusted }}
         live_messages: "true"
         # the live record is keyed by the address, <repository>/<agent>-<number>, which the push
@@ -442,8 +548,8 @@ jobs:
         # how the branch stands against its base is worked out before the turn (TURN-38)
         base: ${{ env.TURN_BASE }}
         # a review says its verdict first, and answers no review thread: its line comments are
-        # in its output, for comment/end
-        header: ${{ env.TURN_REVIEW == 'true' && env.VERDICT_HEADER || '' }}
+        # in its output, for comment/end. The look at a bump says its verdict too
+        header: ${{ (env.TURN_REVIEW == 'true' || env.TURN_BUMP == 'true') && env.VERDICT_HEADER || '' }}
         threads: ${{ env.TURN_REVIEW != 'true' }}
         model: ${{ vars.AGENT_MODEL }}
         max_turns: ${{ vars.AGENT_MAX_TURNS }}
@@ -461,7 +567,8 @@ jobs:
         permission-issues: write
         permission-pull-requests: write
 
-    - if: always() && steps.comment.outputs.comment_id != ''
+    - id: end
+      if: always() && steps.comment.outputs.comment_id != ''
       uses: kubed-io/actions/comment/end@main
       with:
         # a review is posted with the job's own token, which lasts the job
@@ -527,6 +634,53 @@ jobs:
         # a wiki branch this commit starts begins where `base` points the wiki now, so it holds
         # what `base` gained since the checkout's pin
         submodule_base: ${{ env.TURN_BASE }}
+        # a commit that fails leaves its changes in the scratchpad, or they go with the runner
+        keep_to: .issue/scratch/uncommitted
+
+    # issue-agent saved the scratchpad as the turn ended, before the commit: saved once more, as a
+    # newer entry under the prefix the next turn restores
+    - name: Keep the refused changes
+      id: keep
+      if: always() && steps.commit.outputs.kept == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v6
+      with:
+        path: .issue/scratch
+        key: agent-scratch-${{ github.repository_owner }}-${{ github.event.repository.name }}-${{ env.TURN_NUMBER }}-${{ github.run_id }}-${{ github.run_attempt }}-kept
+
+    # the answer went out before the commit, and reads as if its work were on the branch
+    - name: Say the commit was refused
+      id: said
+      if: always() && steps.commit.outcome == 'failure' && steps.comment.outputs.comment_id != ''
+      continue-on-error: true
+      uses: kubed-io/actions/comment/amend@main
+      with:
+        github_token: ${{ env.TURN_REVIEW == 'true' && github.token || steps.fresh.outputs.token || steps.app.outputs.token }}
+        number: ${{ env.TURN_REVIEW == 'true' && steps.pr.outputs.number || env.TURN_NUMBER }}
+        comment_id: ${{ steps.end.outputs.comment_id }}
+        review_id: ${{ steps.end.outputs.review_id }}
+        note: ${{ steps.commit.outputs.summary }}
+
+    # failed checks the agent judged not the branch's (a flaky test, an outage) run once more,
+    # every failed run of the head of `ref`: a token that may re-run them, minted only for that.
+    # The turn has its answer by now, so a rerun that fails costs it nothing
+    - id: rerun_token
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').rerun && env.TURN_REF != ''
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: read
+        permission-actions: write
+
+    - id: rerun
+      if: steps.run.outputs.conclusion == 'success' && fromJSON(steps.run.outputs.output || '{}').rerun && env.TURN_REF != ''
+      continue-on-error: true
+      uses: kubed-io/actions/pr-checks/rerun@main
+      with:
+        github_token: ${{ steps.rerun_token.outputs.token }}
+        ref: ${{ env.TURN_REF }}
 
     # a token that may mark a pull request ready, minted only for that: GitHub refuses the
     # mutation to an App's token that cannot write contents as well as pull requests, and the
@@ -589,6 +743,34 @@ jobs:
           core.setOutput('file', file);
           await core.summary.addRaw(said, true).write();
 
+    # a turn that ends with its branch still behind its base, or one that has just merged it: the
+    # update of its own pull request, which leaves a current one alone and takes the `conflict`
+    # label off or puts it on (PROC-71). After the commit, so it compares what the turn left, and
+    # before the report, so the next turn starts on the updated branch. It discards the
+    # checkout's uncommitted changes, which `keep` has saved by now. Never the turn's failure, and
+    # never on Renovate's branch, which it rebases by itself
+    - id: update_token
+      if: always() && env.TURN_REVIEW != 'true' && env.TURN_BUMP != 'true' && env.TURN_BASE != '' && steps.pr.outputs.number
+      continue-on-error: true
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id: ${{ vars.GH_CLIENT_ID }}
+        private-key: ${{ secrets.GH_APP_KEY }}
+        permission-contents: write
+        permission-pull-requests: write
+        permission-actions: read
+
+    - id: update
+      if: always() && steps.update_token.outputs.token
+      continue-on-error: true
+      uses: kubed-io/actions/pr-update@main
+      with:
+        token: ${{ steps.update_token.outputs.token }}
+        pull-request: ${{ steps.pr.outputs.number }}
+        # starts no workflow, unlike the default, which starts a turn of the old flow
+        event-type: branch-update
+        label: conflict
+
     # always, so a failed or cancelled turn reaches n8n too; the action never fails the job
     - name: Report
       if: always()
@@ -599,17 +781,21 @@ jobs:
         address: ${{ steps.address.outputs.address }}
         context: ${{ steps.address.outputs.session }}
         turn: ${{ inputs.turn || github.event.client_payload.turn }}
-        conclusion: ${{ steps.run.outputs.conclusion }}
+        # a turn whose work was over is a success with nothing done, as its output says
+        conclusion: ${{ steps.over.outputs.file && 'success' || steps.run.outputs.conclusion }}
         # n8n goes on from a success alone, so it is one only when each after-step the output
         # asked for succeeded: a commit that failed, was refused or cancelled, or was skipped
         # because the answer could not be posted, is not on the branch, and the turn failed. A
         # pull request left a draft fails no turn whose work is on the branch, as long as the
         # output says so: marked at either try, or said by `unmarked`
-        outcome: ${{ steps.run.outputs.conclusion == 'success' && ((fromJSON(steps.run.outputs.output || '{}').commit_message && steps.commit.outcome != 'success') || (steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != '' && steps.ready.outcome != 'success' && steps.ready_again.outcome != 'success' && steps.unmarked.outcome != 'success')) && 'failure' || steps.run.outcome }}
+        outcome: ${{ steps.over.outputs.file && 'success' || steps.run.outputs.conclusion == 'success' && ((fromJSON(steps.run.outputs.output || '{}').commit_message && steps.commit.outcome != 'success') || (steps.address.outputs.task == 'build-task' && fromJSON(steps.run.outputs.output || '{}').status == 'ready' && env.TURN_REF != '' && steps.ready.outcome != 'success' && steps.ready_again.outcome != 'success' && steps.unmarked.outcome != 'success')) && 'failure' || steps.run.outcome }}
+        # a failed turn whose answer stands but for its commit: the decider still carries out what the
+        # answer says, so its output is handed off with the reason (PROC-109, PROC-105)
+        refused: ${{ steps.run.outputs.conclusion == 'success' && (steps.refuse.outcome == 'failure' && 'no branch' || steps.commit.outcome == 'failure' && steps.commit.outputs.conflicts && 'branch moved') || '' }}
         session_id: ${{ steps.run.outputs.session_id }}
         comment_id: ${{ steps.run.outputs.comment_id }}
-        # the turn's output, or the copy that says its pull request is still a draft
-        structured_file: ${{ steps.unmarked.outputs.file || steps.run.outputs.structured_file }}
+        # the turn's output, or the copy that says its pull request is still a draft, or why there is none
+        structured_file: ${{ steps.over.outputs.file || steps.unmarked.outputs.file || steps.run.outputs.structured_file }}
         # the pull request of `ref`, and the commit the turn left on it, or else the head it read
         # or its arrange steps left
         pr: ${{ steps.pr.outputs.number }}
@@ -629,6 +815,8 @@ jobs:
     permissions:
       contents: read
       issues: read
+      checks: read
+      security-events: read
       pull-requests: write
     outputs: *outputs
     env: *env
