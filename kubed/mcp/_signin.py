@@ -13,15 +13,18 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from fastmcp.server.dependencies import get_http_request
 from pydantic import Field, SecretStr
+from starlette.responses import JSONResponse
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
 from .auth import Principal
 from .container import SERVING
 from .inject import _locate
+from .openapi import Error
 
 if TYPE_CHECKING:
     from starlette.requests import Request
+    from starlette.responses import Response
 
     from .app import QuickMCP
     from .components import Component
@@ -169,6 +172,21 @@ def current() -> Principal | None:
     if isinstance(user, AuthenticatedUser) and isinstance(user.access_token, _Signed):
         return user.access_token.principal
     return None
+
+
+def refused(mcp: QuickMCP, request: Request) -> Response | None:
+    """The ``401`` for a request to a checked route whose bearer didn't get in, or None
+    when the route may run: with no sign-in, or no HTTP auth, nothing is checked."""
+    if record(mcp._container) is None or mcp.auth is None:
+        return None
+    # As /mcp checks it: FastMCP's auth middleware sets the user a bearer gets in as.
+    if isinstance(request.scope.get("user"), AuthenticatedUser):
+        return None
+    return JSONResponse(
+        Error(error="unauthorized").model_dump(),
+        status_code=401,
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 async def injected() -> Principal:
