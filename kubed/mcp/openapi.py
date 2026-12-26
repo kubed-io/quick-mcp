@@ -255,29 +255,35 @@ _BEARER = {"type": "http", "scheme": "bearer"}
 def _security(auth: Any) -> dict[str, dict[str, Any]]:
     """The security schemes ``auth`` implies, by name.
 
-    A token verifier is ``bearer``, an OIDC proxy ``oidc``, a ``MultiAuth`` the union of
-    its server's and its verifiers', and any other provider ``bearer``.
+    A token verifier is ``bearer``, an OIDC proxy or ``OidcAuth``'s verifier ``oidc``, a
+    ``MultiAuth`` the union of its server's and its verifiers', and any other provider
+    ``bearer``.
     """
     if auth is None:
         return {}
     from fastmcp.server.auth import MultiAuth
     from fastmcp.server.auth.oidc_proxy import OIDCProxy
 
+    from ._oidc import OidcVerifier
+
     if isinstance(auth, MultiAuth):
         found: dict[str, dict[str, Any]] = {}
         for part in (auth.server, *auth.verifiers):
             found.update(_security(part))
         return found
+    issuer = None
     if isinstance(auth, OIDCProxy):
         issuer = auth.oidc_config.issuer
-        if issuer is not None:
-            return {
-                "oidc": {
-                    "type": "openIdConnect",
-                    "openIdConnectUrl": f"{str(issuer).rstrip('/')}"
-                    "/.well-known/openid-configuration",
-                }
+    elif isinstance(auth, OidcVerifier):
+        issuer = auth.issuer
+    if issuer is not None:
+        return {
+            "oidc": {
+                "type": "openIdConnect",
+                "openIdConnectUrl": f"{str(issuer).rstrip('/')}"
+                "/.well-known/openid-configuration",
             }
+        }
     # A TokenVerifier, and any other provider: open call 5's fallback.
     return {"bearer": dict(_BEARER)}
 
