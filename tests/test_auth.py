@@ -241,6 +241,7 @@ async def test_a_server_without_sign_in_has_no_principal() -> None:  # AUTH-11
     async with Client(mcp.server) as client:
         got = await client.call_tool("whoami", raise_on_error=False)
     assert got.is_error  # as any key with no recipe fails (DI-15)
+    assert "dependency 'who' for whoami" in got.content[0].text
 
 
 async def test_two_servers_keep_their_own_sign_in() -> None:  # AUTH-11
