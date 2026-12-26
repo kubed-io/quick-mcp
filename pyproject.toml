@@ -85,6 +85,10 @@ build = [
 test = [
   "pytest",
   "pytest-asyncio",
+  # CI runs the suite on four workers, each test file on one (test.yml), in an order shuffled on
+  # every run, so a test that leans on another one fails there.
+  "pytest-randomly",
+  "pytest-xdist",
   # CI checks the formatting, and a new ruff minor can change its style: move this pin and
   # lint.yml's together, in a change that reformats.
   "ruff>=0.17.8,<0.18",
