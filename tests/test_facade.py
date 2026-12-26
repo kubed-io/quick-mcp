@@ -138,7 +138,13 @@ OWN = {
         "lookup",
     },
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
-    "kubed.mcp.auth": {"AuthSettings", "Principal", "TokenAuth", "principal"},
+    "kubed.mcp.auth": {
+        "AuthSettings",
+        "OidcSettings",
+        "Principal",
+        "TokenAuth",
+        "principal",
+    },
     "kubed.mcp.request": {"Values", "request_values"},
     "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.health": {"HealthComponent"},
@@ -183,7 +189,13 @@ OWN = {
 }
 
 # What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
-OWN_AUTH_NAMES: list[str] = ["AuthSettings", "Principal", "TokenAuth", "principal"]
+OWN_AUTH_NAMES: list[str] = [
+    "AuthSettings",
+    "OidcSettings",
+    "Principal",
+    "TokenAuth",
+    "principal",
+]
 
 
 @pytest.mark.parametrize("facade", FACADES)
@@ -299,8 +311,10 @@ def test_the_auth_schema_loads_no_fastmcp_and_marks_the_token_sensitive() -> (
     lines = _run(
         "import sys, json\n"
         "from kubed.mcp import config_schema\n"
-        "from kubed.mcp.auth import AuthSettings\n"
-        "token = config_schema(AuthSettings)['$defs']['AuthSettings']['properties']['token']\n"
+        "from kubed.mcp.auth import AuthSettings, OidcSettings\n"
+        "schema = config_schema(AuthSettings, OidcSettings)\n"
+        "assert schema['properties']['oidc']\n"
+        "token = schema['$defs']['AuthSettings']['properties']['token']\n"
         f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}], token['sensitive'])"
     )
     assert lines[-2] == "[] True"

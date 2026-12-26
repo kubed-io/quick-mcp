@@ -9,11 +9,11 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 
-from ._config import Config, Field, config
+from ._config import Config, Field, NoDecode, config
 from .components import Component
 
 if TYPE_CHECKING:
@@ -35,6 +35,7 @@ __all__ = [
     "AuthSettings",
     "JWTVerifier",
     "MultiAuth",
+    "OidcSettings",
     "Principal",
     "TokenAuth",
     "TokenVerifier",
@@ -117,6 +118,81 @@ class AuthSettings(Config):
         if value is not None and not value.get_secret_value():
             raise ValueError("the token is empty: leave it unset for no token")
         return value
+
+
+_OIDC_ON = ("issuer", "audience", "jwks_uri")
+
+
+@config("oidc")
+class OidcSettings(Config):
+    """The issuer whose JWTs a server lets in, on when its three are set (AUTH-4)."""
+
+    issuer: str | None = Field(
+        None,
+        doc="The issuer a JWT must name; with audience and jwks_uri, turns OIDC on.",
+        env="OIDC_ISSUER",
+        arg="--oidc-issuer",
+    )
+    audience: str | None = Field(
+        None,
+        doc="The audience a JWT must include.",
+        env="OIDC_AUDIENCE",
+        arg="--oidc-audience",
+    )
+    jwks_uri: str | None = Field(
+        None,
+        doc="Where the issuer publishes its signing keys.",
+        env="OIDC_JWKS_URI",
+        arg="--oidc-jwks-uri",
+    )
+    roles: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        doc="A JWT must hold one of these roles; empty checks none.",
+        env="OIDC_ROLES",
+        arg="--oidc-roles",
+    )
+    roles_claim: str = Field(
+        "roles",
+        doc="The claim holding the roles; dots walk into objects.",
+        env="OIDC_ROLES_CLAIM",
+        arg="--oidc-roles-claim",
+    )
+
+    @field_validator("issuer", "jwks_uri")
+    @classmethod
+    def _http(cls, value: str | None) -> str | None:
+        if value is not None and not value.startswith(("https://", "http://")):
+            raise ValueError("must be an http(s) URL")
+        return value
+
+    @field_validator("roles", mode="before")
+    @classmethod
+    def _comma_list(cls, value: object) -> object:
+        # Read as selenium-flow's CommaList: each item trimmed, an empty one dropped.
+        if isinstance(value, str):
+            value = value.split(",")
+        if not isinstance(value, list):
+            return value
+        return [
+            part.strip() if isinstance(part, str) else part
+            for part in value
+            if not (isinstance(part, str) and not part.strip())
+        ]
+
+    @model_validator(mode="after")
+    def _together(self) -> OidcSettings:
+        missing = [f"oidc.{name}" for name in _OIDC_ON if not getattr(self, name)]
+        if 0 < len(missing) < len(_OIDC_ON):
+            raise ValueError(
+                f"missing {' and '.join(missing)}: "
+                "issuer, audience and jwks_uri are set together or not at all"
+            )
+        return self
+
+
+def _oidc_set(section: OidcSettings) -> bool:
+    """Whether OIDC is on: its three are set, as its load already made sure."""
+    return bool(section.issuer)
 
 
 class TokenAuth(Component):
