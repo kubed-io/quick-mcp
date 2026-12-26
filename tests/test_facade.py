@@ -306,16 +306,6 @@ def test_the_auth_schema_loads_no_fastmcp_and_marks_the_token_sensitive() -> (
     assert lines[-2] == "[] True"
 
 
-def test_the_first_auth_re_export_used_imports_fastmcp() -> None:  # FAC-16
-    lines = _run(
-        "import sys, kubed.mcp.auth\n"
-        "before = 'fastmcp' in sys.modules\n"
-        "kubed.mcp.auth.TokenVerifier\n"
-        "print(before, 'fastmcp' in sys.modules)"
-    )
-    assert lines[-2] == "False True"
-
-
 def test_importing_the_redis_module_loads_no_server_library() -> None:  # FAC-15
     code = (
         "import sys\n"

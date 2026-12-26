@@ -6,6 +6,7 @@ this module loads no FastMCP.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Literal, cast
@@ -68,7 +69,13 @@ class Principal:
     roles: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not isinstance(self.subject, str):
+            raise ValueError("a principal's subject is a str")
+        if isinstance(self.roles, str) or not isinstance(self.roles, Iterable):
+            raise ValueError("a principal's roles are a tuple of str, not one str")
         object.__setattr__(self, "roles", tuple(self.roles))
+        if not all(isinstance(role, str) for role in self.roles):
+            raise ValueError("a principal's roles are each a str")
         if self.kind in _RESERVED:
             if self.subject != _RESERVED[self.kind]:
                 raise ValueError(

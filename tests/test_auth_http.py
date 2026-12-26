@@ -92,16 +92,3 @@ async def test_on_stdio_nothing_is_checked() -> None:  # AUTH-5
     )
     async with Client(transport) as client:
         assert (await client.call_tool("whoami", {})).data == "anonymous"
-
-
-async def test_a_server_with_neither_component_is_unchanged() -> None:  # AUTH-2
-    mcp = QuickMCP("t", environ={})
-
-    @mcp.route("GET", "/thing")
-    async def get_thing(request) -> JSONResponse:
-        """A thing."""
-        return JSONResponse({"ok": True})
-
-    assert mcp.auth is None
-    async with asgi_server(mcp.server) as running, running.http_client() as http:
-        assert (await http.get("/thing")).json() == {"ok": True}

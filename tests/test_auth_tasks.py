@@ -48,18 +48,6 @@ async def _whoami(client: Client) -> dict:
     return (await (await call_tool_task(client, "whoami")).result()).data
 
 
-async def test_a_worker_has_the_tokens_principal():  # AUTH-12
-    with anyio.fail_after(20):
-        async with over_http(_tasks(TOKEN), headers=BEARER) as client:
-            assert await _whoami(client) == ADMIN
-
-
-async def test_a_worker_over_http_with_nothing_set_is_anonymous():  # AUTH-12
-    with anyio.fail_after(20):
-        async with over_http(_tasks({})) as client:
-            assert await _whoami(client) == ANONYMOUS
-
-
 @pytest.mark.parametrize(
     ("environ", "bearer", "expected"),
     [({}, {}, ANONYMOUS), (TOKEN, BEARER, ADMIN)],

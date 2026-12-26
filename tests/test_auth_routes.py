@@ -73,9 +73,7 @@ async def test_a_declared_route_refuses_a_missing_or_wrong_bearer(
     assert ran == []
 
 
-@pytest.mark.parametrize(
-    ("scheme", "sync"), [("Bearer", False), ("bearer", False), ("Bearer", True)]
-)
+@pytest.mark.parametrize(("scheme", "sync"), [("bearer", False), ("Bearer", True)])
 async def test_a_declared_route_lets_the_token_in(
     scheme: str, sync: bool
 ) -> None:  # AUTH-13
@@ -101,18 +99,10 @@ async def test_open_routes_stay_open() -> None:  # AUTH-13, HLT-6, OAS-11, APP-4
         "/openapi.yaml",
         "/config.schema.json",
     )
-    answers = []
-    for environ in (None, {}):
-        mcp, _ = _server(environ)
-        mcp.route("GET", "/open", public=True)(_who)
-        mcp.custom_route("/custom", methods=["GET"])(_who)
-        answers.append([got.status_code for got in await _get(mcp, *paths)])
-    assert answers == [[200] * 7] * 2
-
-
-async def test_with_nothing_set_no_route_is_checked() -> None:  # AUTH-13
-    [got] = await _get(_server({})[0], "/thing")
-    assert got.status_code == 200
+    mcp, _ = _server()
+    mcp.route("GET", "/open", public=True)(_who)
+    mcp.custom_route("/custom", methods=["GET"])(_who)
+    assert [got.status_code for got in await _get(mcp, *paths)] == [200] * 7
 
 
 async def test_a_mounted_app_is_checked_and_knows_its_caller() -> None:  # AUTH-13

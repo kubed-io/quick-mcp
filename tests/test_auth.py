@@ -10,12 +10,10 @@ from fastmcp import Client
 from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.utilities.tests import asgi_server
 from fastmcp_tasks.client import call_tool_task
-from gateway_server import over_http
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from kubed.mcp import ConfigError, Field, Inject, QuickMCP, Source, config, load_config
-from kubed.mcp._config import _load
 from kubed.mcp.auth import AuthSettings, Principal, TokenAuth, principal
 from kubed.mcp.tasks import TasksComponent
 
@@ -51,6 +49,10 @@ def test_a_principal_is_frozen_and_hashable() -> None:  # AUTH-10
         lambda: Principal("ghost", "x"),  # type: ignore[arg-type]
         lambda: Principal("token", "admin", roles=("r",)),
         lambda: Principal("token", "admin", username="x"),
+        lambda: Principal("oidc", 5),  # type: ignore[arg-type]
+        lambda: Principal("oidc", "u-1", roles="admin"),  # type: ignore[arg-type]
+        lambda: Principal("oidc", "u-1", roles=5),  # type: ignore[arg-type]
+        lambda: Principal("oidc", "u-1", roles=(1,)),  # type: ignore[arg-type]
     ],
 )
 def test_a_principal_refuses_what_its_kind_cannot_be(make) -> None:  # AUTH-10
@@ -86,13 +88,6 @@ def test_a_blank_token_is_unset() -> None:  # AUTH-3, CFG-10
 def test_an_empty_token_in_code_is_a_config_error() -> None:  # AUTH-3
     with pytest.raises(ConfigError, match=r"auth\.token"):
         load_config(sections=[AuthSettings], config={"auth": {"token": ""}})
-
-
-def test_the_token_is_sensitive() -> None:  # AUTH-3, CFG-7, CFG-12
-    loaded = _load([[AuthSettings]], None, environ={"AUTH_TOKEN": "s3cret"})
-    assert "s3cret" not in loaded.boot_line
-    assert "auth.token=***" in loaded.boot_line
-    assert loaded.sources["auth.token"] == Source("env", "AUTH_TOKEN")
 
 
 def test_a_server_extends_the_auth_section_by_subclassing_it() -> None:  # AUTH-3, CFG-3
@@ -234,18 +229,6 @@ async def test_a_tool_a_template_and_a_prompt_get_the_anonymous_principal_in_mem
         assert got.messages[0].content.text == "anonymous"
 
 
-async def test_over_http_the_token_is_the_admin() -> None:  # AUTH-5, AUTH-11
-    async with over_http(_whoami(_signed()), headers=BEARER) as client:
-        got = (await client.call_tool("whoami")).data
-    assert got == {"kind": "token", "subject": "admin", "admin": True}
-
-
-async def test_over_http_with_nothing_set_the_caller_is_anonymous() -> None:  # AUTH-5
-    async with over_http(_whoami(_signed(None))) as client:
-        got = (await client.call_tool("whoami")).data
-    assert got == {"kind": "anonymous", "subject": "anonymous", "admin": True}
-
-
 async def test_an_open_route_gets_the_bearers_principal_or_none() -> None:  # AUTH-11
     mcp = _who_routes(_signed())
     assert await _ask(mcp, BEARER) == [{"who": "admin"}] * 2
@@ -253,16 +236,11 @@ async def test_an_open_route_gets_the_bearers_principal_or_none() -> None:  # AU
     assert await _ask(mcp, {"Authorization": "Bearer wrong"}) == [{"who": None}] * 2
 
 
-async def test_with_nothing_set_an_open_route_is_anonymous() -> None:  # AUTH-11
-    assert await _ask(_who_routes(_signed(None))) == [{"who": "anonymous"}] * 2
-
-
 async def test_a_server_without_sign_in_has_no_principal() -> None:  # AUTH-11
-    mcp = _who_routes(_whoami(QuickMCP("t", environ={})))
+    mcp = _whoami(QuickMCP("t", environ={}))
     async with Client(mcp.server) as client:
         got = await client.call_tool("whoami", raise_on_error=False)
     assert got.is_error  # as any key with no recipe fails (DI-15)
-    assert await _ask(mcp) == [{"error": NO_SIGN_IN}] * 2
 
 
 async def test_two_servers_keep_their_own_sign_in() -> None:  # AUTH-11

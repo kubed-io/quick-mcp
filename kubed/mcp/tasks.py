@@ -52,8 +52,11 @@ _log = logging.getLogger("kubed.mcp.tasks")
 #   that isn't FastMCP's (a ``work`` function), and its ``task_scope``, None when no
 #   access token was behind the call (``_signin._off_request`` reads both);
 # - the snapshot's restore setting the background headers that
-#   ``get_http_headers()`` reads in a worker, empty when it restored none.
-_FASTMCP_CHECKED = "fastmcp 4.2.7, fastmcp-tasks 4.2.7, pydocket 0.33.2"
+#   ``get_http_headers()`` reads in a worker, empty when it restored none;
+# - the auth provider's app-wide ``AuthenticationMiddleware`` setting ``scope["user"]``
+#   on custom routes too, an ``AuthenticatedUser`` for a bearer that gets in
+#   (``_signin.refused`` and ``_signin.current`` read it).
+_FASTMCP_CHECKED = "fastmcp 4.2.11, fastmcp-tasks 4.2.11, pydocket 0.36.3"
 
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
 
