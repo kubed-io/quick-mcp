@@ -209,9 +209,10 @@ async def test_concurrent_probes_share_one_run() -> None:
         async with anyio.create_task_group() as tg:
             tg.start_soon(enter)
             await anyio.sleep(0.05)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://t"
-            ) as client, anyio.create_task_group() as probes:
+            async with (
+                httpx.AsyncClient(transport=transport, base_url="http://t") as client,
+                anyio.create_task_group() as probes,
+            ):
                 for _ in range(10):
                     probes.start_soon(probe, client)
                 await anyio.sleep(0.2)
@@ -249,9 +250,10 @@ async def test_concurrent_probes_share_one_run_at_ttl_zero() -> None:
         async with anyio.create_task_group() as tg:
             tg.start_soon(enter)
             await anyio.sleep(0.05)
-            async with httpx.AsyncClient(
-                transport=transport, base_url="http://t"
-            ) as client, anyio.create_task_group() as probes:
+            async with (
+                httpx.AsyncClient(transport=transport, base_url="http://t") as client,
+                anyio.create_task_group() as probes,
+            ):
                 for _ in range(10):
                     probes.start_soon(probe, client)
                 await anyio.sleep(0.2)

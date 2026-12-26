@@ -45,9 +45,10 @@ jobs:
       contents: read
     services:
       redis:
-        # Docker Hub's official image through AWS's public mirror: GitHub-hosted runners' anonymous
-        # Docker Hub pulls get rate-limited, and Dependabot PRs get no secrets for a login.
-        image: public.ecr.aws/docker/library/redis:8
+        # Docker Hub's official image through Google's public mirror: GitHub-hosted runners'
+        # anonymous Docker Hub pulls get rate-limited, Dependabot PRs get no secrets for a login,
+        # and AWS's public mirror refuses pulls once its data limit is exceeded.
+        image: mirror.gcr.io/library/redis:8
         ports:
         - 6379:6379
         options: >-
@@ -85,9 +86,12 @@ jobs:
       run: pip install .[test,tasks]
 
     # --junit-xml feeds `Test results`, which turns a failing assertion into a named
-    # test rather than a wall of pytest output.
+    # test rather than a wall of pytest output. Four workers, one per core of a public
+    # repository's runner; --dist loadfile keeps each test file on one worker, so a file's
+    # module-level state is never split. pytest-randomly shuffles the order on every run and
+    # prints the seed at the top of the log: `pytest --randomly-seed=<seed>` repeats it.
     - name: Test
-      run: pytest --junit-xml=dist/test-results.xml
+      run: pytest -n 4 --dist loadfile --junit-xml=dist/test-results.xml
 
     # One artifact per leg, so a sweep does not have five uploads racing for one name.
     - name: Upload Test Results

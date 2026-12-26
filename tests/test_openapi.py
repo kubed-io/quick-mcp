@@ -292,7 +292,10 @@ async def test_paths_are_sorted_and_head_is_not_described():
     mcp.route("GET", "/b")(handler)
     mcp.route("GET", "/a")(_third)
     doc = await built(mcp)
-    assert [p for p in doc["paths"] if p not in ("/health", "/ready", "/started")] == ["/a", "/b"]
+    assert [p for p in doc["paths"] if p not in ("/health", "/ready", "/started")] == [
+        "/a",
+        "/b",
+    ]
     assert list(doc["paths"]["/a"]) == ["get"]
 
 
@@ -537,7 +540,9 @@ async def test_a_version_equal_to_fastmcps_own_is_the_servers():
     unversioned = QuickMCP("t", environ={}, distribution="kubed-mcp")
     assert (await built(unversioned))["info"]["version"] != fastmcp.__version__
     unset = QuickMCP("t", environ={}, version=None, distribution="kubed-mcp")
-    assert (await built(unset))["info"]["version"] == (await built(unversioned))["info"]["version"]
+    assert (await built(unset))["info"]["version"] == (await built(unversioned))[
+        "info"
+    ]["version"]
 
 
 @pytest.mark.parametrize(

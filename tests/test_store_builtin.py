@@ -227,7 +227,9 @@ async def test_a_server_that_never_asks_opens_nothing(monkeypatch):
     assert out.returncode == 0, out.stderr
 
 
-async def test_a_redis_store_is_pinged_at_start(engine_name, store_environ, monkeypatch):
+async def test_a_redis_store_is_pinged_at_start(
+    engine_name, store_environ, monkeypatch
+):
     if engine_name == "memory":
         pytest.skip("memory is not pinged")
     entered: list[str] = []
@@ -431,11 +433,15 @@ async def test_a_tool_waits_for_a_change_another_tool_makes(store_environ, bound
 
     @mcp.tool
     async def start(store: Inject[Store]) -> dict:
-        return await store.update("task", lambda v: {"version": 1}, create=True, notify=True)
+        return await store.update(
+            "task", lambda v: {"version": 1}, create=True, notify=True
+        )
 
     @mcp.tool
     async def advance(store: Inject[Store]) -> dict:
-        return await store.update("task", lambda r: {"version": r["version"] + 1}, notify=True)
+        return await store.update(
+            "task", lambda r: {"version": r["version"] + 1}, notify=True
+        )
 
     @mcp.tool
     async def wait_for_two(store: Inject[Store], bus: Inject[Bus]) -> dict | None:
@@ -500,13 +506,20 @@ async def test_the_bus_and_the_store_share_one_engine():  # BUS-8
         return mcp
 
     async with Client(build({}).server) as client:
-        assert json.loads((await client.call_tool("engines", {})).content[0].text) == [True, "MemoryEngine"]
+        assert json.loads((await client.call_tool("engines", {})).content[0].text) == [
+            True,
+            "MemoryEngine",
+        ]
     with STORES.add("spy", _Spy):
         async with Client(build({"STORE_ENGINE": "spy"}).server) as client:
-            assert json.loads((await client.call_tool("engines", {})).content[0].text) == [True, "_Spy"]
+            assert json.loads(
+                (await client.call_tool("engines", {})).content[0].text
+            ) == [True, "_Spy"]
 
 
-async def test_the_buses_channels_follow_the_base_prefix(store_environ, bounded):  # BUS-8, STO-21
+async def test_the_buses_channels_follow_the_base_prefix(
+    store_environ, bounded
+):  # BUS-8, STO-21
     prefix = f"base{uuid4().hex[:8]}"
     mcp = QuickMCP("t", environ=store_environ | {"STORE_PREFIX": prefix})
 

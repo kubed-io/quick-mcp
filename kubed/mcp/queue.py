@@ -46,9 +46,7 @@ class _Gone(Exception):
 def _name(noun: str, value: Any) -> str:
     if not isinstance(value, str):
         raise TypeError(f"inbox {noun} must be a str; got {value!r}")
-    if not value or any(
-        c.isspace() or unicodedata.category(c) == "Cc" for c in value
-    ):
+    if not value or any(c.isspace() or unicodedata.category(c) == "Cc" for c in value):
         raise ValueError(
             f"inbox {noun} {value!r} is empty or holds whitespace or a control "
             "character"

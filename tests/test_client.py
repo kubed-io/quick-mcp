@@ -213,7 +213,12 @@ def test_a_user_agent_tie_goes_to_the_later_add_over_a_built_in():
 
 def test_raw_name_and_version_are_the_first_clientinfo_read():
     c = _Clients().resolve(None, info("my-sdk", "9"), info("claude-code", "2"))
-    assert (c.name, c.source, c.raw_name, c.version) == ("claude", "session", "my-sdk", "9")
+    assert (c.name, c.source, c.raw_name, c.version) == (
+        "claude",
+        "session",
+        "my-sdk",
+        "9",
+    )
 
 
 def test_raw_name_and_version_are_cut_to_256():

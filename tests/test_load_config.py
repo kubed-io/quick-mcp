@@ -310,7 +310,10 @@ def test_a_refused_header_prefix_leaves_the_load_unbuilt() -> None:
 @pytest.mark.parametrize(
     ("name", "replacement"),
     [
-        ("STORE_URL", "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)"),
+        (
+            "STORE_URL",
+            "set store.engine (STORE_ENGINE) and the redis section (REDIS_*)",
+        ),
         ("TASKS_URL", "the tasks run on the store's engine (STORE_ENGINE, REDIS_*)"),
         ("TASKS_NAME", "Docket is named <store prefix>-tasks (STORE_PREFIX)"),
         ("TASKS_CONCURRENCY", "pass TasksComponent(concurrency=...) in code"),
