@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import json
 import re
@@ -136,9 +137,34 @@ def _declare(
         path,
         methods=list(methods),
         include_in_schema=fields.get("include_in_schema", True),
-    )(fn)
+    )(fn if fields.get("public", False) else _checked(mcp, fn))
+    # The handler itself is recorded, so the check leaves the document as it was.
     mcp._routes.add(_Route(methods, path, fn, **fields))
     return fn
+
+
+def _checked(mcp: QuickMCP, fn: F) -> F:
+    """``fn``, run only for a request sign-in lets in (AUTH-13)."""
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def checked(request: Any) -> Any:
+            from . import _signin
+
+            denied = _signin.refused(mcp, request)
+            return denied if denied is not None else await fn(request)
+
+    else:
+        # Starlette runs a plain handler in a thread; so does the check.
+
+        @functools.wraps(fn)
+        def checked(request: Any) -> Any:
+            from . import _signin
+
+            denied = _signin.refused(mcp, request)
+            return denied if denied is not None else fn(request)
+
+    return checked  # type: ignore[return-value]
 
 
 def _refuse_served_twice(
@@ -172,6 +198,8 @@ def _unlisted(mcp: QuickMCP) -> list[tuple[str, str]]:
         for route in mcp.server._additional_http_routes
         if isinstance(route, Route)
         and route.endpoint not in held
+        # A checked route serves a wrapper of the handler it recorded (`_checked`).
+        and getattr(route.endpoint, "__wrapped__", None) not in held
         and route.include_in_schema
     ]
 
