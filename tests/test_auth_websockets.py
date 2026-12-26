@@ -7,11 +7,13 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-from starlette.testclient import TestClient
+from starlette.testclient import TestClient, WebSocketDenialResponse
 from starlette.websockets import WebSocket
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.auth import OidcAuth, TokenAuth, principal
+
+BEARER = {"Authorization": "Bearer s3cret"}
 
 
 def _server(
@@ -72,3 +74,31 @@ def test_principal_in_a_websocket_names_the_sign_in_to_add() -> None:  # AUTH-11
         said = socket.receive_text()
     assert "TokenAuth" in said
     assert "OidcAuth" in said
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {"Authorization": "Bearer nope"}, {"Authorization": "Basic s3cret"}],
+    ids=["none", "wrong", "basic"],
+)
+def test_a_websocket_refuses_a_missing_or_wrong_bearer(headers) -> None:  # AUTH-16
+    mcp, ran = _server()
+    with (
+        TestClient(mcp.server.http_app()) as client,
+        pytest.raises(WebSocketDenialResponse) as refused,
+        client.websocket_connect("/live/a", headers=headers),
+    ):
+        pass
+    assert refused.value.status_code == 401
+    assert refused.value.headers["www-authenticate"] == "Bearer"
+    assert refused.value.json() == {"error": "unauthorized", "detail": None}
+    assert ran == []
+
+
+def test_a_websocket_lets_the_token_in() -> None:  # AUTH-16
+    mcp, _ = _server()
+    with (
+        TestClient(mcp.server.http_app()) as client,
+        client.websocket_connect("/live/a", headers=BEARER) as socket,
+    ):
+        assert socket.receive_json() == {"who": "admin", "name": "a"}
