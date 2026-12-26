@@ -215,7 +215,7 @@ def test_a_websocket_refuses_what_mcp_refuses_for_its_scopes() -> None:  # AUTH-
         with client.websocket_connect(
             "/live/a", headers={"Authorization": "Bearer b"}
         ) as socket:
-            # Another provider's caller has no principal (decision 16 of the epic's plan).
+            # Another provider's caller has no principal (AUTH-11).
             assert socket.receive_json() == {"who": None, "name": "a"}
 
 
@@ -256,6 +256,8 @@ async def test_over_a_real_server_a_handshake_is_refused_401() -> None:  # AUTH-
 
 async def test_a_handshake_tells_no_one_the_token(caplog) -> None:  # AUTH-14
     caplog.set_level(logging.DEBUG)
+    # DEBUG on the server's logger, whatever an earlier test left it at.
+    caplog.set_level(logging.DEBUG, logger="uvicorn.error")
     mcp, _ = _server()
     wrong = {"Authorization": "Bearer nope-s3cret-x"}
     async with _serving(mcp) as url:
@@ -269,5 +271,6 @@ async def test_a_handshake_tells_no_one_the_token(caplog) -> None:  # AUTH-14
     # The server's records, not the test's own client's.
     told = [r.getMessage() for r in caplog.records if r.name != "websockets.client"]
     told += [str(refused.value), repr(refused.value), str(denied), repr(denied)]
-    assert caplog.records  # the server did log, at DEBUG
+    # The server logged the handshake's header, masked: the check below had one to see.
+    assert any(line.lower() == "< authorization: ***" for line in told)
     assert not [line for line in told if "s3cret" in line]
