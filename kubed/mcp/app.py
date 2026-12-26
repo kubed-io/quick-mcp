@@ -417,6 +417,9 @@ class QuickMCP:
         loaded_config = loaded._loaded
         header_prefix = _header_prefix(header_prefix)
         self._serving = False
+        # Whether the HTTP app was ever built: a lifespan entered before it is stdio,
+        # FastMCP's in-memory client included.
+        self._over_http = False
         self._openapi_servers: list[dict[str, Any]] = []
         self._distribution = distribution
         self._schema = loaded_config.schema
@@ -546,6 +549,7 @@ class QuickMCP:
         @functools.wraps(build)
         def http_app(*args: Any, **kwargs: Any) -> Any:
             self._serving_starts()
+            self._over_http = True
             return build(*args, **kwargs)
 
         self.server.http_app = http_app  # type: ignore[method-assign]
