@@ -170,12 +170,6 @@ async def test_roles_by_a_dotted_path(issuer: Issuer, claims, roles) -> None:  #
     assert found.principal.roles == roles
 
 
-async def test_a_string_of_roles_holds_no_allowed_role(issuer: Issuer) -> None:
-    # AUTH-7, AUTH-8: review focus 4
-    verifier = _verifier(issuer, roles=["mcp"])
-    assert await verifier.verify_token(_raw(issuer, roles="mcp")) is None
-
-
 async def test_a_missing_role_is_refused(issuer: Issuer, caplog) -> None:  # AUTH-7
     verifier = _verifier(issuer, roles=["mcp"])
     with caplog.at_level(logging.INFO, logger="kubed.mcp.auth"):

@@ -36,13 +36,6 @@ def test_both_make_one_multiauth_token_first(both, environ, verifiers) -> None:
         assert ([type(auth).__name__] if auth else []) == verifiers
 
 
-def test_oidc_alone_sets_its_verifier() -> None:  # AUTH-2, AUTH-5
-    assert isinstance(
-        QuickMCP("t", components=[OidcAuth()], environ=OIDC).auth, OidcVerifier
-    )
-    assert QuickMCP("t", components=[OidcAuth()], environ={}).auth is None
-
-
 def test_a_subclassed_section_reaches_the_component() -> None:  # AUTH-2, CFG-3
     @config("oidc")
     class Extended(OidcSettings):

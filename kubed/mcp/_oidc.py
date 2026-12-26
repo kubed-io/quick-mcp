@@ -1,6 +1,7 @@
 """OIDC sign-in: the verifier for JWTs from the issuer ``oidc`` names (AUTH-7).
 
-Private, and free to import FastMCP: only ``OidcAuth.register`` and tests import it.
+Private, and free to import FastMCP: only ``OidcAuth.register``,
+``openapi._security`` and tests import it.
 Lifted from selenium-flow's ``http/auth.py`` and ``principal.py``.
 """
 
