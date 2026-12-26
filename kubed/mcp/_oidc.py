@@ -6,7 +6,9 @@ Lifted from selenium-flow's ``http/auth.py`` and ``principal.py``.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.auth import JWTVerifier
@@ -16,6 +18,9 @@ from .auth import _RESERVED, Principal
 
 if TYPE_CHECKING:
     from .auth import OidcSettings
+
+# Seconds between fetches of the key set, a failed one included (AUTH-9).
+JWKS_REFETCH_FLOOR = 60
 
 # What a JWT with no `sub` has in front of its `preferred_username` as a subject.
 _FROM_USERNAME = "preferred_username:"
@@ -62,6 +67,12 @@ def _refuse(reason: str, claims: Mapping[str, Any]) -> None:
     )
 
 
+def _retrieve(fetch: asyncio.Future[Any]) -> None:
+    """Reads a fetch's exception, so one nobody awaited doesn't warn when collected."""
+    if not fetch.cancelled():
+        fetch.exception()
+
+
 class OidcVerifier(JWTVerifier):
     """A JWT from the configured issuer. FastMCP checks it first (signature, ``iss``,
     ``aud``, an ``exp`` passed, an ``nbf`` ahead); this makes the rest of AUTH-7's
@@ -78,6 +89,30 @@ class OidcVerifier(JWTVerifier):
         )
         self._roles = frozenset(oidc.roles)
         self._roles_claim = oidc.roles_claim
+        self._fetched_at: float | None = None
+        self._last_fetch: asyncio.Future[dict[str, Any]] | None = None
+
+    async def _fetch_jwks(self) -> dict[str, Any]:
+        # FastMCP calls this on a key id it doesn't hold, one caller at a time, and
+        # turns a ValueError into a refusal. A caller behind one whose fetch is in
+        # flight awaits that fetch, and one inside the floor gets its body again.
+        # Shielded, so a cancelled caller doesn't cancel the fetch the rest await.
+        fetch = self._last_fetch
+        if fetch is not None and not fetch.done():
+            return await asyncio.shield(fetch)
+        now = monotonic()
+        if self._fetched_at is not None and now - self._fetched_at < JWKS_REFETCH_FLOOR:
+            if (
+                fetch is not None
+                and not fetch.cancelled()
+                and fetch.exception() is None
+            ):
+                return fetch.result()
+            raise ValueError("the key set was fetched inside the floor, and failed")
+        self._fetched_at = now
+        self._last_fetch = fetch = asyncio.ensure_future(super()._fetch_jwks())
+        fetch.add_done_callback(_retrieve)
+        return await asyncio.shield(fetch)
 
     async def verify_token(self, token: str) -> _Signed | None:
         verified = await super().verify_token(token)
