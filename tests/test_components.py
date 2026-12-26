@@ -1096,9 +1096,9 @@ def test_a_hooked_sections_file_entries_are_not_read(tmp_path) -> None:
         hooks={"server": lambda c: ServerSettings(port=2)},
         environ={"CONFIG_FILE": str(f)},
     )
-    assert mcp.config.server.port == 2 and mcp.config_sources[
-        "server.port"
-    ] == Source("hook")
+    assert mcp.config.server.port == 2 and mcp.config_sources["server.port"] == Source(
+        "hook"
+    )
 
 
 def test_a_servers_port_and_a_hooked_serving_do_not_clash() -> None:

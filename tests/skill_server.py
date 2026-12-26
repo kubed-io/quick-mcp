@@ -83,7 +83,11 @@ def make_skill(
 
 
 def served(
-    tmp_path: Path, files: dict[str, str | bytes], *, config: dict = BOTH, **skill_options
+    tmp_path: Path,
+    files: dict[str, str | bytes],
+    *,
+    config: dict = BOTH,
+    **skill_options,
 ) -> QuickMCP:
     """A server over a throwaway skill called ``tmp-skill``.
 

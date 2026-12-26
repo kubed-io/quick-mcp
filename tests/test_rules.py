@@ -66,7 +66,10 @@ def test_the_trigger_is_the_first_that_applies(header, trigger, globs):
             "description: When testing.\nglobs:\nalwaysApply: false",
             "alwaysApply false with no globs is a skill: write it as one",
         ),
-        ("alwaysApply: false", "alwaysApply false with no globs is a command: write it as one"),
+        (
+            "alwaysApply: false",
+            "alwaysApply false with no globs is a command: write it as one",
+        ),
         ("paths: 3", "paths is not a string or a list of strings"),
         ("globs: [a, 1]", "globs is not a string or a list of strings"),
         ("description: [a]", "description is not a string"),
@@ -82,7 +85,10 @@ def test_what_breaks_a_rule_skips_it(header, reason):
         ("---\ntrigger: glob\n", "its frontmatter is not terminated"),
         ("---\n[a\n---\n", "its frontmatter is not valid YAML"),
         ("---\n- a\n---\n", "its frontmatter is not a mapping"),
-        ("---\nwhen: 2026-12-02\n---\n", "its frontmatter is not representable as JSON"),
+        (
+            "---\nwhen: 2026-12-02\n---\n",
+            "its frontmatter is not representable as JSON",
+        ),
     ],
 )
 def test_a_header_that_does_not_read_skips(text, reason):
@@ -91,7 +97,10 @@ def test_a_header_that_does_not_read_skips(text, reason):
 
 def test_alwaysapply_false_with_a_heading_is_a_skill():
     text = "---\nalwaysApply: false\n---\n# Testing\n\nBody.\n"
-    assert parse_rule(text, "r") == "alwaysApply false with no globs is a skill: write it as one"
+    assert (
+        parse_rule(text, "r")
+        == "alwaysApply false with no globs is a skill: write it as one"
+    )
 
 
 def test_globs_come_from_the_first_key_present():
@@ -126,7 +135,9 @@ def test_an_empty_header_is_a_rule_with_no_keys():
 
 
 def test_a_null_key_is_absent():
-    rule = parse_rule("---\ndescription:\nglobs:\nalwaysApply: true\n---\nUse tabs.\n", "r")
+    rule = parse_rule(
+        "---\ndescription:\nglobs:\nalwaysApply: true\n---\nUse tabs.\n", "r"
+    )
     assert (rule.trigger, rule.globs, rule.description) == ("always_on", (), None)
 
 
@@ -141,7 +152,9 @@ def test_rule_meta_has_a_description_only_when_the_rule_does():
         META_KEY: {"name": "r", "trigger": "glob", "globs": ["a"], "description": "T"}
     }
     without = parse_rule("---\nalwaysApply: true\n---\nBody.\n", "r")
-    assert rule_meta(without) == {META_KEY: {"name": "r", "trigger": "always_on", "globs": []}}
+    assert rule_meta(without) == {
+        META_KEY: {"name": "r", "trigger": "always_on", "globs": []}
+    }
 
 
 # ---- finding rules and claiming them (RUL-2, RUL-3, RUL-9) --------------------------
@@ -201,7 +214,10 @@ def test_a_manifest_rules_field_is_ignored(tmp_path):
     assert served((root, None)).plugins[0].rules == ("rule://t/a.md",)
     mcp = QuickMCP("t")
     plugin = mcp.add_plugin(
-        write(tmp_path / "q", {".claude-plugin/plugin.json": '{"name": "q"}', "rules/a.md": "A.\n"}),
+        write(
+            tmp_path / "q",
+            {".claude-plugin/plugin.json": '{"name": "q"}', "rules/a.md": "A.\n"},
+        ),
         manifest={"strict": False, "rules": "x"},
     )
     assert plugin.rules == ("rule://t/a.md",)
@@ -232,7 +248,9 @@ def test_a_folder_names_the_rule(tmp_path):
     plugin = rules_plugin(tmp_path, {"go/style.md": "S.\n", "go_style.md": "T.\n"})
     assert plugin.rules == ("rule://t/go/style.md",)
     assert plugin.skipped[0][0] == "rules/go_style.md"
-    assert "rule go_style is already served by rules/go/style.md" in plugin.skipped[0][1]
+    assert (
+        "rule go_style is already served by rules/go/style.md" in plugin.skipped[0][1]
+    )
 
 
 def test_a_broken_rule_is_skipped_and_the_rest_serve(tmp_path, caplog):
@@ -310,9 +328,13 @@ def test_a_kept_plugin_serves_its_rule_once_the_owner_leaves(tmp_path, caplog):
 
 
 def test_rules_never_refuse_a_plugin_and_prompts_still_do(tmp_path):
-    alpha = write(tmp_path / "alpha", {"rules/a.md": "A.\n", "commands/c.md": command_md()})
+    alpha = write(
+        tmp_path / "alpha", {"rules/a.md": "A.\n", "commands/c.md": command_md()}
+    )
     beta = write(tmp_path / "beta", {"rules/a.md": "B.\n"})
-    gamma = write(tmp_path / "gamma", {"rules/a.md": "G.\n", "commands/c.md": command_md()})
+    gamma = write(
+        tmp_path / "gamma", {"rules/a.md": "G.\n", "commands/c.md": command_md()}
+    )
     mcp = served((alpha, None))
     assert mcp.add_plugin(beta).rules == ()
     with pytest.raises(PluginError, match="prompt c is already served by plugin alpha"):
@@ -321,7 +343,9 @@ def test_rules_never_refuse_a_plugin_and_prompts_still_do(tmp_path):
 
 def test_plugin_rules_are_in_name_order_not_path_order(tmp_path):
     # Path order is a/z.md, a-b.md, a.md; the names are a_z, a-b and a.
-    plugin = rules_plugin(tmp_path, {"a.md": "A.\n", "a-b.md": "B.\n", "a/z.md": "Z.\n"})
+    plugin = rules_plugin(
+        tmp_path, {"a.md": "A.\n", "a-b.md": "B.\n", "a/z.md": "Z.\n"}
+    )
     assert plugin.rules == ("rule://t/a.md", "rule://t/a-b.md", "rule://t/a/z.md")
 
 
@@ -330,7 +354,9 @@ def test_plugin_rules_are_in_name_order_not_path_order(tmp_path):
     reason="a folder cannot be made unreadable to this user",
 )
 def test_a_rules_folder_that_cannot_be_listed_is_a_note(tmp_path):
-    root = write(tmp_path / "p", {"rules/d/x.md": "X.\n", "commands/c.md": command_md()})
+    root = write(
+        tmp_path / "p", {"rules/d/x.md": "X.\n", "commands/c.md": command_md()}
+    )
     (root / "rules" / "d").chmod(0)
     try:
         plugin = served((root, None)).plugins[0]
@@ -367,11 +393,15 @@ async def test_a_crlf_rule_reads_as_its_bytes(tmp_path, changing):
     (root / "rules").mkdir(parents=True)
     (root / "rules" / "c.md").write_bytes(CRLF_RULE)
     mcp = served((root, None))
-    mcp.add_rewriter(lambda site, text: text.replace("Two", "Six") if changing else text)
+    mcp.add_rewriter(
+        lambda site, text: text.replace("Two", "Six") if changing else text
+    )
     async with Client(mcp.server) as client:
         text = await text_of(client, "rule://t/c.md")
     expected = CRLF_RULE.decode("utf-8")
-    assert text == (expected.replace("\r\n", "\n").replace("Two", "Six") if changing else expected)
+    assert text == (
+        expected.replace("\r\n", "\n").replace("Two", "Six") if changing else expected
+    )
 
 
 async def test_a_rule_named_index_leaves_the_folders_index(tmp_path):
@@ -487,7 +517,10 @@ def two_rules(tmp_path):
         (
             write(
                 tmp_path / "p",
-                {"rules/a.md": "---\ntrigger: glob\nglobs: '*'\n---\nA.\n", "rules/b.md": "B.\n"},
+                {
+                    "rules/a.md": "---\ntrigger: glob\nglobs: '*'\n---\nA.\n",
+                    "rules/b.md": "B.\n",
+                },
             ),
             None,
         )
@@ -496,7 +529,9 @@ def two_rules(tmp_path):
 
 async def test_a_rewrite_that_changes_the_trigger_fails_the_rule(tmp_path, caplog):
     mcp = two_rules(tmp_path)
-    mcp.add_rewriter(lambda site, text: text.replace("trigger: glob", "trigger: always_on"))
+    mcp.add_rewriter(
+        lambda site, text: text.replace("trigger: glob", "trigger: always_on")
+    )
     with caplog.at_level(logging.ERROR):
         async with Client(mcp.server) as client:
             with pytest.raises(Exception, match="not found"):

@@ -364,7 +364,9 @@ async def test_a_set_the_view_serves_is_what_its_request_reads(tmp_path, kind):
         result = await client.call_tool("read_now", {})
         assert result.data == f"{mcp.generation} two"  # one set, and the served one
         with pytest.raises(MCPError):  # the old set is gone for good
-            await request(client, "resources/read", uri="skill://t/demo-guide/_index.md")
+            await request(
+                client, "resources/read", uri="skill://t/demo-guide/_index.md"
+            )
     assert len(calls) == 2  # once per request, nested reads included
 
 
@@ -481,9 +483,7 @@ async def test_a_failure_to_pin_fails_the_request(
 
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("failure", FAILURES)
-async def test_a_failure_to_pin_fails_the_request_over_http(
-    monkeypatch, failure, mode
-):
+async def test_a_failure_to_pin_fails_the_request_over_http(monkeypatch, failure, mode):
     mcp = failing(monkeypatch, failure, via="extension")
     async with serve_over_http(mcp, mode=mode) as client:
         with pytest.raises(MCPError) as caught:
@@ -636,7 +636,10 @@ async def test_a_context_variable_the_view_sets_is_kept_as_a_sync_views_is():
             await client.read_resource(ENTRY)
         await mcp._plugins.pinned()  # off a request, pinned in this very task
         assert SEEN.get() == "pinned", kind  # awaited here: no thread, no task between
-    assert seen == {"sync": "pinned", "async": "pinned"}  # in a request, as a sync view's
+    assert seen == {
+        "sync": "pinned",
+        "async": "pinned",
+    }  # in a request, as a sync view's
 
 
 async def test_a_view_set_while_an_async_view_awaits_answers_in_its_place():

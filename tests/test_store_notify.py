@@ -32,7 +32,9 @@ async def test_put_notifies_only_when_asked(store, bus, bounded, silent):
 async def test_update_notifies_after_the_write(store, bus, bounded, silent):
     await store.put("k", {"n": 1})
     async with bus.listen("changed:k") as messages:
-        assert await store.update("k", lambda v: {"n": v["n"] + 1}, notify=True) == {"n": 2}
+        assert await store.update("k", lambda v: {"n": v["n"] + 1}, notify=True) == {
+            "n": 2
+        }
         assert await bounded(anext(messages)) == {"key": "k"}
         assert await store.get("k") == {"n": 2}  # what a woken waiter reads
         await silent(messages)  # once
@@ -59,9 +61,14 @@ async def test_notify_follows_only_a_write(store, bus, silent):  # Review Focus 
         await store.put("k", [v[0] + 1])
         return [0]
 
-    async with bus.listen("changed:k") as messages, bus.listen("changed:absent") as absent:
+    async with (
+        bus.listen("changed:k") as messages,
+        bus.listen("changed:absent") as absent,
+    ):
         await store.update("k", lambda v: Store.KEEP, notify=True)
-        await store.update("absent", lambda v: {"x": 1}, notify=True)  # missing, no create
+        await store.update(
+            "absent", lambda v: {"x": 1}, notify=True
+        )  # missing, no create
         assert await store.delete("absent", notify=True) is False
         assert await store.touch("k", 50) is True  # touch never notifies
         with pytest.raises(StoreConflict):
@@ -119,7 +126,9 @@ async def test_wait_for_a_record_to_change(store, bus, bounded, delay):
     assert await bounded(waiter) == {"version": 2}
 
 
-async def test_a_burst_of_notified_updates_wakes_the_waiter_for_the_last(store, bus, bounded):  # Review Focus 6
+async def test_a_burst_of_notified_updates_wakes_the_waiter_for_the_last(
+    store, bus, bounded
+):  # Review Focus 6
     await store.put("c", {"n": 0})
 
     async def check():
@@ -134,14 +143,21 @@ async def test_a_burst_of_notified_updates_wakes_the_waiter_for_the_last(store, 
     assert await bounded(waiter) == {"n": 20}
 
 
-async def test_one_servers_notify_never_wakes_anothers_waiter(store, silent):  # Review Focus 10
+async def test_one_servers_notify_never_wakes_anothers_waiter(
+    store, silent
+):  # Review Focus 10
     other_prefix = f"other{uuid4().hex[:8]}"
-    async with Bus(store._engine, prefix=other_prefix) as other, other.listen("changed:k") as messages:
+    async with (
+        Bus(store._engine, prefix=other_prefix) as other,
+        other.listen("changed:k") as messages,
+    ):
         await store.put("k", 1, notify=True)
         await silent(messages)
 
 
-async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store, engine, monkeypatch, caplog):  # Review Focus 13
+async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(
+    store, engine, monkeypatch, caplog
+):  # Review Focus 13
     if not engine.remote:
         pytest.skip("only redis has a connection to lose")
     from redis.exceptions import ConnectionError as RedisConnectionError
@@ -171,7 +187,9 @@ async def test_a_notify_that_cannot_publish_is_logged_and_the_write_stands(store
     assert "pw" not in caplog.text
 
 
-async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stands(store, monkeypatch, caplog):
+async def test_a_notify_that_fails_any_way_is_logged_by_type_and_the_write_stands(
+    store, monkeypatch, caplog
+):
     class Broken:
         def __init__(self, inner):
             self._inner = inner

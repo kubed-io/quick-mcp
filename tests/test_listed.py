@@ -117,9 +117,7 @@ async def test_the_other_lists_do_not_change(tmp_path):
     mcp = make(tmp_path)
     async with (
         over_http(mcp, headers={"X-MCP-Via": "extension"}) as plain,
-        over_http(
-            mcp, headers={"X-MCP-Via": "extension", "X-MCP-Listed": ""}
-        ) as none,
+        over_http(mcp, headers={"X-MCP-Via": "extension", "X-MCP-Listed": ""}) as none,
     ):
         assert [p.name for p in await plain.list_prompts()] == [
             p.name for p in await none.list_prompts()

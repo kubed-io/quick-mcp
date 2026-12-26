@@ -41,14 +41,18 @@ async def test_a_listener_hears_what_is_published_after_it_entered(bus, bounded)
         assert await bounded(anext(messages)) == {"n": 1}
 
 
-@pytest.mark.parametrize("value", [{"a": [1, 2.5, "é", True, None]}, [1], "s", 3, 2.5, False, {}])
+@pytest.mark.parametrize(
+    "value", [{"a": [1, 2.5, "é", True, None]}, [1], "s", 3, 2.5, False, {}]
+)
 async def test_every_json_value_arrives_as_sent(bus, bounded, value):
     async with bus.listen("t") as messages:
         await bus.publish("t", value)
         assert await bounded(anext(messages)) == value
 
 
-async def test_a_publish_with_no_listener_returns_zero_and_keeps_nothing(bus):  # Review Focus 7
+async def test_a_publish_with_no_listener_returns_zero_and_keeps_nothing(
+    bus,
+):  # Review Focus 7
     assert await bus.publish("t", 1) == 0
     assert await bus.wait("t", timeout=0.3) is None
 
@@ -75,7 +79,9 @@ async def test_every_listener_hears_every_message(bus, bounded):
         assert await bounded(anext(a)) == await bounded(anext(b)) == 1
 
 
-async def test_a_listener_that_is_not_read_never_blocks_another(bus, bounded):  # Review Focus 11
+async def test_a_listener_that_is_not_read_never_blocks_another(
+    bus, bounded
+):  # Review Focus 11
     async with bus.listen("t") as slow, bus.listen("t") as busy:
         for n in range(200):
             await bus.publish("t", n)
@@ -132,7 +138,9 @@ async def test_a_publish_right_after_entering_is_heard(bus, bounded):  # Review 
             assert await bounded(anext(messages)) == n
 
 
-@pytest.mark.parametrize("message", [(1, 2), {1: "a"}, float("nan"), {"a": object()}, None, b"x", {1}])
+@pytest.mark.parametrize(
+    "message", [(1, 2), {1: "a"}, float("nan"), {"a": object()}, None, b"x", {1}]
+)
 async def test_publish_refuses_what_json_does_not_read_back_equal(bus, silent, message):
     async with bus.listen("t") as messages:
         with pytest.raises(TypeError, match="the message for 't' is not a JSON value"):
@@ -159,7 +167,9 @@ async def test_a_topic_that_is_not_a_string_is_a_type_error(bus):
 
 @pytest.mark.parametrize("seconds", [-1, float("nan"), float("inf"), True, "1", None])
 async def test_wait_refuses_a_timeout_that_is_not_a_bounded_number(bus, seconds):
-    with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
+    with pytest.raises(
+        ValueError, match=r"^timeout must be a number of seconds >= 0; got "
+    ):
         await bus.wait("t", timeout=seconds)
 
 
@@ -171,7 +181,9 @@ async def test_wait_returns_the_next_message_or_none(bus, bounded, within):
     assert await bus.wait("t", timeout=0.2) is None
 
 
-async def test_a_payload_that_is_not_json_is_skipped_and_logged_once(bus, bounded, caplog):
+async def test_a_payload_that_is_not_json_is_skipped_and_logged_once(
+    bus, bounded, caplog
+):
     async with bus.listen("t") as messages:
         raw = (await bus._engine.client()).publish
         assert await raw(bus._channel("t"), b"{nope") == 1
@@ -180,10 +192,14 @@ async def test_a_payload_that_is_not_json_is_skipped_and_logged_once(bus, bounde
         assert await bounded(anext(messages)) == "ok"
     (record,) = [r for r in caplog.records if r.name == "kubed.mcp.bus"]
     assert (record.levelno, record.getMessage()) == (
-        logging.ERROR, "the bus's message on 't' is not JSON and is skipped")
+        logging.ERROR,
+        "the bus's message on 't' is not JSON and is skipped",
+    )
 
 
-async def test_a_cancelled_listener_leaves_no_subscription(bus, within):  # Review Focus 8
+async def test_a_cancelled_listener_leaves_no_subscription(
+    bus, within
+):  # Review Focus 8
     async def listen():
         async with bus.listen("t") as messages:
             async for _ in messages:  # reads for ever
@@ -211,7 +227,9 @@ async def test_an_iterator_after_its_block_has_exited_ends(bus):
         await anext(messages)
 
 
-async def test_the_waits_never_use_the_stores_pool(engine, store, bounded, monkeypatch):  # Review Focus 9
+async def test_the_waits_never_use_the_stores_pool(
+    engine, store, bounded, monkeypatch
+):  # Review Focus 9
     asked: list[tuple[str, object]] = []
 
     inside: list[int] = []  # a default subscriber() calls client(): not the bus's ask
@@ -275,22 +293,29 @@ class _Mute:
         self.closed = True
 
 
-async def test_a_subscription_the_server_never_confirms_is_store_unavailable(bus, monkeypatch):
+async def test_a_subscription_the_server_never_confirms_is_store_unavailable(
+    bus, monkeypatch
+):
     import kubed.mcp.bus as module
 
     mute = _Mute()
     monkeypatch.setattr(module, "_SUBSCRIBE_TIMEOUT", 0.2)
+
     async def subscriber():
         return _Fake(mute)
 
     monkeypatch.setattr(bus._engine, "subscriber", subscriber)
-    with pytest.raises(StoreUnavailable, match=r"^the bus at .* can't be reached: TimeoutError$"):
+    with pytest.raises(
+        StoreUnavailable, match=r"^the bus at .* can't be reached: TimeoutError$"
+    ):
         async with bus.listen("t"):
             pass
     assert mute.closed
 
 
-async def test_a_lost_connection_is_store_unavailable(bus, engine, monkeypatch, caplog):  # Review Focus 13
+async def test_a_lost_connection_is_store_unavailable(
+    bus, engine, monkeypatch, caplog
+):  # Review Focus 13
     if not engine.remote:
         pytest.skip("only redis has a connection to lose")
     from redis.exceptions import ConnectionError as RedisConnectionError
@@ -301,7 +326,12 @@ async def test_a_lost_connection_is_store_unavailable(bus, engine, monkeypatch, 
         async def get_message(self, **_):
             if not self.confirmed:
                 self.confirmed = True
-                return {"type": "subscribe", "pattern": None, "channel": b"c", "data": 1}
+                return {
+                    "type": "subscribe",
+                    "pattern": None,
+                    "channel": b"c",
+                    "data": 1,
+                }
             raise RedisConnectionError("pw")
 
     lost = Lost()
@@ -350,7 +380,9 @@ class _Asked(MemoryEngine):
         return "h:1"
 
 
-async def test_a_bus_on_the_redis_engine_asks_the_resources_clients(bounded):  # BUS-8, BUS-9
+async def test_a_bus_on_the_redis_engine_asks_the_resources_clients(
+    bounded,
+):  # BUS-8, BUS-9
     engine = _Asked()
     async with Bus(engine, prefix=f"t{uuid4().hex[:12]}") as bus:
         assert engine.asked == []  # entering asks for no client
@@ -370,7 +402,9 @@ async def test_a_bus_on_the_redis_engine_asks_the_resources_clients(bounded):  #
         assert engine.asked == ["subscriber"]
 
 
-async def test_a_full_subscriber_pool_says_the_bus_has_no_free_connection(monkeypatch):  # Review Focus 2
+async def test_a_full_subscriber_pool_says_the_bus_has_no_free_connection(
+    monkeypatch,
+):  # Review Focus 2
     from redis.exceptions import MaxConnectionsError
 
     class _Full(_Mute):
@@ -387,13 +421,17 @@ async def test_a_full_subscriber_pool_says_the_bus_has_no_free_connection(monkey
     with pytest.raises(StoreUnavailable) as raised:
         async with Bus(engine, prefix="p") as bus, bus.listen("t"):
             pass
-    assert str(raised.value) == "the bus at h:1 has no free connection: the pool is full"
+    assert (
+        str(raised.value) == "the bus at h:1 has no free connection: the pool is full"
+    )
     assert raised.value.__cause__ is None
     assert full.closed
     assert not bus._listeners
 
 
-async def test_an_unreachable_redis_fails_the_bus_at_its_first_call_not_its_entry(caplog):  # Review Focus 1
+async def test_an_unreachable_redis_fails_the_bus_at_its_first_call_not_its_entry(
+    caplog,
+):  # Review Focus 1
     redis = Redis(RedisSettings(host=HOST, port=1, username="u", password="s3cret"))
     text = f"the bus at {HOST}:1 can't be reached: ConnectionError"
     try:
@@ -412,7 +450,9 @@ async def test_an_unreachable_redis_fails_the_bus_at_its_first_call_not_its_entr
         await redis.aclose()
 
 
-async def test_open_waits_cannot_starve_the_store(engine, store):  # BUS-9, Review Focus 2 (CI only)
+async def test_open_waits_cannot_starve_the_store(
+    engine, store
+):  # BUS-9, Review Focus 2 (CI only)
     if not engine.remote:
         pytest.skip("only redis has a pool of its own")
     (await engine.subscriber()).connection_pool.max_connections = 2
@@ -502,7 +542,9 @@ async def test_wait_for_checks_again_after_each_message(bus, bounded, within):
 
     waiter = asyncio.create_task(bus.wait_for("t", check, timeout=5))
     await within(lambda: len(checks) == 1)  # listening, and the first check is done
-    assert await bus.publish("t", 1) == 1  # a message with no change: checked again, still None
+    assert (
+        await bus.publish("t", 1) == 1
+    )  # a message with no change: checked again, still None
     await within(lambda: len(checks) == 2)
     state["v"] = "done"
     await bus.publish("t", 2)
@@ -546,7 +588,9 @@ async def test_a_change_after_the_check_read_is_not_missed(bus):  # Review Focus
     assert len(calls) == 2
 
 
-async def test_a_change_before_wait_for_is_found_by_the_first_check_without_a_message(bus):
+async def test_a_change_before_wait_for_is_found_by_the_first_check_without_a_message(
+    bus,
+):
     state = {"v": "already"}
     started = asyncio.get_running_loop().time()
     assert await bus.wait_for("t", lambda: state["v"], timeout=4) == "already"
@@ -555,14 +599,21 @@ async def test_a_change_before_wait_for_is_found_by_the_first_check_without_a_me
 
 async def test_every_waiter_wakes_on_one_publish(bus, bounded, within):
     state = {"v": None}
-    waiters = [asyncio.create_task(bus.wait_for("t", lambda: state["v"], timeout=5)) for _ in range(3)]
-    assert await within(lambda: _heard_by(bus, 3))  # all three are listening; each checked None
+    waiters = [
+        asyncio.create_task(bus.wait_for("t", lambda: state["v"], timeout=5))
+        for _ in range(3)
+    ]
+    assert await within(
+        lambda: _heard_by(bus, 3)
+    )  # all three are listening; each checked None
     state["v"] = "go"
     assert await bus.publish("t", 1) == 3
     assert await bounded(asyncio.gather(*waiters)) == ["go", "go", "go"]
 
 
-async def test_a_waiter_on_another_bus_wakes(engine, bounded, within):  # BUS-6: a replica's change
+async def test_a_waiter_on_another_bus_wakes(
+    engine, bounded, within
+):  # BUS-6: a replica's change
     prefix = f"t{uuid4().hex[:12]}"
     state: dict = {"v": None}
     checks: list[int] = []
@@ -581,7 +632,9 @@ async def test_a_waiter_on_another_bus_wakes(engine, bounded, within):  # BUS-6:
 
 
 @pytest.mark.parametrize("how", ["value", "timeout", "raises"])
-async def test_wait_for_closes_its_listener_however_it_ends(bus, within, how):  # Review Focus 8
+async def test_wait_for_closes_its_listener_however_it_ends(
+    bus, within, how
+):  # Review Focus 8
     def check():
         if how == "raises":
             raise ValueError("boom")
@@ -591,14 +644,17 @@ async def test_wait_for_closes_its_listener_however_it_ends(bus, within, how):  
         with pytest.raises(ValueError, match="boom"):
             await bus.wait_for("t", check, timeout=5)
     else:
-        assert await bus.wait_for("t", check, timeout=0.1) == ("v" if how == "value" else None)
+        assert await bus.wait_for("t", check, timeout=0.1) == (
+            "v" if how == "value" else None
+        )
     assert await within(lambda: _heard_by_none(bus))
 
 
 async def test_a_cancelled_wait_for_leaves_no_listener(bus, within):  # Review Focus 8
     started: list[int] = []
     waiters = [
-        asyncio.create_task(bus.wait_for("t", lambda: started.append(1), timeout=5)) for _ in range(10)
+        asyncio.create_task(bus.wait_for("t", lambda: started.append(1), timeout=5))
+        for _ in range(10)
     ]
     await within(lambda: len(started) == 10)
     for waiter in waiters:
@@ -610,13 +666,17 @@ async def test_a_cancelled_wait_for_leaves_no_listener(bus, within):  # Review F
 @pytest.mark.parametrize("seconds", [-1, float("nan"), float("inf"), True, "1", None])
 async def test_wait_for_refuses_a_timeout_that_is_not_a_bounded_number(bus, seconds):
     calls: list[int] = []
-    with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
+    with pytest.raises(
+        ValueError, match=r"^timeout must be a number of seconds >= 0; got "
+    ):
         await bus.wait_for("t", lambda: calls.append(1), timeout=seconds)
     assert calls == []  # refused before it listened or checked
 
 
 async def test_a_timeout_too_big_for_a_float_is_a_value_error(bus):
-    with pytest.raises(ValueError, match=r"^timeout must be a number of seconds >= 0; got "):
+    with pytest.raises(
+        ValueError, match=r"^timeout must be a number of seconds >= 0; got "
+    ):
         await bus.wait_for("t", lambda: None, timeout=10**400)
 
 
@@ -626,9 +686,12 @@ async def test_a_listen_or_wait_for_on_a_closed_bus_opens_nothing(engine):
     async with Bus(engine, prefix=f"t{uuid4().hex[:12]}") as closing:
         pass
     calls = []
-    assert await asyncio.wait_for(
-        closing.wait_for("t", lambda: calls.append(1), timeout=60), 5
-    ) is None
+    assert (
+        await asyncio.wait_for(
+            closing.wait_for("t", lambda: calls.append(1), timeout=60), 5
+        )
+        is None
+    )
     assert calls == []
     async with closing.listen("t") as messages:
         with pytest.raises(StopAsyncIteration):
