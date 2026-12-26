@@ -6,6 +6,7 @@ import functools
 
 import httpx2 as httpx
 import pytest
+from fastmcp.server.auth import MultiAuth, StaticTokenVerifier
 from fastmcp.utilities.tests import asgi_server
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -127,3 +128,17 @@ async def test_the_document_is_the_same_with_the_check() -> None:  # AUTH-13, OA
     assert signed["get"].pop("security") == [{"bearer": []}]
     assert signed == plain
     assert plain["get"]["operationId"] == "get_thing"
+
+
+async def test_a_route_refuses_what_mcp_refuses_for_its_scopes() -> None:  # AUTH-13
+    tokens = {"a": {"client_id": "c", "scopes": []}, "b": {"client_id": "c"}}
+    tokens["b"]["scopes"] = ["read"]
+    # The scope is the provider's own, beside a verifier that checks none.
+    given = MultiAuth(verifiers=[StaticTokenVerifier(tokens)], required_scopes=["read"])
+    mcp = QuickMCP("t", auth=given, components=[TokenAuth()], environ={})
+    mcp.route("GET", "/thing")(_who)
+    [lacking] = await _get(mcp, "/thing", headers={"Authorization": "Bearer a"})
+    [holding] = await _get(mcp, "/thing", headers={"Authorization": "Bearer b"})
+    assert lacking.status_code == 401
+    # Another provider's caller has no principal (decision 16 of the epic's plan).
+    assert (holding.status_code, holding.json()) == (200, {"who": None})

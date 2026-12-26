@@ -133,6 +133,7 @@ async def test_the_subject(issuer: Issuer, claims, subject, username) -> None:
     ("claims", "line"),
     [
         ({"sub": None}, "JWT refused for sub None: no sub or preferred_username"),
+        ({"sub": 7, "preferred_username": "alice"}, None),  # FastMCP's own refusal
         (
             {"sub": "", "preferred_username": ""},
             "JWT refused for sub '': no sub or preferred_username",
@@ -150,7 +151,7 @@ async def test_no_subject_or_a_reserved_sub_is_refused(
 ) -> None:  # AUTH-7, AUTH-10, AUTH-14
     with caplog.at_level(logging.INFO, logger="kubed.mcp.auth"):
         assert await _verifier(issuer).verify_token(_raw(issuer, **claims)) is None
-    assert _ours(caplog) == [line]
+    assert _ours(caplog) == ([line] if line else [])
 
 
 @pytest.mark.parametrize(

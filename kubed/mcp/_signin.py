@@ -291,8 +291,12 @@ def refused(mcp: QuickMCP, request: Request) -> Response | None:
     when the route may run: with no sign-in, or no HTTP auth, nothing is checked."""
     if record(mcp._container) is None or mcp.auth is None:
         return None
-    # As /mcp checks it: FastMCP's auth middleware sets the user a bearer gets in as.
-    if isinstance(request.scope.get("user"), AuthenticatedUser):
+    # As /mcp checks it: FastMCP's auth middleware sets the user a bearer gets in as,
+    # and the SDK's then refuses one without each of the provider's required scopes.
+    granted = getattr(request.scope.get("auth"), "scopes", None) or ()
+    if isinstance(request.scope.get("user"), AuthenticatedUser) and all(
+        needed in granted for needed in mcp.auth.required_scopes or ()
+    ):
         return None
     return JSONResponse(
         Error(error="unauthorized").model_dump(),
