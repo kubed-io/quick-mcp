@@ -102,3 +102,33 @@ def test_a_websocket_lets_the_token_in() -> None:  # AUTH-16
         client.websocket_connect("/live/a", headers=BEARER) as socket,
     ):
         assert socket.receive_json() == {"who": "admin", "name": "a"}
+
+
+async def test_without_the_denial_extension_a_websocket_closes_unaccepted() -> None:
+    # AUTH-16: an ASGI server that can't send a denial response
+    mcp, ran = _server()
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0"},
+        "scheme": "ws",
+        "path": "/live/a",
+        "raw_path": b"/live/a",
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"testserver")],
+        "server": ("testserver", 80),
+        "client": ("testclient", 50000),
+        "subprotocols": [],
+    }
+    incoming = [{"type": "websocket.connect"}]
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return incoming.pop(0) if incoming else {"type": "websocket.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await mcp.server.http_app()(scope, receive, send)
+    assert [message["type"] for message in sent] == ["websocket.close"]
+    assert ran == []

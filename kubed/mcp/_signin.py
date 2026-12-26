@@ -211,7 +211,11 @@ class Handshake:
         websocket = WebSocket(scope, receive, send)
         denied = None if self.public else refused(self.mcp, websocket)
         if denied is not None:
-            await websocket.send_denial_response(denied)
+            if "websocket.http.response" in (scope.get("extensions") or {}):
+                await websocket.send_denial_response(denied)
+            else:
+                # Closed before accept: the ASGI server answers the handshake 403.
+                await websocket.close()
             return
         reset = _SOCKET.set(websocket)
         try:
