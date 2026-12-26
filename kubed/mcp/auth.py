@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from importlib import import_module
 from typing import TYPE_CHECKING, Literal
 
+from pydantic import SecretStr, field_validator
+
+from ._config import Config, Field, config
+
 if TYPE_CHECKING:
     from fastmcp.server.auth import (
         AccessToken,
@@ -23,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = [
     "AccessToken",
     "AuthProvider",
+    "AuthSettings",
     "JWTVerifier",
     "MultiAuth",
     "Principal",
@@ -80,6 +85,25 @@ class Principal:
     @property
     def admin(self) -> bool:
         return self.kind != "oidc"
+
+
+@config("auth")
+class AuthSettings(Config):
+    """The server's sign-in: the one token that makes every caller an admin."""
+
+    token: SecretStr | None = Field(
+        None,
+        doc="The bearer token an admin caller sends; none leaves the server open.",
+        env="AUTH_TOKEN",
+        arg="--auth-token",
+    )
+
+    @field_validator("token")
+    @classmethod
+    def _not_empty(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value():
+            raise ValueError("the token is empty: leave it unset for no token")
+        return value
 
 
 # Hidden from type checkers, so an unknown name stays an error to them.

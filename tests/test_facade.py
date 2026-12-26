@@ -138,7 +138,7 @@ OWN = {
         "lookup",
     },
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
-    "kubed.mcp.auth": {"Principal"},
+    "kubed.mcp.auth": {"AuthSettings", "Principal"},
     "kubed.mcp.request": {"Values", "request_values"},
     "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.health": {"HealthComponent"},
@@ -183,7 +183,7 @@ OWN = {
 }
 
 # What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
-OWN_AUTH_NAMES: list[str] = ["Principal"]
+OWN_AUTH_NAMES: list[str] = ["AuthSettings", "Principal"]
 
 
 @pytest.mark.parametrize("facade", FACADES)
@@ -291,6 +291,19 @@ def test_importing_kubed_mcp_auth_imports_no_fastmcp(name: str) -> None:  # FAC-
         f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
     )
     assert lines[-2] == "[]"
+
+
+def test_the_auth_schema_loads_no_fastmcp_and_marks_the_token_sensitive() -> (
+    None
+):  # FAC-16, CFG-7
+    lines = _run(
+        "import sys, json\n"
+        "from kubed.mcp import config_schema\n"
+        "from kubed.mcp.auth import AuthSettings\n"
+        "token = config_schema(AuthSettings)['$defs']['AuthSettings']['properties']['token']\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}], token['sensitive'])"
+    )
+    assert lines[-2] == "[] True"
 
 
 def test_the_first_auth_re_export_used_imports_fastmcp() -> None:  # FAC-16
