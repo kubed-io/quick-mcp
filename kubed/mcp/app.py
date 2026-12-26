@@ -30,6 +30,7 @@ from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.middleware import Middleware
 from pydantic import BaseModel
+from starlette.middleware import Middleware as RouteMiddleware
 from starlette.routing import WebSocketRoute
 
 from ._builtins import (
@@ -744,19 +745,35 @@ class QuickMCP:
         return register
 
     def websocket_route(
-        self, path: str, endpoint: Callable[..., Any], *, name: str | None = None
+        self,
+        path: str,
+        endpoint: Callable[..., Any],
+        *,
+        name: str | None = None,
+        public: bool = False,
     ) -> None:
         """Serves a WebSocket at ``path`` on the HTTP app, beside the custom routes.
 
         ``endpoint`` is a Starlette WebSocket endpoint: ``async def f(websocket)``.
         ``path`` is used as given, as ``custom_route`` does, so a server that mounts
-        under a prefix puts the prefix in it. Nothing is served on stdio.
+        under a prefix puts the prefix in it. Nothing is served on stdio. Sign-in
+        checks its handshake unless ``public`` is True (AUTH-16), and ``principal()``
+        in the endpoint is its caller.
         """
+        from . import _signin  # imported where it is used, as auth and openapi do
+
         # FastMCP's ``custom_route`` makes only HTTP routes and it has no public way
         # to add a WebSocket one, though its app serves whatever Route is in this list.
         # This is the one place quick-mcp touches the private list.
         self.server._additional_http_routes.append(
-            WebSocketRoute(path, endpoint, name=name)
+            WebSocketRoute(
+                path,
+                endpoint,
+                name=name,
+                middleware=[
+                    RouteMiddleware(_signin.Handshake, mcp=self, public=public)
+                ],
+            )
         )
 
     def add_plugin(

@@ -11,13 +11,16 @@ import json
 import logging
 import weakref
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.auth import AccessToken, AuthProvider, MultiAuth, TokenVerifier
 from fastmcp.server.dependencies import get_http_headers, get_http_request
 from pydantic import Field, SecretStr
+from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
+from starlette.websockets import WebSocket
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
@@ -30,6 +33,7 @@ from .openapi import Error
 if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.responses import Response
+    from starlette.types import ASGIApp, Receive, Scope, Send
 
     from .app import QuickMCP
     from .components import Component
@@ -189,22 +193,54 @@ def decode(value: str) -> Principal | None:
         return None
 
 
-def _live_request() -> Request | None:
-    """The HTTP request being served, or None off HTTP (stdio, the in-memory client)."""
+# The WebSocket whose endpoint is running, which FastMCP's HTTP request isn't.
+_SOCKET: ContextVar[HTTPConnection | None] = ContextVar("_SOCKET", default=None)
+
+
+class Handshake:
+    """Starlette route middleware on every WebSocket ``websocket_route`` serves: it
+    refuses a handshake ``refused`` refuses, unless the WebSocket is public, and puts
+    the WebSocket where ``principal()`` finds it while the endpoint runs (AUTH-16)."""
+
+    def __init__(self, app: ASGIApp, mcp: QuickMCP, public: bool) -> None:
+        self.app = app
+        self.mcp = mcp
+        self.public = public
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        websocket = WebSocket(scope, receive, send)
+        denied = None if self.public else refused(self.mcp, websocket)
+        if denied is not None:
+            if "websocket.http.response" in (scope.get("extensions") or {}):
+                await websocket.send_denial_response(denied)
+            else:
+                # Closed before accept: the ASGI server answers the handshake 403.
+                await websocket.close()
+            return
+        reset = _SOCKET.set(websocket)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _SOCKET.reset(reset)
+
+
+def _live_request() -> HTTPConnection | None:
+    """The HTTP request being served, else the WebSocket being served, or None off
+    HTTP (stdio, the in-memory client)."""
     try:
         return get_http_request()
     except RuntimeError:
-        return None
+        return _SOCKET.get()
 
 
-def _server_of(request: Request | None) -> Any:
+def _server_of(request: HTTPConnection | None) -> Any:
     """The FastMCP server whose HTTP app is serving ``request``: FastMCP puts it on the
     state of every HTTP app it builds."""
     app = None if request is None else request.scope.get("app")
     return getattr(getattr(app, "state", None), "fastmcp_server", None)
 
 
-def _find_container(request: Request | None) -> tuple[Container, bool]:
+def _find_container(request: HTTPConnection | None) -> tuple[Container, bool]:
     """The serving server's container, and whether it was found outside any call: in
     a ``work`` function, or in a ``task=True`` tool's worker (where FastMCP sets no
     ``Context`` unless the tool takes one).
@@ -286,9 +322,10 @@ def _carried(request: Request) -> dict[str, str | None]:
     return {SIGNED_IN: None if found is None else encode(found)}
 
 
-def refused(mcp: QuickMCP, request: Request) -> Response | None:
-    """The ``401`` for a request to a checked route whose bearer didn't get in, or None
-    when the route may run: with no sign-in, or no HTTP auth, nothing is checked."""
+def refused(mcp: QuickMCP, request: HTTPConnection) -> Response | None:
+    """The ``401`` for a request to a checked route, or a checked WebSocket's handshake,
+    whose bearer didn't get in, or None when it may run: with no sign-in, or no HTTP
+    auth, nothing is checked."""
     if record(mcp._container) is None or mcp.auth is None:
         return None
     # As /mcp checks it: FastMCP's auth middleware sets the user a bearer gets in as,

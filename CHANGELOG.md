@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Sign a server in with one token: add `TokenAuth()`, set `AUTH_TOKEN`, and ask who is calling with `Inject[Principal]` or `principal()`.
 - Sign callers in with JWTs from an OIDC issuer: add `OidcAuth()` and set `OIDC_ISSUER`, `OIDC_AUDIENCE` and `OIDC_JWKS_URI`.
+- A server's WebSockets are checked at their handshake once sign-in is set; serve one with `public=True` to open it.
 
 ## [0.16.1] - 2026-12-23
 
