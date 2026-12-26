@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth import AccessToken, AuthProvider, MultiAuth, TokenVerifier
 from fastmcp.server.dependencies import get_http_headers, get_http_request
 from pydantic import Field, SecretStr
 from starlette.responses import JSONResponse
@@ -89,13 +89,14 @@ class _TokenVerifier(TokenVerifier):
 class _SignIn:
     """The sign-in kinds a server has set, and the components that joined, in order.
 
-    ``joined`` is every kind a component joined, set or not; ``kinds`` only those set.
+    ``joined`` is every kind a component joined, set or not; ``verifiers`` only those
+    set, by kind. ``provider`` is what they made ``mcp.auth``.
     """
 
-    kinds: set[str] = field(default_factory=set)
     components: list[Component] = field(default_factory=list)
     joined: set[str] = field(default_factory=set)
-    verifiers: list[TokenVerifier] = field(default_factory=list)
+    verifiers: dict[str, TokenVerifier] = field(default_factory=dict)
+    provider: AuthProvider | None = None
 
 
 _RECORDS: weakref.WeakKeyDictionary[Container, _SignIn] = weakref.WeakKeyDictionary()
@@ -108,7 +109,8 @@ def record(container: Container) -> _SignIn | None:
 def join(
     mcp: QuickMCP, component: Component, kind: str, verifier: TokenVerifier | None
 ) -> None:
-    """Add ``component`` to the server's record; its verifier becomes ``mcp.auth``."""
+    """Add ``component`` to the server's record. Its verifier becomes ``mcp.auth``,
+    or joins the other kind's in one ``MultiAuth``, the token's first (AUTH-5)."""
     name = type(component).__name__
     found = _RECORDS.get(mcp._container)
     if found is not None and kind in found.joined:
@@ -117,7 +119,7 @@ def join(
     if (
         verifier is not None
         and mcp.auth is not None
-        and (found is None or not any(mcp.auth is v for v in found.verifiers))
+        and (found is None or mcp.auth is not found.provider)
     ):
         raise ValueError(
             f"{name} is set, but mcp.auth is already a {type(mcp.auth).__name__}"
@@ -129,9 +131,11 @@ def join(
     found.components.append(component)
     found.joined.add(kind)
     if verifier is not None:
-        found.kinds.add(kind)
-        found.verifiers.append(verifier)
-        mcp.auth = verifier
+        found.verifiers[kind] = verifier
+        ordered = {k: found.verifiers[k] for k in _KINDS if k in found.verifiers}
+        found.provider = mcp.auth = (
+            verifier if len(ordered) == 1 else MultiAuth(verifiers=ordered)
+        )
 
 
 def started(mcp: QuickMCP, component: Component) -> None:
@@ -142,8 +146,8 @@ def started(mcp: QuickMCP, component: Component) -> None:
         return
     if not mcp._over_http:
         line = "auth: none on stdio"
-    elif found.kinds:
-        line = "auth: " + ", ".join(k for k in _KINDS if k in found.kinds)
+    elif found.verifiers:
+        line = "auth: " + ", ".join(k for k in _KINDS if k in found.verifiers)
     else:
         line = "auth: none, every caller is admin"
     log.info("%s", line)

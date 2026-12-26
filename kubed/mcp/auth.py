@@ -35,6 +35,7 @@ __all__ = [
     "AuthSettings",
     "JWTVerifier",
     "MultiAuth",
+    "OidcAuth",
     "OidcSettings",
     "Principal",
     "TokenAuth",
@@ -208,6 +209,29 @@ class TokenAuth(Component):
         _signin.join(
             mcp, self, "token", None if token is None else _signin._TokenVerifier(token)
         )
+
+    async def start(self, section: BaseModel | None) -> None:
+        from . import _signin
+
+        _signin.started(self._mcp, self)
+
+
+class OidcAuth(Component):
+    """Signs a server in with JWTs from the issuer ``oidc`` names (AUTH-7)."""
+
+    section = OidcSettings
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from . import _signin
+
+        self._mcp = mcp
+        oidc = cast(OidcSettings, section)
+        verifier = None
+        if _oidc_set(oidc):
+            from ._oidc import OidcVerifier
+
+            verifier = OidcVerifier(oidc)
+        _signin.join(mcp, self, "oidc", verifier)
 
     async def start(self, section: BaseModel | None) -> None:
         from . import _signin

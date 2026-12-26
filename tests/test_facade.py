@@ -140,6 +140,7 @@ OWN = {
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
     "kubed.mcp.auth": {
         "AuthSettings",
+        "OidcAuth",
         "OidcSettings",
         "Principal",
         "TokenAuth",
@@ -191,6 +192,7 @@ OWN = {
 # What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
 OWN_AUTH_NAMES: list[str] = [
     "AuthSettings",
+    "OidcAuth",
     "OidcSettings",
     "Principal",
     "TokenAuth",
@@ -311,7 +313,8 @@ def test_the_auth_schema_loads_no_fastmcp_and_marks_the_token_sensitive() -> (
     lines = _run(
         "import sys, json\n"
         "from kubed.mcp import config_schema\n"
-        "from kubed.mcp.auth import AuthSettings, OidcSettings\n"
+        "from kubed.mcp.auth import AuthSettings, OidcAuth, OidcSettings\n"
+        "OidcAuth()\n"
         "schema = config_schema(AuthSettings, OidcSettings)\n"
         "assert schema['properties']['oidc']\n"
         "token = schema['$defs']['AuthSettings']['properties']['token']\n"
