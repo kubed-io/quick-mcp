@@ -3,7 +3,7 @@ name: 🧹 Lint
 # The static gates, kept out of test.yml so a red here names the thing that is wrong
 # instead of burying it in a test run. Two independent jobs, both fast, in parallel:
 #
-#   Ruff              ruff over the whole checkout, tests included
+#   Ruff              ruff check and ruff format over the whole checkout, tests included
 #   Dependency Audit  pip-audit over the resolved RUNTIME dependency set
 #
 # The scanners, whose findings go to code scanning, are quality.yml.
@@ -39,12 +39,15 @@ jobs:
 
     # ruff reads its config from pyproject.toml and needs nothing else installed.
     - name: Install Ruff
-      run: pip install ruff
+      run: pip install 'ruff>=0.17.8,<0.18'
 
     # No paths: the ruff config covers the whole checkout, so naming directories here
     # would be a second list to keep in sync with it.
     - name: Lint
       run: ruff check --output-format=github .
+
+    - name: Format
+      run: ruff format --check .
 
   # ---------------------------------------------------------------------------
   # Known-vulnerability audit of what a user's install actually pulls in.
