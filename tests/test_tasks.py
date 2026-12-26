@@ -959,9 +959,10 @@ async def test_a_task_tools_inject_resolves_a_singleton_on_the_worker():  # M6
         return type(x).__name__
 
     with anyio.fail_after(20):
-        async with asgi_server(mcp.server) as running, Client(
-            running.transport()
-        ) as client:
+        async with (
+            asgi_server(mcp.server) as running,
+            Client(running.transport()) as client,
+        ):
             task = await call_tool_task(client, "one")
             assert (await task.result()).data == "Single"
             # a transient has no call to live in on the worker: refused

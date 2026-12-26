@@ -465,7 +465,9 @@ def test_telemetry_names_the_signals_that_are_on(
             "signals": []
         }
     monkeypatch.setattr(
-        _builtins, "_start_signals", lambda name, settings: _Signals(None, otel=object())
+        _builtins,
+        "_start_signals",
+        lambda name, settings: _Signals(None, otel=object()),
     )
     mcp = _server()
     with TestClient(mcp.server.http_app()) as client:
@@ -495,7 +497,9 @@ def test_the_probes_answer_without_a_token_under_auth() -> None:
 
     auth = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
     with TestClient(_server(auth=auth).server.http_app()) as client:
-        codes = [client.get(path).status_code for path in ("/started", "/health", "/ready")]
+        codes = [
+            client.get(path).status_code for path in ("/started", "/health", "/ready")
+        ]
     assert codes == [200, 200, 200]
 
 
@@ -559,7 +563,14 @@ def test_the_built_ins_are_keyed_by_their_section_names() -> None:
     doc = anyio.run(OpenAPI(mcp).document)
     names = list(doc["components"]["schemas"]["HealthComponents"]["properties"])
     assert names == [
-        "server", "telemetry", "delivery", "logging", "openapi", "health", "redis", "store",
+        "server",
+        "telemetry",
+        "delivery",
+        "logging",
+        "openapi",
+        "health",
+        "redis",
+        "store",
     ]
     with TestClient(mcp.server.http_app()) as client:
         got = client.get("/health").json()["components"]

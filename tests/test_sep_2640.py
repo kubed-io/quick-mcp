@@ -66,7 +66,9 @@ async def connect(
         async with Client(mcp.server, mode=mode) as client:
             yield client, "skill://t/demo-guide"
     else:
-        async with over_http(kit(tmp_path, config=BOTH), header="kb+", mode=mode) as client:
+        async with over_http(
+            kit(tmp_path, config=BOTH), header="kb+", mode=mode
+        ) as client:
             yield client, "skill://lib/guide"
 
 

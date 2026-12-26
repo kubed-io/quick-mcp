@@ -252,7 +252,9 @@ def test_a_folder_that_cannot_be_listed_is_skipped_as_fastmcp_skips_it(tmp_path)
 
 
 @pytest.mark.parametrize("over", ["files", "bytes"])
-def test_the_limits_are_checked_before_any_file_is_read(tmp_path, monkeypatch, caplog, over):
+def test_the_limits_are_checked_before_any_file_is_read(
+    tmp_path, monkeypatch, caplog, over
+):
     if over == "files":
         folder = make_skill(tmp_path, {f"refs/{i}.txt": "x" for i in range(512)})
         reason = "A skill may contain at most 512 files"
@@ -262,7 +264,9 @@ def test_the_limits_are_checked_before_any_file_is_read(tmp_path, monkeypatch, c
         reason = "A skill may contain at most 1000 bytes"
     read = []
     plain = pathlib.Path.read_bytes
-    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda p: read.append(p) or plain(p))
+    monkeypatch.setattr(
+        pathlib.Path, "read_bytes", lambda p: read.append(p) or plain(p)
+    )
     with caplog.at_level(logging.ERROR):
         assert load_skill(folder) is None
     assert read == []
@@ -587,7 +591,9 @@ async def test_a_mounted_server_keeps_the_extension_it_brings():
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
-async def test_a_plain_fastmcp_server_lists_its_skills_both_ways(mode):  # Review Focus 2
+async def test_a_plain_fastmcp_server_lists_its_skills_both_ways(
+    mode,
+):  # Review Focus 2
     server = FastMCP("plain")
     serve(server, [load_skill(DEMO)])
     async with Client(server, mode=mode) as client:
@@ -607,4 +613,7 @@ async def test_a_mounted_plain_server_follows_the_quickmcps_mode(via, mode):
     async with over_http(parent, mode=mode, headers={"X-MCP-Via": via}) as client:
         entries = [e["uri"] for e in (await request(client, "skills/list"))["skills"]]
         rows = [str(r.uri) for r in await client.list_resources()]
-    assert (ENTRY_URI in rows, ENTRY_URI in entries) == (via == "mcp", via == "extension")
+    assert (ENTRY_URI in rows, ENTRY_URI in entries) == (
+        via == "mcp",
+        via == "extension",
+    )

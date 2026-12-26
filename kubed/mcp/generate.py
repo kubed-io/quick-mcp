@@ -174,9 +174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if "$id" in schema and not folder.is_absolute():
             # the file's raw URL names the folder it is committed in
             where = folder.as_posix().removeprefix("./").rstrip("/") or "generated"
-            schema["$id"] = schema["$id"].replace(
-                "/HEAD/generated/", f"/HEAD/{where}/"
-            )
+            schema["$id"] = schema["$id"].replace("/HEAD/generated/", f"/HEAD/{where}/")
         files = {
             "openapi.yaml": _yaml(asyncio.run(api.written())),
             "config.schema.json": _json(schema),

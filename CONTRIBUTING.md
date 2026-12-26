@@ -26,10 +26,11 @@ The tests use keys of their own and leave the rest of the database alone. Remove
 `docker rm -f quick-mcp-redis` when you are done. CI runs the same suite with a Redis beside it,
 from [`.github/workflows/test.yml`][test-workflow].
 
-Lint with [ruff][], which the `test` extra installs:
+Lint and format with [ruff][], which the `test` extra installs. CI checks both:
 
 ```sh
 .venv/bin/ruff check .
+.venv/bin/ruff format .
 ```
 
 ## Where things live
