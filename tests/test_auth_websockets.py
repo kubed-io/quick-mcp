@@ -3,20 +3,28 @@ declared route is, unless it is public, and its endpoint finds its caller."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+import uvicorn
 from fastmcp.server.auth import MultiAuth, StaticTokenVerifier
 from jwks import Issuer, issuer_fixture  # noqa: F401
 from starlette.endpoints import WebSocketEndpoint
 from starlette.testclient import TestClient, WebSocketDenialResponse
 from starlette.websockets import WebSocket
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.auth import OidcAuth, TokenAuth, principal
 
 BEARER = {"Authorization": "Bearer s3cret"}
+# TestClient adds its handshake headers to the dict it is given: hand it a copy.
 
 
 def _server(
@@ -52,7 +60,7 @@ def _refused(client: TestClient, headers: dict[str, str]) -> WebSocketDenialResp
     """The denial a handshake to ``/live/a`` with ``headers`` gets."""
     with (
         pytest.raises(WebSocketDenialResponse) as refused,
-        client.websocket_connect("/live/a", headers=headers),
+        client.websocket_connect("/live/a", headers=dict(headers)),
     ):
         pass
     return refused.value
@@ -109,7 +117,7 @@ def test_a_websocket_lets_the_token_in() -> None:  # AUTH-16
     mcp, _ = _server()
     with (
         TestClient(mcp.server.http_app()) as client,
-        client.websocket_connect("/live/a", headers=BEARER) as socket,
+        client.websocket_connect("/live/a", headers=dict(BEARER)) as socket,
     ):
         assert socket.receive_json() == {"who": "admin", "name": "a"}
 
@@ -153,7 +161,7 @@ def test_a_public_websocket_lets_anyone_in(headers, who) -> None:  # AUTH-16, AU
     mcp, ran = _server(public=True)
     with (
         TestClient(mcp.server.http_app()) as client,
-        client.websocket_connect("/live/a", headers=headers) as socket,
+        client.websocket_connect("/live/a", headers=dict(headers)) as socket,
     ):
         assert socket.receive_json() == {"who": who, "name": "a"}
     assert ran == ["a"]
@@ -173,7 +181,7 @@ def test_a_class_endpoint_is_checked_and_finds_its_caller() -> None:  # AUTH-16
     with TestClient(mcp.server.http_app()) as client:
         assert _refused(client, {}).status_code == 401
         assert connected == []
-        with client.websocket_connect("/live/a", headers=BEARER) as socket:
+        with client.websocket_connect("/live/a", headers=dict(BEARER)) as socket:
             assert socket.receive_text() == "admin"
 
 
@@ -209,3 +217,57 @@ def test_a_websocket_refuses_what_mcp_refuses_for_its_scopes() -> None:  # AUTH-
         ) as socket:
             # Another provider's caller has no principal (decision 16 of the epic's plan).
             assert socket.receive_json() == {"who": None, "name": "a"}
+
+
+@asynccontextmanager
+async def _serving(mcp: QuickMCP) -> AsyncIterator[str]:
+    """``mcp`` on a real uvicorn server, and its ``ws://`` address. The server binds
+    port 0 itself and the test reads back the port it got: picking a free port first
+    and binding it after races the other workers."""
+    config = uvicorn.Config(
+        mcp.server.http_app(), host="127.0.0.1", port=0, log_config=None
+    )
+    server = uvicorn.Server(config)
+    serving = asyncio.create_task(server.serve())
+    try:
+        async with asyncio.timeout(10):
+            while not server.started:
+                if serving.done():
+                    serving.result()  # raises what stopped it
+                await asyncio.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        yield f"ws://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        await serving
+
+
+async def test_over_a_real_server_a_handshake_is_refused_401() -> None:  # AUTH-16
+    mcp, _ = _server()
+    async with _serving(mcp) as url:
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(f"{url}/live/a"):
+                pass
+        assert refused.value.response.status_code == 401
+        assert refused.value.response.headers["WWW-Authenticate"] == "Bearer"
+        async with connect(f"{url}/live/a", additional_headers=BEARER) as socket:
+            assert json.loads(await socket.recv()) == {"who": "admin", "name": "a"}
+
+
+async def test_a_handshake_tells_no_one_the_token(caplog) -> None:  # AUTH-14
+    caplog.set_level(logging.DEBUG)
+    mcp, _ = _server()
+    wrong = {"Authorization": "Bearer nope-s3cret-x"}
+    async with _serving(mcp) as url:
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(f"{url}/live/a", additional_headers=wrong):
+                pass
+        async with connect(f"{url}/live/a", additional_headers=BEARER) as socket:
+            await socket.recv()
+    with TestClient(mcp.server.http_app()) as client:
+        denied = _refused(client, wrong)
+    # The server's records, not the test's own client's.
+    told = [r.getMessage() for r in caplog.records if r.name != "websockets.client"]
+    told += [str(refused.value), repr(refused.value), str(denied), repr(denied)]
+    assert caplog.records  # the server did log, at DEBUG
+    assert not [line for line in told if "s3cret" in line]

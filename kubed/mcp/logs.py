@@ -218,6 +218,25 @@ class _MaskUserinfo(logging.Filter):
 
 _MASKS = {name: _MaskUserinfo(_MASKED_ONLY.get(name)) for name in MASKED_LOGGERS}
 
+# At DEBUG the websockets library writes each header of a handshake on the logger
+# uvicorn hands it: ``< %s: %s`` for the request's, ``> %s: %s`` for the response's.
+_HANDSHAKE_LOGGER = "uvicorn.error"
+_HEADER_LINES = ("< %s: %s", "> %s: %s")
+
+
+def _bearer_masked(record: logging.LogRecord) -> bool:
+    """A handshake's ``Authorization`` line with its value written ``***`` (AUTH-14).
+    It never drops a record."""
+    args = record.args
+    if (
+        record.msg in _HEADER_LINES
+        and isinstance(args, tuple)
+        and len(args) == 2
+        and str(args[0]).lower() == "authorization"
+    ):
+        record.args = (args[0], "***")
+    return True
+
 
 def _number(level: str) -> int:
     return logging.getLevelNamesMapping()[level]
@@ -240,6 +259,7 @@ class Logs:
         self._reset()
         for name, mask in _MASKS.items():
             self.filter(name, mask)
+        self.filter(_HANDSHAKE_LOGGER, _bearer_masked)
 
     def _reset(self) -> None:
         """Forget the settings, holds, traffic, touched loggers and handler."""
