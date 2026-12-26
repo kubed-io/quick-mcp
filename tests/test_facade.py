@@ -182,6 +182,9 @@ OWN = {
     "kubed.mcp.tasks": {"TasksComponent", "heartbeat"},
 }
 
+# What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
+OWN_AUTH_NAMES: list[str] = []
+
 
 @pytest.mark.parametrize("facade", FACADES)
 def test_every_name_in_all_imports_without_a_deprecation(facade: str) -> None:
@@ -277,6 +280,27 @@ def _fresh(code: str) -> dict:
 )
 def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
     assert _fresh(code) == LIGHT
+
+
+@pytest.mark.parametrize("name", ["", *OWN_AUTH_NAMES])
+def test_importing_kubed_mcp_auth_imports_no_fastmcp(name: str) -> None:  # FAC-16
+    read = f"\ngetattr(kubed.mcp.auth, {name!r})" if name else ""
+    lines = _run(
+        "import sys, kubed.mcp.auth"
+        f"{read}\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
+    )
+    assert lines[-2] == "[]"
+
+
+def test_the_first_auth_re_export_used_imports_fastmcp() -> None:  # FAC-16
+    lines = _run(
+        "import sys, kubed.mcp.auth\n"
+        "before = 'fastmcp' in sys.modules\n"
+        "kubed.mcp.auth.TokenVerifier\n"
+        "print(before, 'fastmcp' in sys.modules)"
+    )
+    assert lines[-2] == "False True"
 
 
 def test_importing_the_redis_module_loads_no_server_library() -> None:  # FAC-15
