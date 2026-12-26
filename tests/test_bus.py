@@ -599,16 +599,23 @@ async def test_a_change_before_wait_for_is_found_by_the_first_check_without_a_me
 
 async def test_every_waiter_wakes_on_one_publish(bus, bounded, within):
     state = {"v": None}
+    checks = [0, 0, 0]
+
+    def check(i):
+        checks[i] += 1
+        return state["v"]
+
     waiters = [
-        asyncio.create_task(bus.wait_for("t", lambda: state["v"], timeout=5))
-        for _ in range(3)
+        asyncio.create_task(bus.wait_for("t", lambda i=i: check(i), timeout=5))
+        for i in range(3)
     ]
-    assert await within(
-        lambda: _heard_by(bus, 3)
-    )  # all three are listening; each checked None
+    # Each waiter's first check proves it is listening. Probing with publishes instead left
+    # messages in flight that woke a waiter after the state changed, before the counted one.
+    await within(lambda: all(checks))
     state["v"] = "go"
     assert await bus.publish("t", 1) == 3
     assert await bounded(asyncio.gather(*waiters)) == ["go", "go", "go"]
+    assert checks == [2, 2, 2]  # each woke on that one publish
 
 
 async def test_a_waiter_on_another_bus_wakes(
