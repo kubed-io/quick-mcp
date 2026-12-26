@@ -19,16 +19,12 @@ from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from fastmcp.server.dependencies import get_http_request
-from fastmcp.server.middleware import Middleware
 from pydantic import BaseModel, SecretStr
 
-from mcp.shared.exceptions import MCPError
-
 from ._builtins import StoreSettings
+from ._carry import _Carry
 from .components import Component
 from .container import SINGLETON, WORKER, Recipe, name_of
-from .protocol import INTERNAL_ERROR
 from .redis import RedisSettings
 
 if TYPE_CHECKING:
@@ -51,7 +47,12 @@ _log = logging.getLogger("kubed.mcp.tasks")
 # - ``_own_docket`` writing ``server._docket`` and ``server._worker``, which
 #   FastMCP's handlers read;
 # - Starlette's ``Request`` caching its headers in ``_headers`` over
-#   ``scope["headers"]`` (``_Carry`` edits the list, then drops that cache).
+#   ``scope["headers"]`` (``_carry._Carry`` edits the list, then drops that cache);
+# - ``fastmcp_tasks.context.get_task_context()`` (not in ``__all__``), None for a key
+#   that isn't FastMCP's (a ``work`` function), and its ``task_scope``, None when no
+#   access token was behind the call (``_signin._off_request`` reads both);
+# - the snapshot's restore setting the background headers that
+#   ``get_http_headers()`` reads in a worker, empty when it restored none.
 _FASTMCP_CHECKED = "fastmcp 4.2.7, fastmcp-tasks 4.2.7, pydocket 0.33.2"
 
 _NEEDS_EXTRA = "needs the tasks extra: pip install 'kubed-mcp[tasks]'"
@@ -246,55 +247,6 @@ def _no_docket() -> Any:
         "FastMCP started no Docket: the server has no task=True tool "
         "and the tasks component no work"
     )
-
-
-class _Carry(Middleware):
-    """Writes ``carry``'s values into each HTTP tool call's headers (TSK-6).
-
-    FastMCP snapshots a request's headers for a task's worker after this runs, so the
-    worker reads what ``carry`` resolved and never what the client sent under that name.
-    """
-
-    def __init__(self, carry: Callable[[Request], Mapping[str, str | None]]) -> None:
-        self._carry = carry
-
-    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        try:
-            request = get_http_request()
-        except RuntimeError:  # not HTTP: nothing to carry
-            return await call_next(context)
-        try:
-            self._write(request)
-        except Exception as error:  # noqa: BLE001  # any carry fault fails the call
-            # The type only: the text may carry what the request held.
-            _log.error(
-                "tasks: carry raised %s for tool %r",
-                type(error).__name__,
-                context.message.name,
-            )
-            raise MCPError(
-                INTERNAL_ERROR, "the request's carried values failed"
-            ) from None
-        return await call_next(context)
-
-    def _write(self, request: Request) -> None:
-        values: dict[bytes, bytes | None] = {}
-        for name, value in self._carry(request).items():
-            if not isinstance(name, str) or not (
-                value is None or isinstance(value, str)
-            ):
-                raise TypeError("a carried name and value are str")
-            values[name.lower().encode("latin-1")] = (
-                None if value is None else value.encode("latin-1")
-            )
-        # Starlette's Headers reads this list, cached: edited in place.
-        headers = request.scope["headers"]
-        headers[:] = [(k, v) for k, v in headers if k.lower() not in values]
-        headers.extend((k, v) for k, v in values.items() if v is not None)
-        # Starlette's Request caches its Headers; a middleware ahead of this one that
-        # built its own Request over the scope rebinds the list above. FastMCP's
-        # snapshot reads this request's cache, so rebuild it from the scope.
-        request.__dict__.pop("_headers", None)
 
 
 def _callables(name: str, given: Sequence[Any]) -> tuple[Any, ...]:

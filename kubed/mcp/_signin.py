@@ -5,18 +5,22 @@ Private, and free to import FastMCP: ``kubed.mcp.auth`` imports it inside a func
 
 from __future__ import annotations
 
+import functools
 import hmac
+import json
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
-from fastmcp.server.dependencies import get_http_request
+from fastmcp.server.dependencies import get_http_headers, get_http_request
 from pydantic import Field, SecretStr
 from starlette.responses import JSONResponse
 
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
+from ._carry import SIGNED_IN, _Carry
 from .auth import Principal
 from .container import SERVING
 from .inject import _locate
@@ -32,6 +36,9 @@ if TYPE_CHECKING:
 
 ANONYMOUS = Principal("anonymous", "anonymous")
 ADMIN = Principal("token", "admin")
+
+_ENCODED_ORDER = ("kind", "subject", "username", "roles")
+_ENCODED = set(_ENCODED_ORDER)
 
 NO_SIGN_IN = (
     "Principal is not registered with this QuickMCP: pass kubed.mcp.auth.TokenAuth() "
@@ -111,12 +118,50 @@ def join(
         )
     if found is None:
         found = _RECORDS[mcp._container] = _SignIn()
+        # Each HTTP tool call carries its caller to a task's worker (AUTH-12).
+        mcp.add_middleware(_Carry(_carried, own=True))
     found.components.append(component)
     found.joined.add(kind)
     if verifier is not None:
         found.kinds.add(kind)
         found.verifiers.append(verifier)
         mcp.auth = verifier
+
+
+def encode(principal: Principal) -> str:
+    """The principal as a task carries it: ASCII JSON, so it holds any subject."""
+    return json.dumps(
+        {
+            "kind": principal.kind,
+            "subject": principal.subject,
+            "username": principal.username,
+            "roles": list(principal.roles),
+        },
+        ensure_ascii=True,
+    )
+
+
+def decode(value: str) -> Principal | None:
+    """The principal ``encode`` wrote, or None for anything that isn't one."""
+    try:
+        found = json.loads(value)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(found, dict) or set(found) != _ENCODED:
+        return None
+    kind, subject, username, roles = (found[key] for key in _ENCODED_ORDER)
+    if not (
+        isinstance(kind, str)
+        and isinstance(subject, str)
+        and (username is None or isinstance(username, str))
+        and isinstance(roles, list)
+        and all(isinstance(role, str) for role in roles)
+    ):
+        return None
+    try:
+        return Principal(kind, subject, username, tuple(roles))  # type: ignore[arg-type]
+    except ValueError:
+        return None
 
 
 def _live_request() -> Request | None:
@@ -135,7 +180,9 @@ def _server_of(request: Request | None) -> Any:
 
 
 def _find_container(request: Request | None) -> tuple[Container, bool]:
-    """The serving server's container, and whether a ``work`` function is serving.
+    """The serving server's container, and whether it was found outside any call: in
+    a ``work`` function, or in a ``task=True`` tool's worker (where FastMCP sets no
+    ``Context`` unless the tool takes one).
 
     A call finds it as ``lookup()`` does; a route's handler through its request.
     """
@@ -153,17 +200,14 @@ def _find_container(request: Request | None) -> tuple[Container, bool]:
 
 def current() -> Principal | None:
     """The caller of what is being served: None where the server checks HTTP callers
-    and this one didn't get in, or in a ``work`` function, which runs for no caller."""
+    and this one didn't get in, in a task's worker whose call carried none, or in a
+    ``work`` function, which runs for no caller."""
     request = _live_request()
     container, outside = _find_container(request)
     if record(container) is None:
         raise LookupError(NO_SIGN_IN)
-    if outside:
-        return None
     if request is None:
-        # Off HTTP nothing is checked, and every call is the anonymous principal.
-        # Task 7: a task's worker reads the principal its request carried, here.
-        return ANONYMOUS
+        return _off_request(outside)
     server = _server_of(request)
     if server is not None and server.auth is None:
         return ANONYMOUS  # nothing checks this server's HTTP callers
@@ -172,6 +216,49 @@ def current() -> Principal | None:
     if isinstance(user, AuthenticatedUser) and isinstance(user.access_token, _Signed):
         return user.access_token.principal
     return None
+
+
+@functools.cache
+def _task_context() -> Callable[[], Any] | None:
+    try:
+        from fastmcp_tasks.context import get_task_context
+    except ImportError:  # no tasks extra, so no worker
+        return None
+    return get_task_context
+
+
+def _running_task() -> Any:
+    """The ``task=True`` tool's task this worker runs, or None. A ``work`` function's
+    isn't FastMCP's task, and FastMCP restores no snapshot for it; ``_locate`` tells
+    neither from the other, as FastMCP sets no ``Context`` in a worker."""
+    found = _task_context()
+    return None if found is None else found()
+
+
+def _off_request(outside: bool) -> Principal | None:
+    """The caller where no HTTP request is live: a task's worker, a ``work``
+    function, or a call off HTTP (stdio, or through an in-memory client)."""
+    task = _running_task()
+    if task is None:
+        # A work function runs for no caller; off HTTP every call is anonymous.
+        return None if outside else ANONYMOUS
+    # The snapshot's headers: non-empty only in the worker of an HTTP call.
+    carried = get_http_headers(include_all=True)
+    if not carried:
+        # No headers: a call with no token behind it (off HTTP, or over HTTP with
+        # nothing set) is anonymous. With a token, the snapshot was lost (expired, or
+        # unreadable), and FastMCP runs the task anyway: none, never the admin.
+        return ANONYMOUS if task.task_scope is None else None
+    # Only the carried value, never the token: none carried, or none that decodes,
+    # leaves the worker with none, never the anonymous admin.
+    value = carried.get(SIGNED_IN)
+    return None if value is None else decode(value)
+
+
+def _carried(request: Request) -> dict[str, str | None]:
+    """The sign-in's own carry: the caller, or None to drop what the client sent."""
+    found = current()  # reads the live request itself, as principal() does
+    return {SIGNED_IN: None if found is None else encode(found)}
 
 
 def refused(mcp: QuickMCP, request: Request) -> Response | None:
