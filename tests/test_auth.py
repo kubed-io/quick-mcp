@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from kubed.mcp import ConfigError, Field, Inject, QuickMCP, Source, config, load_config
-from kubed.mcp.auth import AuthSettings, Principal, TokenAuth, principal
+from kubed.mcp.auth import AuthSettings, OidcAuth, Principal, TokenAuth, principal
 from kubed.mcp.tasks import TasksComponent
 
 NO_SIGN_IN = (
@@ -22,6 +22,13 @@ NO_SIGN_IN = (
     "or OidcAuth() in components="
 )
 BEARER = {"Authorization": "Bearer s3cret"}
+TOKEN = {"AUTH_TOKEN": "s3cret"}
+# OIDC set: an issuer this file never reaches, as no test here sends a JWT.
+OIDC = {
+    "OIDC_ISSUER": "https://id.example.com",
+    "OIDC_AUDIENCE": "https://mcp.example.com",
+    "OIDC_JWKS_URI": "https://id.example.com/certs",
+}
 
 
 def test_the_anonymous_and_token_principals_are_admins() -> None:  # AUTH-10
@@ -136,26 +143,25 @@ async def test_neither_the_verifier_nor_its_token_shows_the_secret() -> None:  #
     assert "s3cret" not in repr(await mcp.auth.verify_token("s3cret"))
 
 
-@pytest.mark.parametrize("environ", [{}, {"AUTH_TOKEN": "s3cret"}])
-def test_token_auth_added_twice_is_refused(environ: dict[str, str]) -> None:  # AUTH-2
-    class Other(TokenAuth):
+@pytest.mark.parametrize("environ", [{}, {**TOKEN, **OIDC}])
+@pytest.mark.parametrize("kind", [TokenAuth, OidcAuth])
+def test_a_sign_in_added_twice_is_refused(environ: dict[str, str], kind) -> None:
+    # AUTH-2
+    class Other(kind):
         pass
 
-    for components in ([TokenAuth(), TokenAuth()], [TokenAuth(), Other()]):
-        with pytest.raises(ValueError, match="TokenAuth"):
+    for components in ([kind(), kind()], [kind(), Other()]):
+        with pytest.raises(ValueError, match=kind.__name__):
             QuickMCP("t", components=components, environ=environ)
 
 
-def test_a_provider_set_by_something_else_is_refused() -> None:  # AUTH-5
+@pytest.mark.parametrize(("kind", "environ"), [(TokenAuth, TOKEN), (OidcAuth, OIDC)])
+def test_a_provider_set_by_something_else_is_refused(kind, environ) -> None:  # AUTH-5
     given = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
-    with pytest.raises(ValueError, match=r"(?s)TokenAuth.*StaticTokenVerifier"):
-        QuickMCP(
-            "t",
-            auth=given,
-            components=[TokenAuth()],
-            environ={"AUTH_TOKEN": "s3cret"},
-        )
-    mcp = QuickMCP("t", auth=given, components=[TokenAuth()], environ={})
+    match = rf"(?s){kind.__name__}.*StaticTokenVerifier"
+    with pytest.raises(ValueError, match=match):
+        QuickMCP("t", auth=given, components=[kind()], environ=environ)
+    mcp = QuickMCP("t", auth=given, components=[kind()], environ={})
     assert mcp.auth is given
 
 
@@ -285,18 +291,25 @@ def _named(caplog: pytest.LogCaptureFixture) -> list[tuple[str, int, str]]:
 
 
 @pytest.mark.parametrize(
-    ("environ", "http", "line"),
+    ("kinds", "environ", "http", "line"),
     [
-        ({"AUTH_TOKEN": "s3cret"}, True, "auth: token"),
-        ({}, True, "auth: none, every caller is admin"),
-        ({"AUTH_TOKEN": "s3cret"}, False, "auth: none on stdio"),
-        ({}, False, "auth: none on stdio"),
+        ([TokenAuth], TOKEN, True, "auth: token"),
+        ([TokenAuth], {}, True, "auth: none, every caller is admin"),
+        ([TokenAuth], TOKEN, False, "auth: none on stdio"),
+        ([TokenAuth], {}, False, "auth: none on stdio"),
+        ([OidcAuth], OIDC, True, "auth: oidc"),
+        ([OidcAuth], {}, True, "auth: none, every caller is admin"),
+        ([OidcAuth], OIDC, False, "auth: none on stdio"),
+        ([OidcAuth, TokenAuth], {**TOKEN, **OIDC}, True, "auth: token, oidc"),
+        ([TokenAuth, OidcAuth], {**TOKEN, **OIDC}, True, "auth: token, oidc"),
+        ([OidcAuth, TokenAuth], TOKEN, True, "auth: token"),
+        ([TokenAuth, OidcAuth], {**TOKEN, **OIDC}, False, "auth: none on stdio"),
     ],
 )
 async def test_the_start_line_says_which_sign_in_is_on(
-    environ: dict[str, str], http: bool, line: str, caplog
+    kinds: list, environ: dict[str, str], http: bool, line: str, caplog
 ) -> None:  # AUTH-15
-    mcp = QuickMCP("t", components=[TokenAuth()], environ=environ)
+    mcp = QuickMCP("t", components=[k() for k in kinds], environ=environ)
     with caplog.at_level(logging.INFO):
         await _serve(mcp, http)
     [boot, auth] = _named(caplog)
