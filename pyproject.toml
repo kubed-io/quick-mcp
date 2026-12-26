@@ -85,7 +85,9 @@ build = [
 test = [
   "pytest",
   "pytest-asyncio",
-  "ruff",
+  # CI checks the formatting, and a new ruff minor can change its style: move this pin and
+  # lint.yml's together, in a change that reformats.
+  "ruff>=0.17.8,<0.18",
   # The suite validates every OpenAPI document it builds.
   "openapi-spec-validator",
   # The suite checks the keywords it passes against the real pyroscope configure.
