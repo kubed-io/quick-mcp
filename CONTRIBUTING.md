@@ -10,16 +10,21 @@ git clone --recurse-submodules https://github.com/kubed-io/quick-mcp.git
 cd quick-mcp
 python3 -m venv .venv
 .venv/bin/pip install -e ".[test,tasks]"
-.venv/bin/pytest
+.venv/bin/pytest -n 4 --dist loadfile
 ```
 
-That runs the whole suite in three to four minutes. A test that runs on both store engines, memory
-and [Redis][], skips its Redis leg unless `STORE_TEST_REDIS_URL` names a Redis it can write to. To
-run those legs too, start one with [Docker][] and point the variable at database 15:
+That runs the whole suite on four workers in a little over a minute without Redis, against three
+minutes in one process. Each test file stays on one worker. The order is shuffled on every run, and
+the seed is printed at the top: `--randomly-seed=<seed>` repeats that order, and `-p no:randomly`
+keeps the files' own. A single file or test runs in one process: leave out `-n 4 --dist loadfile`.
+
+A test that runs on both store engines, memory and [Redis][], skips its Redis leg unless
+`STORE_TEST_REDIS_URL` names a Redis it can write to. To run those legs too, start one with
+[Docker][] and point the variable at database 15:
 
 ```sh
 docker run -d --name quick-mcp-redis -p 6379:6379 redis:8
-STORE_TEST_REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest
+STORE_TEST_REDIS_URL=redis://localhost:6379/15 .venv/bin/pytest -n 4 --dist loadfile
 ```
 
 The tests use keys of their own and leave the rest of the database alone. Remove the container with
