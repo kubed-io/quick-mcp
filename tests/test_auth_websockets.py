@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from starlette.endpoints import WebSocketEndpoint
 from starlette.testclient import TestClient, WebSocketDenialResponse
 from starlette.websockets import WebSocket
 
@@ -147,3 +148,26 @@ def test_a_public_websocket_lets_anyone_in(headers, who) -> None:  # AUTH-16, AU
     ):
         assert socket.receive_json() == {"who": who, "name": "a"}
     assert ran == ["a"]
+
+
+def test_a_class_endpoint_is_checked_and_finds_its_caller() -> None:  # AUTH-16
+    connected: list[str] = []
+
+    class Who(WebSocketEndpoint):
+        async def on_connect(self, websocket: WebSocket) -> None:
+            await websocket.accept()
+            who = principal()
+            connected.append(who.subject)
+            await websocket.send_text(who.subject)
+
+    mcp, _ = _server(endpoint=Who)
+    with TestClient(mcp.server.http_app()) as client:
+        with (
+            pytest.raises(WebSocketDenialResponse) as refused,
+            client.websocket_connect("/live/a", headers={}),
+        ):
+            pass
+        assert refused.value.status_code == 401
+        assert connected == []
+        with client.websocket_connect("/live/a", headers=BEARER) as socket:
+            assert socket.receive_text() == "admin"
