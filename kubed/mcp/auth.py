@@ -38,6 +38,7 @@ __all__ = [
     "TokenAuth",
     "TokenVerifier",
     "get_access_token",
+    "principal",
 ]
 
 _LAZY = {
@@ -123,6 +124,21 @@ class TokenAuth(Component):
         _signin.join(
             mcp, self, "token", None if token is None else _signin._TokenVerifier(token)
         )
+
+
+def principal() -> Principal | None:
+    """The caller of the request being served, wherever it is served from.
+
+    A tool, a resource, a prompt or a route's handler gets its caller: the anonymous
+    principal on stdio, through an in-memory client, and over HTTP on a server with no
+    auth. Over HTTP on a server with auth, a route that isn't checked gets None when its
+    bearer isn't one the sign-in lets in. A ``work`` function, which runs for no caller,
+    gets None. A server with no sign-in component raises ``LookupError``; outside any
+    request to a QuickMCP, ``RuntimeError``.
+    """
+    from . import _signin
+
+    return _signin.current()
 
 
 # Hidden from type checkers, so an unknown name stays an error to them.

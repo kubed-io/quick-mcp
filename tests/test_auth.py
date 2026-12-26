@@ -5,12 +5,22 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from fastmcp import Client
 from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.utilities.tests import asgi_server
+from gateway_server import over_http
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
-from kubed.mcp import ConfigError, Field, QuickMCP, Source, config, load_config
+from kubed.mcp import ConfigError, Field, Inject, QuickMCP, Source, config, load_config
 from kubed.mcp._config import _load
-from kubed.mcp.auth import AuthSettings, Principal, TokenAuth
+from kubed.mcp.auth import AuthSettings, Principal, TokenAuth, principal
+
+NO_SIGN_IN = (
+    "Principal is not registered with this QuickMCP: pass kubed.mcp.auth.TokenAuth() "
+    "or OidcAuth() in components="
+)
+BEARER = {"Authorization": "Bearer s3cret"}
 
 
 def test_the_anonymous_and_token_principals_are_admins() -> None:  # AUTH-10
@@ -160,3 +170,120 @@ async def test_a_server_without_token_auth_has_no_auth_section() -> None:  # AUT
         async with asgi_server(mcp.server) as running, running.http_client() as http:
             schema = (await http.get("/config.schema.json")).json()
         assert ("auth" in schema["properties"]) is expected
+
+
+def _whoami(mcp: QuickMCP) -> QuickMCP:
+    """A tool that returns its caller."""
+
+    @mcp.tool
+    def whoami(who: Inject[Principal]) -> dict:
+        return {"kind": who.kind, "subject": who.subject, "admin": who.admin}
+
+    return mcp
+
+
+def _who_routes(mcp: QuickMCP) -> QuickMCP:
+    """``/who``, a public route, and ``/custom-who``, a custom route: each answers with
+    its caller's subject, or with the LookupError of a server with no sign-in."""
+
+    async def who(request: Request) -> JSONResponse:
+        try:
+            p = principal()
+        except LookupError as error:
+            return JSONResponse({"error": str(error)})
+        return JSONResponse({"who": None if p is None else p.subject})
+
+    mcp.route("GET", "/who", public=True)(who)
+    mcp.custom_route("/custom-who", methods=["GET"])(who)
+    return mcp
+
+
+async def _ask(mcp: QuickMCP, headers: dict[str, str] | None = None) -> list[dict]:
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        return [
+            (await http.get(path, headers=headers)).json()
+            for path in ("/who", "/custom-who")
+        ]
+
+
+@pytest.mark.parametrize("token", ["s3cret", None])
+async def test_a_tool_a_template_and_a_prompt_get_the_anonymous_principal_in_memory(
+    token: str | None,
+) -> None:  # AUTH-5, AUTH-11
+    mcp = _signed(token)
+
+    @mcp.tool
+    def tool(who: Inject[Principal]) -> str:
+        return who.subject
+
+    @mcp.resource("who://{x}")
+    def template(x: str, who: Inject[Principal]) -> str:
+        return who.subject
+
+    @mcp.prompt
+    def prompt(who: Inject[Principal]) -> str:
+        return who.subject
+
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("tool")).data == "anonymous"
+        assert (await client.read_resource("who://a"))[0].text == "anonymous"
+        got = await client.get_prompt("prompt")
+        assert got.messages[0].content.text == "anonymous"
+
+
+async def test_over_http_the_token_is_the_admin() -> None:  # AUTH-5, AUTH-11
+    async with over_http(_whoami(_signed()), headers=BEARER) as client:
+        got = (await client.call_tool("whoami")).data
+    assert got == {"kind": "token", "subject": "admin", "admin": True}
+
+
+async def test_over_http_with_nothing_set_the_caller_is_anonymous() -> None:  # AUTH-5
+    async with over_http(_whoami(_signed(None))) as client:
+        got = (await client.call_tool("whoami")).data
+    assert got == {"kind": "anonymous", "subject": "anonymous", "admin": True}
+
+
+async def test_an_open_route_gets_the_bearers_principal_or_none() -> None:  # AUTH-11
+    mcp = _who_routes(_signed())
+    assert await _ask(mcp, BEARER) == [{"who": "admin"}] * 2
+    assert await _ask(mcp) == [{"who": None}] * 2
+    assert await _ask(mcp, {"Authorization": "Bearer wrong"}) == [{"who": None}] * 2
+
+
+async def test_with_nothing_set_an_open_route_is_anonymous() -> None:  # AUTH-11
+    assert await _ask(_who_routes(_signed(None))) == [{"who": "anonymous"}] * 2
+
+
+async def test_a_server_without_sign_in_has_no_principal() -> None:  # AUTH-11
+    mcp = _who_routes(_whoami(QuickMCP("t", environ={})))
+    async with Client(mcp.server) as client:
+        got = await client.call_tool("whoami", raise_on_error=False)
+    assert got.is_error  # as any key with no recipe fails (DI-15)
+    assert await _ask(mcp) == [{"error": NO_SIGN_IN}] * 2
+
+
+async def test_two_servers_keep_their_own_sign_in() -> None:  # AUTH-11
+    plain = _who_routes(QuickMCP("t", environ={}))
+    signed = _who_routes(_signed())
+    assert await _ask(plain, BEARER) == [{"error": NO_SIGN_IN}] * 2
+    assert await _ask(signed, BEARER) == [{"who": "admin"}] * 2
+
+
+def test_principal_outside_any_request_is_a_runtime_error() -> None:  # AUTH-11, DI-15
+    with pytest.raises(RuntimeError):
+        principal()
+
+
+async def test_a_server_cannot_override_the_principal() -> None:  # AUTH-11
+    mcp = _whoami(_signed())
+    mcp.singleton(Principal, lambda: Principal("oidc", "x"))
+    async with Client(mcp.server) as client:
+        assert (await client.call_tool("whoami")).data["subject"] == "anonymous"
+
+
+async def test_an_open_route_on_a_server_with_another_provider_has_no_principal() -> (
+    None
+):  # AUTH-11
+    given = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
+    mcp = QuickMCP("t", auth=given, components=[TokenAuth()], environ={})
+    assert await _ask(_who_routes(mcp)) == [{"who": None}] * 2

@@ -10,6 +10,7 @@ given.
 from __future__ import annotations
 
 import functools
+import importlib
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
@@ -19,6 +20,11 @@ from fastmcp.server.dependencies import get_context
 from .container import _CALL, SERVING, WORKER, Container, name_of
 
 T = TypeVar("T")
+
+# Keys whose value is the call's own, never a recipe's: keyed by "module.qualname", as
+# the container's hints are, to the "module:function" that resolves it, imported on
+# first use so this module imports none of them.
+_AMBIENT: dict[str, str] = {"kubed.mcp.auth.Principal": "kubed.mcp._signin:injected"}
 
 
 def _locate() -> tuple[Container, bool]:
@@ -46,10 +52,19 @@ def _serving() -> Container:
 
 
 @functools.cache
+def _ambient(target: str) -> Callable[[], Awaitable[Any]]:
+    module, _, name = target.partition(":")
+    return getattr(importlib.import_module(module), name)
+
+
+@functools.cache
 def lookup(key: type[T]) -> Callable[[], Awaitable[T]]:
     """One resolver per key, so FastMCP's per-call cache knows two uses for one."""
+    ambient = _AMBIENT.get(f"{getattr(key, '__module__', '')}.{name_of(key)}")
 
     async def resolve() -> Any:
+        if ambient is not None:
+            return await _ambient(ambient)()
         container, outside = _locate()
         if outside:  # a work function: what mcp.resolve() gives
             return await container.resolve_outside_call(key)

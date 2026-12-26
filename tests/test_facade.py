@@ -138,7 +138,7 @@ OWN = {
         "lookup",
     },
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
-    "kubed.mcp.auth": {"AuthSettings", "Principal", "TokenAuth"},
+    "kubed.mcp.auth": {"AuthSettings", "Principal", "TokenAuth", "principal"},
     "kubed.mcp.request": {"Values", "request_values"},
     "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.health": {"HealthComponent"},
@@ -183,7 +183,7 @@ OWN = {
 }
 
 # What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
-OWN_AUTH_NAMES: list[str] = ["AuthSettings", "Principal", "TokenAuth"]
+OWN_AUTH_NAMES: list[str] = ["AuthSettings", "Principal", "TokenAuth", "principal"]
 
 
 @pytest.mark.parametrize("facade", FACADES)

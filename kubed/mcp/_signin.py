@@ -8,20 +8,32 @@ from __future__ import annotations
 import hmac
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.dependencies import get_http_request
 from pydantic import Field, SecretStr
 
+from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+
 from .auth import Principal
+from .container import SERVING
+from .inject import _locate
 
 if TYPE_CHECKING:
+    from starlette.requests import Request
+
     from .app import QuickMCP
     from .components import Component
     from .container import Container
 
 ANONYMOUS = Principal("anonymous", "anonymous")
 ADMIN = Principal("token", "admin")
+
+NO_SIGN_IN = (
+    "Principal is not registered with this QuickMCP: pass kubed.mcp.auth.TokenAuth() "
+    "or OidcAuth() in components="
+)
 
 
 class _Signed(AccessToken):
@@ -102,3 +114,66 @@ def join(
         found.kinds.add(kind)
         found.verifiers.append(verifier)
         mcp.auth = verifier
+
+
+def _live_request() -> Request | None:
+    """The HTTP request being served, or None off HTTP (stdio, the in-memory client)."""
+    try:
+        return get_http_request()
+    except RuntimeError:
+        return None
+
+
+def _server_of(request: Request | None) -> Any:
+    """The FastMCP server whose HTTP app is serving ``request``: FastMCP puts it on the
+    state of every HTTP app it builds."""
+    app = None if request is None else request.scope.get("app")
+    return getattr(getattr(app, "state", None), "fastmcp_server", None)
+
+
+def _find_container(request: Request | None) -> tuple[Container, bool]:
+    """The serving server's container, and whether a ``work`` function is serving.
+
+    A call finds it as ``lookup()`` does; a route's handler through its request.
+    """
+    try:
+        return _locate()
+    except RuntimeError:
+        server = _server_of(request)
+        container = None if server is None else SERVING.get(server)
+        if container is None:
+            raise RuntimeError(
+                "principal() reads the caller only in a request to a QuickMCP"
+            ) from None
+        return container, False
+
+
+def current() -> Principal | None:
+    """The caller of what is being served: None where the server checks HTTP callers
+    and this one didn't get in, or in a ``work`` function, which runs for no caller."""
+    request = _live_request()
+    container, outside = _find_container(request)
+    if record(container) is None:
+        raise LookupError(NO_SIGN_IN)
+    if outside:
+        return None
+    if request is None:
+        # Off HTTP nothing is checked, and every call is the anonymous principal.
+        # Task 7: a task's worker reads the principal its request carried, here.
+        return ANONYMOUS
+    server = _server_of(request)
+    if server is not None and server.auth is None:
+        return ANONYMOUS  # nothing checks this server's HTTP callers
+    # Whoever set the server's auth, only a caller our sign-in let in has a principal.
+    user = request.scope.get("user")
+    if isinstance(user, AuthenticatedUser) and isinstance(user.access_token, _Signed):
+        return user.access_token.principal
+    return None
+
+
+async def injected() -> Principal:
+    """``Inject[Principal]``: the caller, or a LookupError where there is none."""
+    found = current()
+    if found is None:
+        raise LookupError("this call has no principal: no caller signed in to make it")
+    return found
