@@ -17,7 +17,21 @@ from kubed.mcp.store import MemoryEngine, RedisEngine, StoreUnavailable
 
 pytestmark = pytest.mark.unit
 
-VALUES = [0, 1, -3, "text", "", "é ✓", True, False, [], [1, "a", None], {}, {"a": {"b": [1, 2]}}, 1.5]
+VALUES = [
+    0,
+    1,
+    -3,
+    "text",
+    "",
+    "é ✓",
+    True,
+    False,
+    [],
+    [1, "a", None],
+    {},
+    {"a": {"b": [1, 2]}},
+    1.5,
+]
 
 
 async def test_send_returns_a_str_id_and_take_returns_it_with_the_message(inbox):
@@ -33,7 +47,9 @@ async def test_every_json_value_arrives_as_sent(inbox, value):
     assert got == value and type(got) is type(value)
 
 
-@pytest.mark.parametrize("value", [None, {1}, float("nan"), b"x", (1, 2), {"a": object()}])
+@pytest.mark.parametrize(
+    "value", [None, {1}, float("nan"), b"x", (1, 2), {"a": object()}]
+)
 async def test_send_refuses_what_json_does_not_read_back_equal(inbox, value):
     with pytest.raises(TypeError, match="the message for 'a' is not a JSON value"):
         await inbox.send("a", value)
@@ -124,7 +140,9 @@ async def _ttl(engine, inbox, box):
     return await (await engine.client()).ttl(inbox._key(box))
 
 
-async def test_a_send_with_a_ttl_expires_the_box_and_every_send_refreshes_it(inbox, engine):
+async def test_a_send_with_a_ttl_expires_the_box_and_every_send_refreshes_it(
+    inbox, engine
+):
     await inbox.send("a", 1, ttl=2)
     assert 0 <= await _ttl(engine, inbox, "a") <= 2
     await asyncio.sleep(1.1)
@@ -158,7 +176,8 @@ async def test_a_box_is_gone_after_its_ttl(inbox, engine):
 
 
 @pytest.mark.parametrize(
-    "ttl", [0, -1, True, False, float("nan"), float("inf"), 10**400, 2**53 + 1, "1", 0.0]
+    "ttl",
+    [0, -1, True, False, float("nan"), float("inf"), 10**400, 2**53 + 1, "1", 0.0],
 )
 async def test_a_bad_ttl_is_a_value_error_before_any_call(ttl):
     with pytest.raises(ValueError, match="ttl"):
@@ -174,7 +193,9 @@ async def test_a_message_past_its_max_age_is_never_taken_and_a_take_removes_it(i
     assert await inbox.size("a") == 1
 
 
-async def test_a_message_past_its_max_age_is_never_retaken_and_a_retake_removes_it(inbox):
+async def test_a_message_past_its_max_age_is_never_retaken_and_a_retake_removes_it(
+    inbox,
+):
     await inbox.send("a", "old", max_age=0.4)
     held = await inbox.send("a", "held")
     assert len(await inbox.take("a", reader="r", count=2)) == 2
@@ -338,7 +359,9 @@ async def test_the_checks_make_no_client_call():
     assert await inbox.ack("a", []) == 0  # nothing to remove, no call
 
 
-async def test_an_entry_without_a_message_is_dropped_and_logged_once_per_box(inbox, engine, caplog):
+async def test_an_entry_without_a_message_is_dropped_and_logged_once_per_box(
+    inbox, engine, caplog
+):
     client = await engine.client()
     key = inbox._key("a")
     await client.xadd(key, {"x": b"1"})
@@ -356,7 +379,9 @@ async def test_an_entry_without_a_message_is_dropped_and_logged_once_per_box(inb
     assert await client.xlen(key) == 1
 
 
-async def test_a_bad_entry_that_is_not_json_is_removed_and_logged_once_per_box(inbox, engine, caplog):
+async def test_a_bad_entry_that_is_not_json_is_removed_and_logged_once_per_box(
+    inbox, engine, caplog
+):
     client = await engine.client()
     key = inbox._key("a")
     await client.xadd(key, {"m": b"{"})
@@ -401,7 +426,9 @@ async def test_a_take_waits_and_wakes_on_a_send(inbox, bounded):
     assert got == [(await sender, "hi")]
 
 
-async def test_a_take_with_nothing_to_give_returns_empty_at_its_deadline(inbox, bounded):
+async def test_a_take_with_nothing_to_give_returns_empty_at_its_deadline(
+    inbox, bounded
+):
     started = time.monotonic()
     assert await bounded(inbox.take("a", reader="r", wait=0.3)) == []
     assert 0.29 <= time.monotonic() - started < 1.5
@@ -458,16 +485,20 @@ class _Watched:
         return await self._client.xreadgroup(*args, block=block, **kwargs)
 
 
-async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engine, bounded):
+async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(
+    engine, bounded
+):
     spy = _Spy(engine)
     inbox = Inbox(spy, prefix=f"t{uuid4().hex[:12]}")
     try:
         # a box that is not there is waited for without blocking; an empty one blocks
         await inbox.ack("a", [await inbox.send("a", 0)])
         waiting = [
-            asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1)) for n in range(3)
+            asyncio.create_task(inbox.take("a", reader=f"r{n}", wait=1))
+            for n in range(3)
         ]
         if engine.remote:  # redis blocks, on the subscriber's connection
+
             async def blocked():
                 while spy.blocking < 3:
                     await asyncio.sleep(0.01)
@@ -475,7 +506,9 @@ async def test_a_waiting_take_blocks_on_the_subscriber_and_never_on_client(engin
             await bounded(blocked(), 2.0)
         await bounded(asyncio.gather(*waiting), 3.0)
         assert spy.blocking_on_client == 0
-        if not engine.remote:  # memory polls: a cancelled blocking read would claim mail
+        if (
+            not engine.remote
+        ):  # memory polls: a cancelled blocking read would claim mail
             assert spy.blocking == 0
         await inbox.take("a", reader="q")  # no wait: no block anywhere
         assert spy.blocking_on_client == 0
@@ -544,7 +577,22 @@ async def test_a_box_deleted_right_after_its_group_is_made_is_empty(engine, wait
     assert await racy.retake("a", reader="r", idle=0) == []
 
 
-@pytest.mark.parametrize("bad", ["x", "1", "1-", "-1", "a-b", "1-2-3", " 1-2", "1-2\n", "\u0661-\u0662", f"{2**64}-0", "0-" + str(2**64)])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "x",
+        "1",
+        "1-",
+        "-1",
+        "a-b",
+        "1-2-3",
+        " 1-2",
+        "1-2\n",
+        "\u0661-\u0662",
+        f"{2**64}-0",
+        "0-" + str(2**64),
+    ],
+)
 async def test_ack_refuses_an_id_send_could_not_have_returned(inbox, bad):
     sent = await inbox.send("a", 1)
     with pytest.raises(ValueError, match="is not a message id") as raised:
@@ -612,7 +660,11 @@ async def test_a_peek_takes_nothing(inbox):
     first = await inbox.peek("a", 3)
     assert await inbox.peek("a", 3) == first
     assert await inbox.size("a") == 3
-    assert await inbox.take("a", reader="r") == first == [(i, n) for n, i in enumerate(ids)]
+    assert (
+        await inbox.take("a", reader="r")
+        == first
+        == [(i, n) for n, i in enumerate(ids)]
+    )
 
 
 async def test_a_taken_message_is_still_peeked_and_a_peek_gives_it_to_no_one(inbox):
@@ -648,7 +700,9 @@ async def test_a_peek_never_waits(engine, bounded):
     assert spy.blocking == 0 and spy.blocking_on_client == 0 and spy.reads == 0
 
 
-async def test_a_peek_skips_an_entry_with_no_message_and_leaves_it(inbox, engine, caplog):
+async def test_a_peek_skips_an_entry_with_no_message_and_leaves_it(
+    inbox, engine, caplog
+):
     client = await engine.client()
     key = inbox._key("a")
     first = await inbox.send("a", 1)
@@ -713,7 +767,9 @@ async def test_an_acknowledged_message_is_not_pending(inbox):
     assert await inbox.pending("a", "a") == []
 
 
-async def test_pending_of_a_missing_box_or_one_never_taken_from_makes_nothing(inbox, engine):
+async def test_pending_of_a_missing_box_or_one_never_taken_from_makes_nothing(
+    inbox, engine
+):
     client = await engine.client()
     assert await inbox.pending("nobody", "a") == []
     assert await client.exists(inbox._key("nobody")) == 0
@@ -728,7 +784,10 @@ async def test_a_reader_never_seen_is_empty_and_not_a_consumer(inbox, engine):
     assert await inbox.pending("a", "ghost") == []
     client = await engine.client()
     if hasattr(client, "xinfo_consumers"):
-        names = [c.get("name", c.get(b"name")) for c in await client.xinfo_consumers(inbox._key("a"), "readers")]
+        names = [
+            c.get("name", c.get(b"name"))
+            for c in await client.xinfo_consumers(inbox._key("a"), "readers")
+        ]
         assert "ghost" not in [n.decode() if isinstance(n, bytes) else n for n in names]
 
 
@@ -790,7 +849,9 @@ async def test_pending_refuses_a_value_of_the_wrong_type_before_any_call():
         await inbox.pending("a", 3)
 
 
-async def test_a_wait_on_a_box_never_sent_to_waits_and_makes_nothing(inbox, engine, bounded):
+async def test_a_wait_on_a_box_never_sent_to_waits_and_makes_nothing(
+    inbox, engine, bounded
+):
     started = time.monotonic()
     assert await bounded(inbox.take("a", reader="y", wait=0.3)) == []
     assert time.monotonic() - started >= 0.29
@@ -798,7 +859,9 @@ async def test_a_wait_on_a_box_never_sent_to_waits_and_makes_nothing(inbox, engi
     assert await client.exists(inbox._key("a")) == 0
 
 
-async def test_a_wait_on_a_box_never_sent_to_gives_the_message_sent_meanwhile(inbox, bounded):
+async def test_a_wait_on_a_box_never_sent_to_gives_the_message_sent_meanwhile(
+    inbox, bounded
+):
     async def later():
         await asyncio.sleep(0.3)
         return await inbox.send("a", "m")
@@ -873,7 +936,9 @@ async def test_at_least_once_a_dead_readers_mail_comes_back(inbox):
     more = [await inbox.send("a", n) for n in (3, 4)]
     assert [i for i, _ in await inbox.take("a", reader="b")] == more
     assert await inbox.take("a", reader="b") == []
-    assert await inbox.retake("a", reader="c", idle=0) == [(i, n) for i, n in zip(more, (3, 4), strict=True)]
+    assert await inbox.retake("a", reader="c", idle=0) == [
+        (i, n) for i, n in zip(more, (3, 4), strict=True)
+    ]
 
 
 async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
@@ -888,7 +953,9 @@ async def test_a_redis_that_refuses_connections_is_store_unavailable(engine):
             inbox.peek("a", 1),
             inbox.pending("a", "r"),
         ):
-            with pytest.raises(StoreUnavailable, match=r"^the inbox at .* can't be reached") as raised:
+            with pytest.raises(
+                StoreUnavailable, match=r"^the inbox at .* can't be reached"
+            ) as raised:
                 await call
             assert "s3cret" not in str(raised.value)
     finally:

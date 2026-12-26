@@ -2830,9 +2830,7 @@ async def test_a_read_answered_without_a_provider_never_pins_for_a_label(
     ]
 
 
-async def test_a_lookup_that_raises_falls_back_to_the_template(
-    metered, caplog
-) -> None:
+async def test_a_lookup_that_raises_falls_back_to_the_template(metered, caplog) -> None:
     from kubed.mcp._metrics import _ReadObserver
 
     class Broken:
@@ -3116,7 +3114,10 @@ def otel_line() -> str:
 
 
 def test_the_start_line_shows_default_with_no_endpoint() -> None:
-    assert otel_line() == "telemetry: otel → traces otlp (default), metrics otlp (default), logs none"
+    assert (
+        otel_line()
+        == "telemetry: otel → traces otlp (default), metrics otlp (default), logs none"
+    )
 
 
 def test_the_start_line_names_the_shared_endpoint(monkeypatch) -> None:
@@ -3129,8 +3130,12 @@ def test_the_start_line_names_the_shared_endpoint(monkeypatch) -> None:
 
 def test_a_per_signal_endpoint_beats_the_shared_one(monkeypatch) -> None:
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://shared.example:4318")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://traces.example:443/v1/traces")
-    monkeypatch.setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "")  # empty counts as unset
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://traces.example:443/v1/traces"
+    )
+    monkeypatch.setenv(
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", ""
+    )  # empty counts as unset
     assert otel_line() == (
         "telemetry: otel → traces otlp (traces.example:443), "
         "metrics otlp (shared.example:4318), logs none"
@@ -3143,7 +3148,9 @@ def test_an_endpoint_never_shows_its_credentials(monkeypatch) -> None:
         "https://user:s3cret@collector.example:4318/v1/traces?x=s3cret",
     )
     line = otel_line()
-    assert line.startswith("telemetry: otel → traces otlp (collector.example:4318), metrics otlp (default)")
+    assert line.startswith(
+        "telemetry: otel → traces otlp (collector.example:4318), metrics otlp (default)"
+    )
     assert "s3cret" not in line and "user" not in line and "/v1" not in line
 
 

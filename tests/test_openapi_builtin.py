@@ -136,7 +136,8 @@ async def test_the_title_and_description_are_the_servers():
     doc = await OpenAPI(QuickMCP("t", environ={}, distribution="kubed-mcp")).document()
     assert doc["info"]["title"] == "t"
     assert (
-        doc["info"]["description"] == importlib.metadata.metadata("kubed-mcp")["Summary"]
+        doc["info"]["description"]
+        == importlib.metadata.metadata("kubed-mcp")["Summary"]
     )
 
 

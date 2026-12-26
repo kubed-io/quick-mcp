@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+
 import pytest
 from fastmcp.utilities.tests import asgi_server
 from pydantic import BaseModel
@@ -123,6 +125,16 @@ def test_a_plain_custom_route_is_unlisted():
     mcp.custom_route("/plain", methods=["GET"])(handler)
     mcp.custom_route("/quiet", methods=["GET"], include_in_schema=False)(handler)
     mcp.route("GET", "/declared")(other)
+
+    async def inner(request: Request) -> JSONResponse:
+        return JSONResponse({})
+
+    # A public route is served as declared, even a handler that wraps another.
+    @mcp.route("GET", "/public", public=True)
+    @functools.wraps(inner)
+    async def public(request: Request) -> JSONResponse:
+        return await inner(request)
+
     mcp.websocket_route("/live", echo)
     assert _unlisted(mcp) == [("GET", "/plain")]
 

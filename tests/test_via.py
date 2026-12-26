@@ -126,14 +126,18 @@ async def test_no_via_is_mcp_even_when_skills_list_declares_skills(tmp_path, mod
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("via", list(SHAPES))
 async def test_the_skills_extension_is_declared_in_every_mode(tmp_path, mode, via):
-    async with over_http(make(tmp_path), mode=mode, headers={"X-MCP-Via": via}) as client:
+    async with over_http(
+        make(tmp_path), mode=mode, headers={"X-MCP-Via": via}
+    ) as client:
         declared = client.session.server_capabilities.extensions or {}
     assert declared[SkillsExtension.identifier] == {"directoryRead": True}
 
 
 @pytest.mark.parametrize("mode", MODES)
 async def test_mcp_listing_none_lists_skills_nowhere(tmp_path, mode):  # DLV-9 edge
-    async with over_http(make(tmp_path), mode=mode, headers={"X-MCP-Listed": "none"}) as client:
+    async with over_http(
+        make(tmp_path), mode=mode, headers={"X-MCP-Listed": "none"}
+    ) as client:
         got = await lists(client)
         for uri in (*PLUGIN_SKILLS, OWN_SKILL):
             assert await client.read_resource(uri)

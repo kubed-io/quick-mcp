@@ -138,7 +138,14 @@ OWN = {
         "lookup",
     },
     "kubed.mcp.protocol": {"AdvertiseLegacyExtensions", "types"},
-    "kubed.mcp.auth": set(),
+    "kubed.mcp.auth": {
+        "AuthSettings",
+        "OidcAuth",
+        "OidcSettings",
+        "Principal",
+        "TokenAuth",
+        "principal",
+    },
     "kubed.mcp.request": {"Values", "request_values"},
     "kubed.mcp.openapi": {"OpenAPI", "Param", "tool"},
     "kubed.mcp.health": {"HealthComponent"},
@@ -181,6 +188,16 @@ OWN = {
     },
     "kubed.mcp.tasks": {"TasksComponent", "heartbeat"},
 }
+
+# What kubed.mcp.auth defines itself; each is reachable without loading FastMCP.
+OWN_AUTH_NAMES: list[str] = [
+    "AuthSettings",
+    "OidcAuth",
+    "OidcSettings",
+    "Principal",
+    "TokenAuth",
+    "principal",
+]
 
 
 @pytest.mark.parametrize("facade", FACADES)
@@ -277,6 +294,33 @@ def _fresh(code: str) -> dict:
 )
 def test_importing_kubed_mcp_imports_no_fastmcp(code: str) -> None:
     assert _fresh(code) == LIGHT
+
+
+@pytest.mark.parametrize("name", ["", *OWN_AUTH_NAMES])
+def test_importing_kubed_mcp_auth_imports_no_fastmcp(name: str) -> None:  # FAC-16
+    read = f"\ngetattr(kubed.mcp.auth, {name!r})" if name else ""
+    lines = _run(
+        "import sys, kubed.mcp.auth"
+        f"{read}\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
+    )
+    assert lines[-2] == "[]"
+
+
+def test_the_auth_schema_loads_no_fastmcp_and_marks_the_token_sensitive() -> (
+    None
+):  # FAC-16, CFG-7
+    lines = _run(
+        "import sys, json\n"
+        "from kubed.mcp import config_schema\n"
+        "from kubed.mcp.auth import AuthSettings, OidcAuth, OidcSettings\n"
+        "OidcAuth()\n"
+        "schema = config_schema(AuthSettings, OidcSettings)\n"
+        "assert schema['properties']['oidc']\n"
+        "token = schema['$defs']['AuthSettings']['properties']['token']\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}], token['sensitive'])"
+    )
+    assert lines[-2] == "[] True"
 
 
 def test_importing_the_redis_module_loads_no_server_library() -> None:  # FAC-15

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import inspect
 import json
 import re
@@ -136,9 +137,34 @@ def _declare(
         path,
         methods=list(methods),
         include_in_schema=fields.get("include_in_schema", True),
-    )(fn)
+    )(fn if fields.get("public", False) else _checked(mcp, fn))
+    # The handler itself is recorded, so the check leaves the document as it was.
     mcp._routes.add(_Route(methods, path, fn, **fields))
     return fn
+
+
+def _checked(mcp: QuickMCP, fn: F) -> F:
+    """``fn``, run only for a request sign-in lets in (AUTH-13)."""
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def checked(request: Any) -> Any:
+            from . import _signin
+
+            denied = _signin.refused(mcp, request)
+            return denied if denied is not None else await fn(request)
+
+    else:
+        # Starlette runs a plain handler in a thread; so does the check.
+
+        @functools.wraps(fn)
+        def checked(request: Any) -> Any:
+            from . import _signin
+
+            denied = _signin.refused(mcp, request)
+            return denied if denied is not None else fn(request)
+
+    return checked  # type: ignore[return-value]
 
 
 def _refuse_served_twice(
@@ -172,6 +198,8 @@ def _unlisted(mcp: QuickMCP) -> list[tuple[str, str]]:
         for route in mcp.server._additional_http_routes
         if isinstance(route, Route)
         and route.endpoint not in held
+        # A checked route serves a wrapper of the handler it recorded (`_checked`).
+        and getattr(route.endpoint, "__wrapped__", None) not in held
         and route.include_in_schema
     ]
 
@@ -227,29 +255,35 @@ _BEARER = {"type": "http", "scheme": "bearer"}
 def _security(auth: Any) -> dict[str, dict[str, Any]]:
     """The security schemes ``auth`` implies, by name.
 
-    A token verifier is ``bearer``, an OIDC proxy ``oidc``, a ``MultiAuth`` the union of
-    its server's and its verifiers', and any other provider ``bearer``.
+    A token verifier is ``bearer``, an OIDC proxy or ``OidcAuth``'s verifier ``oidc``, a
+    ``MultiAuth`` the union of its server's and its verifiers', and any other provider
+    ``bearer``.
     """
     if auth is None:
         return {}
     from fastmcp.server.auth import MultiAuth
     from fastmcp.server.auth.oidc_proxy import OIDCProxy
 
+    from ._oidc import OidcVerifier
+
     if isinstance(auth, MultiAuth):
         found: dict[str, dict[str, Any]] = {}
         for part in (auth.server, *auth.verifiers):
             found.update(_security(part))
         return found
+    issuer = None
     if isinstance(auth, OIDCProxy):
         issuer = auth.oidc_config.issuer
-        if issuer is not None:
-            return {
-                "oidc": {
-                    "type": "openIdConnect",
-                    "openIdConnectUrl": f"{str(issuer).rstrip('/')}"
-                    "/.well-known/openid-configuration",
-                }
+    elif isinstance(auth, OidcVerifier):
+        issuer = auth.issuer
+    if issuer is not None:
+        return {
+            "oidc": {
+                "type": "openIdConnect",
+                "openIdConnectUrl": f"{str(issuer).rstrip('/')}"
+                "/.well-known/openid-configuration",
             }
+        }
     # A TokenVerifier, and any other provider: open call 5's fallback.
     return {"bearer": dict(_BEARER)}
 

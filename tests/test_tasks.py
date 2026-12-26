@@ -836,6 +836,21 @@ async def test_a_failing_carry_fails_the_call_with_internal_error(carry, caplog)
     assert "secret detail" not in caplog.text
 
 
+async def test_a_carry_that_returns_the_sign_in_name_fails_the_call(caplog):  # AUTH-12
+    caplog.set_level(logging.ERROR)
+    carry = TasksComponent(carry=lambda r: {"X-Kubed-Principal": "x"})
+    mcp = carried_tool(QuickMCP("t", components=[carry], environ={}))
+    with anyio.fail_after(20):
+        async with over_http(mcp) as client:
+            with pytest.raises(MCPError) as raised:
+                await call_tool_task(client, "who")
+    assert raised.value.error.code == INTERNAL_ERROR
+    assert raised.value.error.message == "the request's carried values failed"
+    (logged,) = [r for r in caplog.records if r.name == "kubed.mcp.tasks"]
+    assert logged.levelno == logging.ERROR
+    assert logged.getMessage() == "tasks: carry raised ValueError for tool 'who'"
+
+
 # --- two servers, each worker its own container (DI-15, TSK-9) ---
 
 
@@ -959,9 +974,10 @@ async def test_a_task_tools_inject_resolves_a_singleton_on_the_worker():  # M6
         return type(x).__name__
 
     with anyio.fail_after(20):
-        async with asgi_server(mcp.server) as running, Client(
-            running.transport()
-        ) as client:
+        async with (
+            asgi_server(mcp.server) as running,
+            Client(running.transport()) as client,
+        ):
             task = await call_tool_task(client, "one")
             assert (await task.result()).data == "Single"
             # a transient has no call to live in on the worker: refused

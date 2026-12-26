@@ -22,6 +22,8 @@ from starlette.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from kubed.mcp import QuickMCP
+from kubed.mcp._oidc import OidcVerifier
+from kubed.mcp.auth import OidcSettings
 from kubed.mcp.openapi import OpenAPI, tool
 
 pytestmark = pytest.mark.unit
@@ -292,7 +294,10 @@ async def test_paths_are_sorted_and_head_is_not_described():
     mcp.route("GET", "/b")(handler)
     mcp.route("GET", "/a")(_third)
     doc = await built(mcp)
-    assert [p for p in doc["paths"] if p not in ("/health", "/ready", "/started")] == ["/a", "/b"]
+    assert [p for p in doc["paths"] if p not in ("/health", "/ready", "/started")] == [
+        "/a",
+        "/b",
+    ]
     assert list(doc["paths"]["/a"]) == ["get"]
 
 
@@ -416,26 +421,35 @@ async def test_the_version_falls_back_to_the_distribution():
 
 KEY = RSAKeyPair.generate().public_key
 STATIC = StaticTokenVerifier(tokens={"t": {"client_id": "c", "scopes": []}})
+OIDC = OidcVerifier(
+    OidcSettings(
+        issuer="https://id.example.com/realms/x/",
+        audience="https://mcp.example.com",
+        jwks_uri="https://id.example.com/realms/x/certs",
+    )
+)
 
 
 @pytest.mark.parametrize(
     ("auth", "schemes"),
     [
-        (None, set()),
-        (STATIC, {"bearer"}),
+        (None, []),
+        (STATIC, ["bearer"]),
         (
             MultiAuth(verifiers=[STATIC, JWTVerifier(public_key=KEY)]),
-            {"bearer"},
+            ["bearer"],
         ),
+        (OIDC, ["oidc"]),
+        (MultiAuth(verifiers={"token": STATIC, "oidc": OIDC}), ["bearer", "oidc"]),
     ],
 )
-async def test_security_is_derived_from_the_auth(auth, schemes):
+async def test_security_is_derived_from_the_auth(auth, schemes):  # OAS-9
     mcp = QuickMCP("t", environ={})
     mcp.auth = auth
     mcp.route("GET", "/closed")(handler)
     mcp.route("GET", "/open", public=True)(_third)
     doc = await built(mcp)
-    assert set(doc["components"].get("securitySchemes", {})) == schemes
+    assert list(doc["components"].get("securitySchemes", {})) == schemes
     closed = doc["paths"]["/closed"]["get"]
     opened = doc["paths"]["/open"]["get"]
     if schemes:
@@ -445,10 +459,13 @@ async def test_security_is_derived_from_the_auth(auth, schemes):
     else:
         assert "security" not in closed and "security" not in opened
         assert doc["security"] == []
-    if schemes:
-        assert doc["components"]["securitySchemes"]["bearer"] == {
-            "type": "http",
-            "scheme": "bearer",
+    found = doc["components"].get("securitySchemes", {})
+    if "bearer" in schemes:
+        assert found["bearer"] == {"type": "http", "scheme": "bearer"}
+    if "oidc" in schemes:  # one slash, whether or not the issuer ends in one
+        assert found["oidc"] == {
+            "type": "openIdConnect",
+            "openIdConnectUrl": "https://id.example.com/realms/x/.well-known/openid-configuration",
         }
 
 
@@ -537,7 +554,9 @@ async def test_a_version_equal_to_fastmcps_own_is_the_servers():
     unversioned = QuickMCP("t", environ={}, distribution="kubed-mcp")
     assert (await built(unversioned))["info"]["version"] != fastmcp.__version__
     unset = QuickMCP("t", environ={}, version=None, distribution="kubed-mcp")
-    assert (await built(unset))["info"]["version"] == (await built(unversioned))["info"]["version"]
+    assert (await built(unset))["info"]["version"] == (await built(unversioned))[
+        "info"
+    ]["version"]
 
 
 @pytest.mark.parametrize(

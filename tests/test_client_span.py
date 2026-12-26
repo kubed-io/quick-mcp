@@ -45,7 +45,9 @@ def server_spans(spans, method: str) -> list:
     ]
 
 
-@pytest.mark.parametrize(("mode", "source"), [("legacy", "session"), ("auto", "request")])
+@pytest.mark.parametrize(
+    ("mode", "source"), [("legacy", "session"), ("auto", "request")]
+)
 async def test_the_server_span_carries_the_client(spans, mode, source):
     async with over_http(server(), mode=mode, client_info=named("claude-code")) as c:
         await c.call_tool("ping")
@@ -100,9 +102,15 @@ async def test_no_user_agent_or_header_is_on_a_span(spans):
         "kubed.client.source",
     }
     for span in server_spans(spans, "tools/call"):
-        mine = {k for k in span.attributes if k.startswith(("mcp.client.", "kubed.client."))}
+        mine = {
+            k for k in span.attributes if k.startswith(("mcp.client.", "kubed.client."))
+        }
         assert mine <= allowed
-        assert not [v for v in span.attributes.values() if "s3cret" in str(v) or "xxxx" in str(v)]
+        assert not [
+            v
+            for v in span.attributes.values()
+            if "s3cret" in str(v) or "xxxx" in str(v)
+        ]
 
 
 async def test_the_initialize_and_a_resource_read_spans_carry_it_too(spans):

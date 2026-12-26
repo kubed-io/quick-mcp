@@ -144,8 +144,7 @@ class Bus:
         except TimeoutError:
             await listener._close()
             raise StoreUnavailable(
-                f"the bus at {self._engine.where} can't be reached: "
-                "TimeoutError"
+                f"the bus at {self._engine.where} can't be reached: TimeoutError"
             ) from None
         except BaseException:
             await listener._close()

@@ -35,7 +35,10 @@ def named_repo(monkeypatch):
 def test_write_then_check_is_clean(tmp_path):
     out = tmp_path / "generated"
     assert main([APP, "--write", "--out", str(out)]) == 0
-    assert sorted(p.name for p in out.iterdir()) == ["config.schema.json", "openapi.yaml"]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "config.schema.json",
+        "openapi.yaml",
+    ]
     doc = yaml.safe_load((out / "openapi.yaml").read_text())
     assert doc["info"]["version"] == "0.0.0"
     validate(doc)
@@ -80,7 +83,9 @@ def test_settle_without_only_leaves_other_files_alone(tmp_path):
     (tmp_path / "other.txt").write_text("x")
     kwargs = {"only": False, "prog": "p", "regenerate": "r"}
     assert _settle(tmp_path, {"a.txt": "a"}, write=False, **kwargs) == 0
-    assert _settle(tmp_path, {"a.txt": "a"}, write=False, **{**kwargs, "only": True}) == 1
+    assert (
+        _settle(tmp_path, {"a.txt": "a"}, write=False, **{**kwargs, "only": True}) == 1
+    )
 
 
 def test_an_unreadable_file_is_exit_2(tmp_path):
@@ -123,12 +128,16 @@ def test_config_names_the_file_the_server_loads(tmp_path, monkeypatch):
     monkeypatch.delenv("CONFIG_FILE", raising=False)
     first = tmp_path / "first"
     assert main(["generate_app:make", "--write", "--out", str(first)]) == 0
-    assert "/openapi.json" in yaml.safe_load((first / "openapi.yaml").read_text())["paths"]
+    assert (
+        "/openapi.json" in yaml.safe_load((first / "openapi.yaml").read_text())["paths"]
+    )
     conf = tmp_path / "c.yaml"
     conf.write_text(yaml.safe_dump({"server": {"openapi": False}}))
     out = tmp_path / "generated"
-    assert main(["generate_app:make", "--write", "--out", str(out),
-                 "--config", str(conf)]) == 0
+    assert (
+        main(["generate_app:make", "--write", "--out", str(out), "--config", str(conf)])
+        == 0
+    )
     paths = yaml.safe_load((out / "openapi.yaml").read_text())["paths"]
     assert "/openapi.json" not in paths
     assert "/started" in paths
