@@ -132,3 +132,18 @@ async def test_without_the_denial_extension_a_websocket_closes_unaccepted() -> N
     await mcp.server.http_app()(scope, receive, send)
     assert [message["type"] for message in sent] == ["websocket.close"]
     assert ran == []
+
+
+@pytest.mark.parametrize(
+    ("headers", "who"),
+    [(BEARER, "admin"), ({}, None), ({"Authorization": "Bearer nope"}, None)],
+    ids=["token", "none", "wrong"],
+)
+def test_a_public_websocket_lets_anyone_in(headers, who) -> None:  # AUTH-16, AUTH-11
+    mcp, ran = _server(public=True)
+    with (
+        TestClient(mcp.server.http_app()) as client,
+        client.websocket_connect("/live/a", headers=headers) as socket,
+    ):
+        assert socket.receive_json() == {"who": who, "name": "a"}
+    assert ran == ["a"]
