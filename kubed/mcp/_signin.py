@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hmac
 import json
+import logging
 import weakref
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -34,8 +35,13 @@ if TYPE_CHECKING:
     from .components import Component
     from .container import Container
 
+log = logging.getLogger("kubed.mcp.auth")
+
 ANONYMOUS = Principal("anonymous", "anonymous")
 ADMIN = Principal("token", "admin")
+
+# The order the start line names the kinds set in.
+_KINDS = ("token", "oidc")
 
 _ENCODED_ORDER = ("kind", "subject", "username", "roles")
 _ENCODED = set(_ENCODED_ORDER)
@@ -126,6 +132,21 @@ def join(
         found.kinds.add(kind)
         found.verifiers.append(verifier)
         mcp.auth = verifier
+
+
+def started(mcp: QuickMCP, component: Component) -> None:
+    """Logs the start line when ``component`` is the first sign-in to start: which
+    kinds are on, and nothing more (AUTH-15)."""
+    found = record(mcp._container)
+    if found is None or not found.components or found.components[0] is not component:
+        return
+    if not mcp._over_http:
+        line = "auth: none on stdio"
+    elif found.kinds:
+        line = "auth: " + ", ".join(k for k in _KINDS if k in found.kinds)
+    else:
+        line = "auth: none, every caller is admin"
+    log.info("%s", line)
 
 
 def encode(principal: Principal) -> str:

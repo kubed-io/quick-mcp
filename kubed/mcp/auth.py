@@ -120,10 +120,16 @@ class TokenAuth(Component):
     def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
         from . import _signin
 
+        self._mcp = mcp
         token = cast(AuthSettings, section).token
         _signin.join(
             mcp, self, "token", None if token is None else _signin._TokenVerifier(token)
         )
+
+    async def start(self, section: BaseModel | None) -> None:
+        from . import _signin
+
+        _signin.started(self._mcp, self)
 
 
 def principal() -> Principal | None:

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import dataclasses
+import logging
 
 import pytest
 from fastmcp import Client
 from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.utilities.tests import asgi_server
+from fastmcp_tasks.client import call_tool_task
 from gateway_server import over_http
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -15,6 +17,7 @@ from starlette.responses import JSONResponse
 from kubed.mcp import ConfigError, Field, Inject, QuickMCP, Source, config, load_config
 from kubed.mcp._config import _load
 from kubed.mcp.auth import AuthSettings, Principal, TokenAuth, principal
+from kubed.mcp.tasks import TasksComponent
 
 NO_SIGN_IN = (
     "Principal is not registered with this QuickMCP: pass kubed.mcp.auth.TokenAuth() "
@@ -287,3 +290,114 @@ async def test_an_open_route_on_a_server_with_another_provider_has_no_principal(
     given = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
     mcp = QuickMCP("t", auth=given, components=[TokenAuth()], environ={})
     assert await _ask(_who_routes(mcp)) == [{"who": None}] * 2
+
+
+async def _serve(mcp: QuickMCP, http: bool) -> None:
+    """Starts and stops ``mcp`` once: over HTTP, or through an in-memory client."""
+    async with asgi_server(mcp.server) if http else Client(mcp.server):
+        pass
+
+
+def _named(caplog: pytest.LogCaptureFixture) -> list[tuple[str, int, str]]:
+    names = ("kubed.mcp.config", "kubed.mcp.auth")
+    return [
+        (r.name, r.levelno, r.getMessage()) for r in caplog.records if r.name in names
+    ]
+
+
+@pytest.mark.parametrize(
+    ("environ", "http", "line"),
+    [
+        ({"AUTH_TOKEN": "s3cret"}, True, "auth: token"),
+        ({}, True, "auth: none, every caller is admin"),
+        ({"AUTH_TOKEN": "s3cret"}, False, "auth: none on stdio"),
+        ({}, False, "auth: none on stdio"),
+    ],
+)
+async def test_the_start_line_says_which_sign_in_is_on(
+    environ: dict[str, str], http: bool, line: str, caplog
+) -> None:  # AUTH-15
+    mcp = QuickMCP("t", components=[TokenAuth()], environ=environ)
+    with caplog.at_level(logging.INFO):
+        await _serve(mcp, http)
+    [boot, auth] = _named(caplog)
+    assert boot[0] == "kubed.mcp.config"
+    assert auth == ("kubed.mcp.auth", logging.INFO, line)
+
+
+@pytest.mark.parametrize("http", [True, False])
+async def test_a_server_without_sign_in_logs_no_auth_line(
+    http: bool, caplog
+) -> None:  # AUTH-15
+    with caplog.at_level(logging.INFO):
+        await _serve(QuickMCP("t", environ={}), http)
+    assert [r for r in caplog.records if r.name == "kubed.mcp.auth"] == []
+
+
+def _recording(app, sent: list[list[bytes]]):
+    """``app``, keeping every response's headers and body, one list per response."""
+
+    async def recorded(scope, receive, send):
+        kept: list[bytes] = []
+        sent.append(kept)
+
+        async def keep(message):
+            if message["type"] == "http.response.start":
+                kept.extend(b"%s: %s" % pair for pair in message.get("headers", []))
+            elif message["type"] == "http.response.body":
+                kept.append(message.get("body", b""))
+            await send(message)
+
+        await app(scope, receive, keep)
+
+    return recorded
+
+
+async def test_no_secret_in_any_output(caplog) -> None:  # AUTH-14
+    caplog.set_level(logging.DEBUG)
+    environ = {"AUTH_TOKEN": "s3cret", "LOG_LEVEL": "DEBUG"}
+    mcp = QuickMCP("t", components=[TasksComponent(), TokenAuth()], environ=environ)
+
+    @mcp.tool
+    def echo(text: str) -> str:
+        return text
+
+    @mcp.tool(task=True)
+    async def later() -> str:
+        return "done"
+
+    @mcp.route("GET", "/thing")
+    async def get_thing(request: Request) -> JSONResponse:
+        """A thing."""
+        return JSONResponse({"ok": True})
+
+    sent: list[list[bytes]] = []
+    async with asgi_server(mcp.server) as served:
+        running = dataclasses.replace(served, app=_recording(served.app, sent))
+        async with Client(running.transport(headers=BEARER)) as client:
+            assert (await client.call_tool("echo", {"text": "hi"})).data == "hi"
+            task = await call_tool_task(client, "later")
+            assert (await task.result()).data == "done"
+        async with running.http_client() as http:
+            for headers in ({}, {"Authorization": "Bearer wrong-s3cret"}):
+                assert (await http.get("/thing", headers=headers)).status_code == 401
+            probes = [(await http.get(path)).json() for path in ("/health", "/ready")]
+    assert all("auth" not in {**probe, **probe["components"]} for probe in probes)
+
+    plain = QuickMCP(
+        "t", components=[TokenAuth()], config={"auth": {"token": "s3cret"}}
+    )
+    await _serve(plain, False)
+    boot = [r.getMessage() for r in caplog.records if r.name == "kubed.mcp.config"]
+    assert len(boot) == 2
+    assert "auth.token=***" in boot[1]
+
+    outputs = [
+        *(b"".join(response).decode("utf-8", "replace") for response in sent),
+        *(str(vars(record)) for record in caplog.records),
+        caplog.text,
+        repr(mcp.auth),
+        repr(mcp.config),
+        repr(plain.config),
+    ]
+    assert [output for output in outputs if "s3cret" in output] == []
