@@ -7,6 +7,8 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
+from fastmcp.server.auth import MultiAuth, StaticTokenVerifier
+from jwks import Issuer, issuer_fixture  # noqa: F401
 from starlette.endpoints import WebSocketEndpoint
 from starlette.testclient import TestClient, WebSocketDenialResponse
 from starlette.websockets import WebSocket
@@ -23,12 +25,13 @@ def _server(
     public: bool = False,
     endpoint: Callable[..., Any] | None = None,
     kind: type = TokenAuth,
+    **options: Any,
 ) -> tuple[QuickMCP, list[str]]:
     """A server with ``kind``, ``AUTH_TOKEN=s3cret`` unless ``environ`` is given, and
     ``endpoint`` (by default ``_who``) at ``/live/{name}``; and the names ``_who`` ran
-    for."""
+    for. ``options`` go to ``QuickMCP``."""
     environ = {"AUTH_TOKEN": "s3cret"} if environ is None else environ
-    mcp = QuickMCP("t", components=[kind()], environ=environ)
+    mcp = QuickMCP("t", components=[kind()], environ=environ, **options)
     ran: list[str] = []
 
     async def _who(websocket: WebSocket) -> None:
@@ -43,6 +46,16 @@ def _server(
 
     mcp.websocket_route("/live/{name}", endpoint or _who, name="live", public=public)
     return mcp, ran
+
+
+def _refused(client: TestClient, headers: dict[str, str]) -> WebSocketDenialResponse:
+    """The denial a handshake to ``/live/a`` with ``headers`` gets."""
+    with (
+        pytest.raises(WebSocketDenialResponse) as refused,
+        client.websocket_connect("/live/a", headers=headers),
+    ):
+        pass
+    return refused.value
 
 
 @pytest.mark.parametrize("kind", [TokenAuth, OidcAuth])
@@ -84,15 +97,11 @@ def test_principal_in_a_websocket_names_the_sign_in_to_add() -> None:  # AUTH-11
 )
 def test_a_websocket_refuses_a_missing_or_wrong_bearer(headers) -> None:  # AUTH-16
     mcp, ran = _server()
-    with (
-        TestClient(mcp.server.http_app()) as client,
-        pytest.raises(WebSocketDenialResponse) as refused,
-        client.websocket_connect("/live/a", headers=headers),
-    ):
-        pass
-    assert refused.value.status_code == 401
-    assert refused.value.headers["www-authenticate"] == "Bearer"
-    assert refused.value.json() == {"error": "unauthorized", "detail": None}
+    with TestClient(mcp.server.http_app()) as client:
+        refused = _refused(client, headers)
+    assert refused.status_code == 401
+    assert refused.headers["www-authenticate"] == "Bearer"
+    assert refused.json() == {"error": "unauthorized", "detail": None}
     assert ran == []
 
 
@@ -162,12 +171,41 @@ def test_a_class_endpoint_is_checked_and_finds_its_caller() -> None:  # AUTH-16
 
     mcp, _ = _server(endpoint=Who)
     with TestClient(mcp.server.http_app()) as client:
-        with (
-            pytest.raises(WebSocketDenialResponse) as refused,
-            client.websocket_connect("/live/a", headers={}),
-        ):
-            pass
-        assert refused.value.status_code == 401
+        assert _refused(client, {}).status_code == 401
         assert connected == []
         with client.websocket_connect("/live/a", headers=BEARER) as socket:
             assert socket.receive_text() == "admin"
+
+
+def test_a_websocket_takes_a_jwt_as_a_route_does(issuer: Issuer) -> None:
+    # AUTH-16, AUTH-7
+    environ = {
+        "OIDC_ISSUER": issuer.issuer,
+        "OIDC_AUDIENCE": issuer.audience,
+        "OIDC_JWKS_URI": issuer.jwks_uri,
+        "OIDC_ROLES": "mcp",
+    }
+    mcp, _ = _server(environ, kind=OidcAuth)
+    signed = {"Authorization": f"Bearer {issuer.mint()}"}
+    viewer = {"Authorization": f"Bearer {issuer.mint(claims={'roles': ['viewer']})}"}
+    with TestClient(mcp.server.http_app()) as client:
+        with client.websocket_connect("/live/a", headers=signed) as socket:
+            assert socket.receive_json() == {"who": "6b0f", "name": "a"}
+        assert _refused(client, viewer).status_code == 401
+
+
+def test_a_websocket_refuses_what_mcp_refuses_for_its_scopes() -> None:  # AUTH-16
+    tokens = {
+        "a": {"client_id": "c", "scopes": []},
+        "b": {"client_id": "c", "scopes": ["read"]},
+    }
+    # The scope is the provider's own, beside a verifier that checks none.
+    given = MultiAuth(verifiers=[StaticTokenVerifier(tokens)], required_scopes=["read"])
+    mcp, _ = _server({}, auth=given)
+    with TestClient(mcp.server.http_app()) as client:
+        assert _refused(client, {"Authorization": "Bearer a"}).status_code == 401
+        with client.websocket_connect(
+            "/live/a", headers={"Authorization": "Bearer b"}
+        ) as socket:
+            # Another provider's caller has no principal (decision 16 of the epic's plan).
+            assert socket.receive_json() == {"who": None, "name": "a"}
