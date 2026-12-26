@@ -5,10 +5,12 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from fastmcp.server.auth import StaticTokenVerifier
+from fastmcp.utilities.tests import asgi_server
 
-from kubed.mcp import ConfigError, Field, Source, config, load_config
+from kubed.mcp import ConfigError, Field, QuickMCP, Source, config, load_config
 from kubed.mcp._config import _load
-from kubed.mcp.auth import AuthSettings, Principal
+from kubed.mcp.auth import AuthSettings, Principal, TokenAuth
 
 
 def test_the_anonymous_and_token_principals_are_admins() -> None:  # AUTH-10
@@ -90,3 +92,71 @@ def test_a_server_extends_the_auth_section_by_subclassing_it() -> None:  # AUTH-
     )
     assert loaded.config.auth.token.get_secret_value() == "s3cret"
     assert loaded.config.auth.realm == "ops"
+
+
+def _signed(token: str | None = "s3cret") -> QuickMCP:
+    environ = {} if token is None else {"AUTH_TOKEN": token}
+    return QuickMCP("t", components=[TokenAuth()], environ=environ)
+
+
+def test_with_no_token_set_mcp_auth_stays_none() -> None:  # AUTH-5
+    assert _signed(None).auth is None
+
+
+async def test_the_token_gets_in_as_the_admin() -> None:  # AUTH-5, AUTH-6
+    mcp = _signed()
+    assert mcp.auth is not None
+    signed = await mcp.auth.verify_token("s3cret")
+    assert signed is not None
+    assert signed.principal == Principal("token", "admin")  # type: ignore[attr-defined]
+    assert signed.subject == "admin"
+    assert signed.claims["sub"] == "admin"
+    assert signed.expires_at is None
+
+
+@pytest.mark.parametrize("bearer", ["s3cre", "s3cret ", "", "s3cret\u2603"])
+async def test_anything_else_is_a_plain_miss(bearer: str) -> None:  # AUTH-6
+    mcp = _signed()
+    assert mcp.auth is not None
+    assert await mcp.auth.verify_token(bearer) is None
+
+
+async def test_neither_the_verifier_nor_its_token_shows_the_secret() -> None:  # AUTH-14
+    mcp = _signed()
+    assert mcp.auth is not None
+    assert "s3cret" not in repr(mcp.auth)
+    assert "s3cret" not in repr(await mcp.auth.verify_token("s3cret"))
+
+
+@pytest.mark.parametrize("environ", [{}, {"AUTH_TOKEN": "s3cret"}])
+def test_token_auth_added_twice_is_refused(environ: dict[str, str]) -> None:  # AUTH-2
+    class Other(TokenAuth):
+        pass
+
+    for components in ([TokenAuth(), TokenAuth()], [TokenAuth(), Other()]):
+        with pytest.raises(ValueError, match="TokenAuth"):
+            QuickMCP("t", components=components, environ=environ)
+
+
+def test_a_provider_set_by_something_else_is_refused() -> None:  # AUTH-5
+    given = StaticTokenVerifier(tokens={"a": {"client_id": "c", "scopes": []}})
+    with pytest.raises(ValueError, match=r"(?s)TokenAuth.*StaticTokenVerifier"):
+        QuickMCP(
+            "t",
+            auth=given,
+            components=[TokenAuth()],
+            environ={"AUTH_TOKEN": "s3cret"},
+        )
+    mcp = QuickMCP("t", auth=given, components=[TokenAuth()], environ={})
+    assert mcp.auth is given
+
+
+async def test_a_server_without_token_auth_has_no_auth_section() -> None:  # AUTH-2
+    plain = QuickMCP("t", environ={})
+    signed = _signed(None)
+    assert not hasattr(plain.config, "auth")
+    assert hasattr(signed.config, "auth")
+    for mcp, expected in ((plain, False), (signed, True)):
+        async with asgi_server(mcp.server) as running, running.http_client() as http:
+            schema = (await http.get("/config.schema.json")).json()
+        assert ("auth" in schema["properties"]) is expected

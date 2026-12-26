@@ -8,11 +8,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import import_module
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import SecretStr, field_validator
 
 from ._config import Config, Field, config
+from .components import Component
 
 if TYPE_CHECKING:
     from fastmcp.server.auth import (
@@ -23,6 +24,9 @@ if TYPE_CHECKING:
         TokenVerifier,
     )
     from fastmcp.server.dependencies import get_access_token
+    from pydantic import BaseModel
+
+    from .app import QuickMCP
 
 __all__ = [
     "AccessToken",
@@ -31,6 +35,7 @@ __all__ = [
     "JWTVerifier",
     "MultiAuth",
     "Principal",
+    "TokenAuth",
     "TokenVerifier",
     "get_access_token",
 ]
@@ -104,6 +109,20 @@ class AuthSettings(Config):
         if value is not None and not value.get_secret_value():
             raise ValueError("the token is empty: leave it unset for no token")
         return value
+
+
+class TokenAuth(Component):
+    """Signs a server in with one token: a bearer equal to ``auth.token`` is admin."""
+
+    section = AuthSettings
+
+    def register(self, mcp: QuickMCP, section: BaseModel | None) -> None:
+        from . import _signin
+
+        token = cast(AuthSettings, section).token
+        _signin.join(
+            mcp, self, "token", None if token is None else _signin._TokenVerifier(token)
+        )
 
 
 # Hidden from type checkers, so an unknown name stays an error to them.
