@@ -130,6 +130,9 @@ def _schema(inv: Invocation) -> int:
 def _check(inv: Invocation) -> int:
     assert inv.loaded is not None
     print(inv.loaded._loaded.boot_line)
+    line = inv.loaded._loaded.references.unchecked_line
+    if line is not None:
+        print(line)
     return 0
 
 

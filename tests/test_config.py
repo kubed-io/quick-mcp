@@ -21,12 +21,15 @@ from pydantic import (
     ImportString,
     Json,
     RootModel,
+    SecretBytes,
     SecretStr,
     ValidationError,
+    create_model,
     field_validator,
     model_serializer,
     model_validator,
 )
+from pydantic import Secret as PydanticSecret
 from typing_extensions import TypeAliasType, TypedDict
 
 import kubed.mcp._config
@@ -1033,3 +1036,148 @@ def test_an_instance_in_sections_is_a_type_error_through_the_server() -> None:
         TypeError, match="Sections are classes, got an instance of Root"
     ):
         QuickMCP("t", sections=[Root()], environ={})
+
+
+# -- references (CFG-7, CFG-15, CFG-24, CFG-28)
+
+
+class _Backend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    url: str
+    password: SecretStr
+
+
+class _Deep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    backends: list[_Backend] = []
+
+
+def _refs(annotation: Any, field: Any) -> type[Config]:
+    """A section ``refs`` with one field ``x``."""
+    return config("refs")(create_model("Refs", __base__=Config, x=(annotation, field)))
+
+
+def test_field_takes_references() -> None:
+    assert Field(None, references="optional").json_schema_extra == {
+        "references": "optional"
+    }
+    assert Field(None, references=False).json_schema_extra == {"references": False}
+    assert Field(None, references=None).json_schema_extra is None
+    for bad in ("yes", 1):
+        with pytest.raises(
+            TypeError,
+            match=rf'^Field\(references=\) takes None, True, False or "optional", '
+            rf"got a {type(bad).__qualname__}$",
+        ):
+            Field(None, references=bad)
+
+
+_OPTIONAL_REFUSED = (
+    r'^refs\.x: references="optional" takes an item holding SecretStr or '
+    r"SecretBytes, alone, with a plain type or in a collection$"
+)
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        str,
+        int,
+        PydanticSecret[int],
+        str | PydanticSecret[int],
+        list[_Backend],
+        _Backend,
+    ],
+)
+def test_optional_is_refused_where_nothing_reads_again(annotation) -> None:
+    with pytest.raises(TypeError, match=_OPTIONAL_REFUSED):
+        config_schema(_refs(annotation, Field(None, references="optional")))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        SecretStr,
+        SecretBytes | None,
+        str | SecretStr,
+        list[SecretStr],
+        dict[str, SecretStr],
+    ],
+)
+def test_optional_is_taken_where_a_secret_reads_again(annotation) -> None:
+    schema = config_schema(_refs(annotation, Field(None, references="optional")))
+    assert schema["$defs"]["Refs"]["properties"]["x"]["references"] == "optional"
+
+
+_DEFAULT_REFUSED = (
+    r"^refs\.x{}: a default can't be a reference; write it in the config file, an "
+    r"env var or a flag$"
+)
+
+
+@pytest.mark.parametrize(
+    "annotation, field, below",
+    [
+        (SecretStr, Field("env://X"), ""),
+        (SecretStr, Field(SecretStr("file:///t")), ""),
+        (SecretStr, Field("abc://x"), ""),  # CFG-25: any scheme on a secret
+        (PydanticSecret[int], Field("abc://x"), ""),
+        (str, Field("file://t", references=True), ""),
+        (list[SecretStr], Field([SecretStr("ok"), "env://X"]), r"\[1\]"),
+        (dict[str, SecretStr], Field({"github": "env://X"}), r"\.github"),
+        (
+            _Deep,
+            Field(_Deep(backends=[_Backend(url="u", password=SecretStr("env://X"))])),
+            r"\.backends\[0\]\.password",
+        ),
+    ],
+)
+def test_a_default_that_is_a_reference_is_refused(annotation, field, below) -> None:
+    with pytest.raises(TypeError, match=_DEFAULT_REFUSED.format(below)):
+        config_schema(_refs(annotation, field))
+
+
+@pytest.mark.parametrize(
+    "annotation, field",
+    [
+        (str, Field("file://t")),  # a plain item doesn't follow (CFG-23)
+        (str | SecretStr, Field("vault://x")),  # a union keeps an unknown prefix
+        (SecretStr, Field(SecretStr("abc://x"), references=False)),
+        (SecretStr, Field("x env://A")),  # a reference is a whole value
+    ],
+)
+def test_a_default_that_only_looks_like_a_reference_is_kept(annotation, field) -> None:
+    config_schema(_refs(annotation, field))
+
+
+@config("follows")
+class Follows(Config):
+    secret: SecretStr | None = None
+    pin: PydanticSecret[int] | None = None
+    either: str | SecretStr = ""
+    pair: tuple[str, SecretStr] | None = None
+    url: str = Field("", references=True)
+    maybe: SecretStr | None = Field(None, references="optional")
+    plain: str = ""
+    off: SecretStr | None = Field(None, references=False)
+    backends: list[_Backend] = Field(default_factory=list)
+    linked: list[_Backend] = Field(default_factory=list, references=True)
+
+
+def test_the_schema_says_which_fields_follow() -> None:
+    props = config_schema(Follows)["$defs"]["Follows"]["properties"]
+    written = {name: prop.get("references") for name, prop in props.items()}
+    assert written == {
+        "secret": True,
+        "pin": True,
+        "either": True,
+        "pair": True,
+        "url": True,
+        "maybe": "optional",
+        "plain": None,
+        "off": None,
+        "backends": None,
+        "linked": None,
+    }
+    password = config_schema(Follows)["$defs"]["_Backend"]["properties"]["password"]
+    assert password["references"] is True

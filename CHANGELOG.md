@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Write a config value as `env://NAME` or `file://PATH`; a secret behind a file follows the file when it changes.
+- Register a backend with `mcp.add_connection(prefix, settings=..., provider=...)`, find it by URL with `Connections`, and read a value through a provider an installed distribution brings.
+
 ## [0.17.0] - 2026-12-26
 
 ### Added

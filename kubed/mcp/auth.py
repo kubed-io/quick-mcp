@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 from pydantic import SecretStr, field_validator, model_validator
 
 from ._config import Config, Field, NoDecode, config
+from ._references import _Referenced
 from .components import Component
 
 if TYPE_CHECKING:
@@ -116,6 +117,10 @@ class AuthSettings(Config):
     @field_validator("token")
     @classmethod
     def _not_empty(cls, value: SecretStr | None) -> SecretStr | None:
+        # A referenced token's read refuses blank text itself, and one that may be
+        # missing mustn't fail the load here (CFG-28).
+        if isinstance(value, _Referenced):
+            return value
         if value is not None and not value.get_secret_value():
             raise ValueError("the token is empty: leave it unset for no token")
         return value

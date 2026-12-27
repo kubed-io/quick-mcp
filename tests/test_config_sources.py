@@ -157,6 +157,13 @@ class NestedEnv(Config):
     xs: list[Annotated[str, Field(env="X")]] = Field(default_factory=list)
 
 
+@config("nestedrefs")
+class NestedRefs(Config):
+    ts: list[Annotated[SecretStr, Field(references=False)]] = Field(
+        default_factory=list
+    )
+
+
 @config("mixed")
 class Mixed(Config):
     either: int | list[int] = 0
@@ -274,7 +281,12 @@ def test_sensitive_on_a_type_that_is_not_a_secret_is_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "section, path", [(NestedMark, "nested.t"), (NestedEnv, "nestedenv.xs")]
+    "section, path",
+    [
+        (NestedMark, "nested.t"),
+        (NestedEnv, "nestedenv.xs"),
+        (NestedRefs, "nestedrefs.ts"),
+    ],
 )
 def test_an_item_keyword_inside_an_annotation_is_refused(section, path) -> None:
     with pytest.raises(
