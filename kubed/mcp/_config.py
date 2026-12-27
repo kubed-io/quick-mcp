@@ -43,7 +43,17 @@ from pydantic.errors import PydanticUndefinedAnnotation, PydanticUserError
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
 
-from ._references import PREFIXES, SCHEME, _Referenced
+from ._references import (
+    PREFIXES,
+    SCHEME,
+    Held,
+    Resolver,
+    _ReadFailed,
+    _Ref,
+    _Referenced,
+    _ReferencedBytes,
+    _ReferencedStr,
+)
 from .components import Component, _components
 
 M = TypeVar("M", bound=BaseModel)
@@ -711,7 +721,7 @@ def _positions(
             yield from _positions(inner, value, below)
         elif isinstance(value, Mapping):
             for key, item in value.items():
-                yield from _positions(inner, item, (*below, str(key)))
+                yield from _positions(inner, item, (*below, key))
     else:
         fixed = origin is tuple and args and args[-1] is not Ellipsis
         inners = args if fixed else (args[0] if args else Any,)
@@ -1127,7 +1137,8 @@ class _Loaded(NamedTuple):
 
     ``sources`` maps each leaf item's path to where its value came from. ``boot_line``
     names each item not at its default, its value and its source: the server logs it
-    each time serving starts.
+    each time serving starts. ``refs`` holds each reference the load resolved, in item
+    order and then position order.
     """
 
     config: Config
@@ -1135,6 +1146,7 @@ class _Loaded(NamedTuple):
     sources: Mapping[str, Source]
     boot_line: str
     schema: Callable[[], dict[str, Any]]
+    refs: tuple[_Ref, ...] = ()
 
 
 def _bad_values(what: str) -> TypeError:
@@ -2029,19 +2041,196 @@ def _run_hooks(
     return validated, lines
 
 
+class _Marker(NamedTuple):
+    """A reference a text source wrote at a position that follows them, and that
+    source, until the merge has settled which value stands (CFG-24)."""
+
+    reference: str
+    source: Source
+
+
+def _model_positions(
+    model: type[BaseModel], data: Any, loc: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], int, object, FieldInfo, Any]]:
+    """Each position the mappings in ``data`` reach in ``model``'s fields, at any
+    depth: its loc, the length of its field's loc, its node, its field and its value.
+    """
+    if not isinstance(data, Mapping):
+        return
+    for name, info in model.model_fields.items():
+        for key in _accepts(model, name, info):
+            if key not in data:
+                continue
+            field = (*loc, key)
+            for below, node, value in _positions(info.annotation, data[key], field):
+                if _ref_kind(node) is None:
+                    inner = typing.get_origin(node) or node
+                    yield from _model_positions(inner, value, below)
+                else:
+                    yield below, len(field), node, info, value
+
+
+def _with(data: Any, loc: tuple[int | str, ...], value: Any) -> Any:
+    """``data`` with ``value`` at ``loc``, copying each mapping and list on the way."""
+    if not loc:
+        return value
+    head, rest = loc[0], loc[1:]
+    if isinstance(data, Mapping):
+        return {**data, head: _with(data[head], rest, value)}
+    items = list(data)
+    items[typing.cast(int, head)] = _with(items[typing.cast(int, head)], rest, value)
+    return items
+
+
+def _spot(model: type[BaseModel], layer: _Layer) -> _Layer:
+    """A text source's layer with each reference at a following position replaced by
+    a marker. On a position that holds only secrets, any scheme is one, to be refused
+    unless a connection answers it (CFG-25)."""
+    data: Any = layer.data
+    for loc, _, node, info, value in _model_positions(model, layer.data):
+        kind = typing.cast(_RefKind, _ref_kind(node))
+        if (
+            isinstance(value, str)
+            and _follows(_setting(info), kind)
+            and _is_reference(value, kind)
+        ):
+            data = _with(data, loc, _Marker(value, _source(loc, [layer])))
+    return layer._replace(data=data)
+
+
+def _ref_path(loc: tuple[int | str, ...]) -> str:
+    """A reference's path, to the index or key below its item (CFG-13)."""
+    return f"{loc[0]}{_below(loc[1:])}"
+
+
+def _secret_type(member: object, secret: type) -> bool:
+    stripped = _strip(member)
+    return isinstance(stripped, type) and issubclass(stripped, secret)
+
+
+def _secret_check(
+    node: object, metadata: Sequence[Any]
+) -> tuple[bool, Callable[[str], None]]:
+    """Whether a secret position holds bytes, and the check of the text each read
+    gives: its secret member's type, with ``metadata``, refusing as pydantic does but
+    never with the text (CFG-28)."""
+    # Each member as written, so its own Annotated metadata is kept.
+    members = _members(node) or (node,)
+    strs = [m for m in members if _secret_type(m, SecretStr)]
+    as_bytes = not strs
+    member = (
+        strs[0] if strs else next(m for m in members if _secret_type(m, SecretBytes))
+    )
+    annotation = Annotated[member, *metadata] if metadata else member
+    adapter = TypeAdapter(annotation)
+
+    def check(text: str) -> None:
+        try:
+            adapter.validate_python(text.encode() if as_bytes else text)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_url=False)
+            raise ValueError(_message(errors[0])) from None
+
+    return as_bytes, check
+
+
+class _Resolved(NamedTuple):
+    """What resolving a load's markers gives: the data with values in their place,
+    each reference resolved, the error lines, the positions a value read once filled
+    with their path, reference and source, and the positions that failed."""
+
+    data: dict[str, Any]
+    refs: tuple[_Ref, ...]
+    lines: list[str]
+    filled: dict[tuple[int | str, ...], tuple[str, str, Source]]
+    failed: frozenset[tuple[int | str, ...]]
+
+
+_NO_CONNECTION = "no connection answers this value's prefix; the prefixes are {}"
+
+
+def _resolve(
+    composition: _Composition, data: dict[str, Any], resolver: Resolver
+) -> _Resolved:
+    """Read each marker the merge left (CFG-26, CFG-27). A secret that reads again
+    holds a ``_Referenced*``; any other position takes the text, to be validated as if
+    written there. A reference that fails is an error line, and its position holds
+    ``None``, whose own errors aren't reported."""
+    items = {item.loc: item.path for item in composition.items}
+    refs: list[_Ref] = []
+    lines: list[str] = []
+    filled: dict[tuple[int | str, ...], tuple[str, str, Source]] = {}
+    failed: set[tuple[int | str, ...]] = set()
+    for loc, depth, node, info, marker in list(
+        _model_positions(composition.model, data)
+    ):
+        if not isinstance(marker, _Marker):
+            continue
+        path, (reference, source) = _ref_path(loc), marker
+        item = next(items[loc[:n]] for n in range(len(loc), 0, -1) if loc[:n] in items)
+        value: Any = None
+        if resolver.prefix_of(reference) is None:
+            reason = _NO_CONNECTION.format(", ".join(resolver.prefixes))
+            lines.append(f"  {path} ({source}): {reason}")
+        elif _ref_kind(node) in _REREAD_KINDS:
+            as_bytes, check = _secret_check(
+                node, info.metadata if depth == len(loc) else ()
+            )
+            held = Held(
+                reference, path, item, source, resolver.reader(reference), check
+            )
+            try:
+                held.read()
+            except ConfigError as exc:
+                lines.append(f"  {exc}")
+            else:
+                value = (_ReferencedBytes if as_bytes else _ReferencedStr)(held)
+                refs.append(_Ref(path, item, reference, held))
+        else:
+            try:
+                value = resolver.reader(reference)()
+            except _ReadFailed as exc:
+                lines.append(f"  {path} ({source}): {exc.args[0]}")
+            else:
+                filled[loc] = (path, reference, source)
+                refs.append(_Ref(path, item, reference, None))
+        if value is None:
+            failed.add(loc)
+        data = _with(data, loc, value)
+    return _Resolved(data, tuple(refs), lines, filled, frozenset(failed))
+
+
 def _validate(
-    composition: _Composition, data: Mapping[str, Any], layers: Sequence[_Layer]
+    composition: _Composition,
+    data: Mapping[str, Any],
+    layers: Sequence[_Layer],
+    resolved: _Resolved | None = None,
 ) -> tuple[Config | None, list[str]]:
-    """The composed model validated from ``data``, or the error line of each failure."""
+    """The composed model validated from ``data``, or the error line of each failure.
+
+    An error at a position a reference filled names the reference's path and the
+    reference (CFG-28); one at a position whose reference failed was already said.
+    """
     try:
         return composition.model.model_validate(data), []
     except ValidationError as exc:
-        return None, [
-            f"  {_path(error['loc'], composition.model)} "
-            f"({_source(error['loc'], layers)}): "
+        errors = exc.errors(include_input=False, include_url=False)
+    lines: list[str] = []
+    for error in errors:
+        loc = tuple(error["loc"])
+        if resolved is not None:
+            if any(loc[: len(at)] == at for at in resolved.failed):
+                continue
+            at = next((at for at in resolved.filled if loc[: len(at)] == at), None)
+            if at is not None:
+                path, reference, source = resolved.filled[at]
+                lines.append(f"  {path} ({source}): {reference}: {_message(error)}")
+                continue
+        lines.append(
+            f"  {_path(loc, composition.model)} ({_source(loc, layers)}): "
             f"{_message(error)}"
-            for error in exc.errors(include_input=False, include_url=False)
-        ]
+        )
+    return None, lines
 
 
 def _load(
@@ -2152,6 +2341,7 @@ def _load(
         )
         lines += env_errors + _removed_env(read, environ) + arg_errors
         layers += [layer for layer in (env, arg) if layer.names]
+        layers = [_spot(composition.model, layer) for layer in layers]
 
     layers, shape_errors = _check_shapes(items, layers)
     lines += shape_errors
@@ -2159,8 +2349,14 @@ def _load(
     for layer in layers:
         data = _merge(data, layer.data)
     data = _over_defaults(composition.model, data)
+    resolved: _Resolved | None = None
+    if values is None:
+        assert environ is not None
+        resolved = _resolve(composition, data, Resolver(environ, Path.cwd()))
+        data = resolved.data
+        lines += resolved.lines
     # Built outside an ``except``, so no original error is on a chain.
-    loaded, errors = _validate(composition, data, layers)
+    loaded, errors = _validate(composition, data, layers, resolved)
     lines += errors
     if not lines and hooks:
         assert loaded is not None
@@ -2169,7 +2365,9 @@ def _load(
             layers.append(
                 _Layer("hook", validated, tuple(((key,), None) for key in validated))
             )
-            loaded, lines = _validate(composition, {**data, **validated}, layers)
+            loaded, lines = _validate(
+                composition, {**data, **validated}, layers, resolved
+            )
     if lines:
         raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None
@@ -2189,6 +2387,7 @@ def _load(
         record,
         _boot_line(leaves, loaded, record),
         lambda: _schema_of(composition, hooked),
+        () if resolved is None else resolved.refs,
     )
 
 

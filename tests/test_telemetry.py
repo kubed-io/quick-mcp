@@ -219,6 +219,15 @@ def test_settings_embed_as_a_configs_telemetry_section() -> None:
     assert Section().telemetry.tags is not Section().telemetry.tags
 
 
+def test_profiles_is_kept_as_written() -> None:  # TEL-2: its value is itself a URL
+    from kubed.mcp import load_config
+
+    loaded = load_config(environ={"TELEMETRY_PROFILES": "file://pyroscope:4040"})
+    assert (
+        loaded.config.telemetry.profiles.get_secret_value() == "file://pyroscope:4040"
+    )
+
+
 def test_every_setting_is_described_in_one_short_sentence() -> None:
     for name, field in TelemetrySettings.model_fields.items():
         assert field.description, name
