@@ -43,6 +43,7 @@ from pydantic.errors import PydanticUndefinedAnnotation, PydanticUserError
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
 
+from ._references import PREFIXES, SCHEME, _Referenced
 from .components import Component, _components
 
 M = TypeVar("M", bound=BaseModel)
@@ -180,6 +181,7 @@ def Field(
     env: str | None = None,
     arg: str | None = None,
     sensitive: bool = False,
+    references: bool | Literal["optional"] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Pydantic's ``Field``, with the config item's metadata.
@@ -190,13 +192,15 @@ def Field(
     ``SecretBytes`` or ``Secret[T]``: pydantic masks it in ``repr``, ``str`` and every
     dump, ``get_secret_value()`` reads it, and the schema never writes its default.
     ``sensitive=True`` says so, and is refused at composition on a field with no
-    secret type. They are written to the field's ``json_schema_extra``, and only the
-    ones given. Every other keyword goes to pydantic.
+    secret type. ``references`` says whether the field follows references (CFG-7):
+    ``None`` takes its type's default, and ``"optional"`` follows them and lets one be
+    missing. They are written to the field's ``json_schema_extra``, and only the ones
+    given. Every other keyword goes to pydantic.
 
     Raises:
-        TypeError: ``env`` or ``arg`` isn't a non-empty ``str``, or ``description``
-            or ``json_schema_extra`` is passed, which ``doc=`` and the item keywords
-            replace.
+        TypeError: ``env`` or ``arg`` isn't a non-empty ``str``, ``references`` isn't
+            one of its four values, or ``description`` or ``json_schema_extra`` is
+            passed, which ``doc=`` and the item keywords replace.
     """
     for name in ("description", "json_schema_extra"):
         if name in kwargs:
@@ -215,6 +219,13 @@ def Field(
         extra[name] = value
     if sensitive:
         extra["sensitive"] = True
+    if references is not None:
+        if not (references is True or references is False or references == "optional"):
+            raise TypeError(
+                'Field(references=) takes None, True, False or "optional", got a '
+                f"{type(references).__qualname__}"
+            )
+        extra["references"] = references
     if doc is not None:
         kwargs["description"] = doc
     if extra:
@@ -255,8 +266,8 @@ class _Item(NamedTuple):
     ``leaf`` is a field the walk doesn't descend into. ``env`` and ``arg`` are the names
     that set it, as written, ``sensitive`` says a secret type is in its annotation or,
     on a leaf, a model with a secret field at any depth, and ``takes`` says how a raw
-    value from an env var or a flag decodes. ``info`` is the field itself, for its
-    default and its description.
+    value from an env var or a flag decodes. ``references`` is the field's setting as
+    given (CFG-7). ``info`` is the field itself, for its default and its description.
     """
 
     loc: tuple[str, ...]
@@ -267,6 +278,7 @@ class _Item(NamedTuple):
     arg: str | None
     sensitive: bool
     takes: Literal["string", "array", "object"]
+    references: bool | Literal["optional"] | None
     info: FieldInfo
 
 
@@ -398,7 +410,7 @@ def _holds_secret(annotation: object) -> bool:
 
 
 # The keywords ``Field`` writes that only mean something on the field itself.
-_ITEM_KEYWORDS = ("env", "arg", "sensitive")
+_ITEM_KEYWORDS = ("env", "arg", "sensitive", "references")
 
 
 def _check_item_keywords(cls: type[BaseModel], name: str, path: str) -> None:
@@ -530,6 +542,7 @@ def _check_strict(
         prefix = "" if path == "the root section" else f"{path}."
         for name, info in cls.model_fields.items():
             _check_item_keywords(cls, name, f"{prefix}{name}")
+            _check_references(info, f"{prefix}{name}")
             for inner in _models_in(info.annotation):
                 _check_strict(inner, f"{prefix}{name}", seen)
     elif dataclasses.is_dataclass(cls) or _is_typed_dict(cls):
@@ -618,6 +631,208 @@ def _takes(info: FieldInfo) -> Literal["string", "array", "object"]:
     return _kind(info.annotation)
 
 
+# Where a reference can stand: a terminal node of a field's annotation, of one of five
+# kinds by its union's members, ``None`` aside. A secret kind holds only secret types,
+# a union a plain type too; the read-once ones hold ``Secret[T]`` and no ``SecretStr``
+# or ``SecretBytes``, which read again (CFG-27).
+_RefKind = Literal["secret", "read-once secret", "union", "read-once union", "plain"]
+_SECRET_KINDS = frozenset({"secret", "read-once secret"})
+# The kinds that may say a reference may be missing (CFG-28).
+_REREAD_KINDS = frozenset({"secret", "union"})
+# A walk's value for an annotation walked without data.
+_NO_VALUE: Any = object()
+
+
+def _container(origin: object) -> Literal["object", "array"] | None:
+    """Whether a node the walk goes through holds values by key or by index."""
+    if not isinstance(origin, type) or issubclass(
+        origin, (str, bytes, bytearray, SecretStr, SecretBytes, Secret, BaseModel)
+    ):
+        return None
+    if issubclass(origin, Mapping):
+        return "object"
+    if issubclass(origin, (Sequence, AbstractSet)):
+        return "array"
+    return None
+
+
+def _ref_kind(node: object) -> _RefKind | None:
+    """The kind of position ``node`` is, or ``None`` for one the walk goes through: a
+    model, a collection, or either with ``None``."""
+    node = _strip(node)
+    members = _members(node)
+    members = (node,) if members is None else tuple(_strip(m) for m in members)
+    if len(members) == 1:
+        origin = typing.get_origin(members[0]) or members[0]
+        if _container(origin) or (
+            isinstance(origin, type) and issubclass(origin, BaseModel)
+        ):
+            return None
+    holds = set()
+    for member in members:
+        origin = typing.get_origin(member) or member
+        if isinstance(origin, type) and issubclass(origin, (SecretStr, SecretBytes)):
+            holds.add("reread")
+        elif isinstance(origin, type) and issubclass(origin, Secret):
+            holds.add("once")
+        else:
+            holds.add("plain")
+    if "plain" not in holds:
+        return "secret" if "reread" in holds else "read-once secret"
+    if "reread" in holds:
+        return "union"
+    return "read-once union" if "once" in holds else "plain"
+
+
+def _positions(
+    annotation: object, value: Any = _NO_VALUE, below: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], object, Any]]:
+    """Each position ``value`` reaches in ``annotation``, as its loc below the field,
+    its node and the value there. A model is yielded as a node of its own, to be entered
+    by its own fields. Without a value, each position of the annotation is yielded once.
+    """
+    node = _strip(annotation)
+    if _ref_kind(node) is not None:
+        yield below, node, value
+        return
+    members = _members(node)
+    if members is not None:
+        if value is None:
+            return
+        node = _strip(members[0])
+    origin = typing.get_origin(node) or node
+    args = typing.get_args(node)
+    held = _container(origin)
+    if held is None:  # a model
+        yield below, node, value
+    elif held == "object":
+        inner = args[1] if len(args) == 2 else Any
+        if value is _NO_VALUE:
+            yield from _positions(inner, value, below)
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                yield from _positions(inner, item, (*below, str(key)))
+    else:
+        fixed = origin is tuple and args and args[-1] is not Ellipsis
+        inners = args if fixed else (args[0] if args else Any,)
+        if value is _NO_VALUE:
+            for inner in inners:
+                yield from _positions(inner, value, below)
+        elif isinstance(value, (list, tuple, AbstractSet)):
+            for i, item in enumerate(value):
+                if fixed and i >= len(inners):
+                    break
+                yield from _positions(inners[i if fixed else 0], item, (*below, i))
+
+
+def _below(loc: tuple[int | str, ...]) -> str:
+    """A loc below an item, as a path writes it: ``[0]`` for an index, ``.key`` for a
+    key or a field."""
+    return "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc)
+
+
+def _setting(info: FieldInfo) -> bool | Literal["optional"] | None:
+    """A field's ``references`` as given."""
+    extra = info.json_schema_extra
+    return extra.get("references") if isinstance(extra, dict) else None
+
+
+def _follows(
+    setting: bool | Literal["optional"] | None, kind: _RefKind
+) -> Literal[False, True, "optional"]:
+    """Whether a position of ``kind`` follows references under a field's setting
+    (CFG-23). Only a secret that reads again may be missing (CFG-28)."""
+    if setting is None:
+        return kind != "plain"
+    if setting == "optional" and kind not in _REREAD_KINDS:
+        return True
+    return setting
+
+
+def _field_follows(info: FieldInfo) -> Literal[False, True, "optional"]:
+    """Whether any of a field's own positions follows, and as what (CFG-15)."""
+    setting = _setting(info)
+    kinds = {_ref_kind(node) for _, node, _ in _positions(info.annotation)}
+    if not any(_follows(setting, k) for k in kinds if k is not None):
+        return False
+    return "optional" if setting == "optional" else True
+
+
+def _text(value: Any) -> str | None:
+    """The text a value written in code holds, to be checked for a reference, or
+    ``None`` when it holds none. A referenced secret is never read here."""
+    if isinstance(value, _Referenced):
+        return None
+    if isinstance(value, (SecretStr, SecretBytes, Secret)):
+        value = value.get_secret_value()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value if isinstance(value, str) else None
+
+
+def _is_reference(text: str, kind: _RefKind) -> bool:
+    """Whether text at a following position is a reference: on a secret kind, any
+    scheme is one (CFG-25); elsewhere, only a prefix a connection answers (CFG-23)."""
+    if kind in _SECRET_KINDS:
+        return SCHEME.match(text) is not None
+    return text.startswith(PREFIXES)
+
+
+_DEFAULT_REFERENCE = (
+    "{}: a default can't be a reference; write it in the config file, an env var or "
+    "a flag"
+)
+
+
+def _refuse_reference_default(
+    annotation: object,
+    setting: bool | Literal["optional"] | None,
+    value: Any,
+    path: str,
+) -> None:
+    """Refuse a default written as a reference, at any depth (CFG-24)."""
+    for below, node, held in _positions(annotation, value):
+        kind = _ref_kind(node)
+        if kind is None:  # a model, entered by its own fields
+            model = typing.get_origin(node) or node
+            for name, info in model.model_fields.items():
+                key = _key(model, name, info)
+                if isinstance(held, BaseModel):
+                    inner = getattr(held, name, None)
+                elif isinstance(held, Mapping) and key in held:
+                    inner = held[key]
+                else:
+                    continue
+                _refuse_reference_default(
+                    info.annotation,
+                    _setting(info),
+                    inner,
+                    f"{path}{_below(below)}.{key}",
+                )
+        elif _follows(setting, kind):
+            text = _text(held)
+            if text is not None and _is_reference(text, kind):
+                raise _SectionError(_DEFAULT_REFERENCE.format(f"{path}{_below(below)}"))
+
+
+_OPTIONAL_REFUSED = (
+    '{}: references="optional" takes an item holding SecretStr or SecretBytes, alone, '
+    "with a plain type or in a collection"
+)
+
+
+def _check_references(info: FieldInfo, path: str) -> None:
+    """Refuse ``"optional"`` where no secret reads again (CFG-28), and a default
+    written as a reference (CFG-24)."""
+    setting = _setting(info)
+    if setting == "optional":
+        kinds = {_ref_kind(node) for _, node, _ in _positions(info.annotation)}
+        if not kinds & _REREAD_KINDS:
+            raise _SectionError(_OPTIONAL_REFUSED.format(path))
+    if info.default_factory is None and not info.is_required():
+        _refuse_reference_default(info.annotation, setting, info.default, path)
+
+
 def _walk_items(
     cls: type[BaseModel],
     loc: tuple[str, ...],
@@ -652,6 +867,7 @@ def _walk_items(
                 sensitive=name in _sensitive_fields(cls)
                 or (leaf and _holds_secret(info.annotation)),
                 takes=_takes(info),
+                references=extra.get("references"),
                 info=info,
             )
         )
@@ -2115,9 +2331,10 @@ class _Schema(GenerateJsonSchema):
 
     Pydantic marks ``SecretStr`` and ``SecretBytes`` as ``writeOnly``, but not
     ``Secret[T]``, so the mark is written from each model's fields rather than read from
-    pydantic's output. ``_scrub`` then drops every marked property's default and
-    examples. The properties of each class in ``unread`` lose their ``env`` and
-    ``arg``, which a hooked section's items don't read.
+    pydantic's output. ``references`` is written the same way, on each field with a
+    position that follows them (CFG-15). ``_scrub`` then drops every marked property's
+    default and examples. The properties of each class in ``unread`` lose their
+    ``env`` and ``arg``, which a hooked section's items don't read.
     """
 
     unread: typing.ClassVar[frozenset[type]] = frozenset()
@@ -2132,6 +2349,13 @@ class _Schema(GenerateJsonSchema):
             prop = properties.get(_schema_key(name, cls.model_fields[name]))
             if isinstance(prop, dict):
                 prop["sensitive"] = True
+        for name, info in cls.model_fields.items():
+            prop = properties.get(_schema_key(name, info))
+            if isinstance(prop, dict):
+                prop.pop("references", None)
+                follows = _field_follows(info)
+                if follows:
+                    prop["references"] = follows
         if cls in self.unread:
             for prop in properties.values():
                 if isinstance(prop, dict):

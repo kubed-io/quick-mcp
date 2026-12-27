@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 # A scheme and "://" at the start of a value (CFG-25).
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
 
+# The prefixes the two built-in connections answer (CFG-26).
+PREFIXES = ("env://", "file://")
+
 _MASK = "**********"
 
 # pydantic's JSON serializer for a secret calls get_secret_value() only to ask whether
@@ -104,7 +107,7 @@ class Resolver:
 
     @property
     def prefixes(self) -> tuple[str, ...]:
-        return ("env://", "file://")
+        return PREFIXES
 
     def prefix_of(self, text: str) -> str | None:
         found = [prefix for prefix in self.prefixes if text.startswith(prefix)]
