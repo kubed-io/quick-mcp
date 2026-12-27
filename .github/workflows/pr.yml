@@ -54,6 +54,10 @@ jobs:
         # job's token, not with a git remote.
         persist-credentials: false
 
+    # pr-update leaves them in the wiki where both sides changed one passage
+    - name: Conflict Markers
+      uses: kubed-io/actions/pr-checks/markers@main
+
     # Assign the PR author to their own PR per .github/assign.yml. A bot (the
     # App, Dependabot) can't be an assignee: GitHub answers Forbidden.
     - name: Auto Assign
