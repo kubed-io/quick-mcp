@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-27
+
 ### Fixed
 
 - `heartbeat` no longer hangs on Python 3.11 when the block ends right after `beat.now()`.
