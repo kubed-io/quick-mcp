@@ -1,5 +1,5 @@
 """Connections: the registry by URL prefix, providers and reads (CON-2 to CON-5,
-CON-7 to CON-9, ENT-14)."""
+CON-7 to CON-10, ENT-14)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
@@ -363,6 +364,71 @@ def test_env_and_file_read_the_load(tmp_path, monkeypatch):
     with pytest.raises(ConfigError) as caught:
         read("env://B", rule=None)
     assert str(caught.value) == "env://B: no env var B"
+
+
+linux = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="FIFOs and /proc/self/fd are Linux's"
+)
+
+
+def _server_in(tmp_path, monkeypatch) -> QuickMCP:
+    """A server whose load ran with ``tmp_path`` as its working directory."""
+    monkeypatch.chdir(tmp_path)
+    return QuickMCP("t", loaded=load_config(environ={}))
+
+
+def _fds() -> int:
+    """How many descriptors this process has open."""
+    return len(list(Path("/proc/self/fd").iterdir()))
+
+
+@linux
+def test_a_fifo_is_refused_at_once(tmp_path, monkeypatch):
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    read = _server_in(tmp_path, monkeypatch).connections.read
+    before, caught = _fds(), []
+
+    def go():
+        with pytest.raises(ConfigError) as error:
+            read(f"file://{fifo}", rule=None)
+        caught.append(str(error.value))
+
+    thread = threading.Thread(target=go, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert caught == [f"file://{fifo}: not a regular file"]
+    assert _fds() == before
+
+
+@linux
+@pytest.mark.parametrize("target", ["/dev/null", "{tmp}"])
+def test_what_is_not_a_regular_file_is_refused(tmp_path, monkeypatch, target):
+    path = target.format(tmp=tmp_path)
+    read = _server_in(tmp_path, monkeypatch).connections.read
+    before = _fds()
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{path}", rule=None)
+    assert str(caught.value) == f"file://{path}: not a regular file"
+    assert _fds() == before
+
+
+@pytest.mark.parametrize(
+    "name, data, reason",
+    [
+        ("f", b"\xff\xfe", "no UTF-8 text in file f"),
+        ("f", b" \n", "blank text in file f"),
+        ("nope", None, "no file nope"),
+    ],
+)
+def test_a_file_read_keeps_the_loads_reasons(tmp_path, monkeypatch, name, data, reason):
+    if data is not None:
+        (tmp_path / name).write_bytes(data)
+    read = _server_in(tmp_path, monkeypatch).connections.read
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{name}", rule=None)
+    assert str(caught.value) == f"file://{name}: {reason}"
 
 
 def test_the_url_is_masked():

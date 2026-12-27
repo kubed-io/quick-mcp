@@ -1195,7 +1195,8 @@ class _Loaded(NamedTuple):
     names each item not at its default, its value and its source: the server logs it
     each time serving starts. ``references`` is the record of the references the load
     resolved, with the line logged after the boot line. ``resolver`` is the load's,
-    which reads ``env://`` and ``file://`` as the load did (CON-8).
+    through which ``Connections`` reads ``env://``, and whose working directory a
+    ``file://`` read takes (CON-8, CON-10).
     """
 
     config: Config

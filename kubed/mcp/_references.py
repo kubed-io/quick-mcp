@@ -1,5 +1,6 @@
 """References in the config: the resolver, its two connections, and the secret that
-reads through one (CFG-23 to CFG-28).
+reads through one (CFG-23 to CFG-28); and the ``file://`` read ``Connections.read``
+makes (CON-10).
 
 Private. It imports nothing of ``_config`` at its top, as ``_config`` imports it, and no
 FastMCP (FAC-11).
@@ -10,6 +11,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import stat
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -90,18 +92,60 @@ class _File:
                 data = file.read()
         except (OSError, ValueError):  # ValueError: a NUL in the path
             raise _ReadFailed(f"no file {self._rest}") from None
-        try:
-            text = data.decode("utf-8").strip()
-        except UnicodeDecodeError:
-            raise _ReadFailed(f"no UTF-8 text in file {self._rest}") from None
-        if not text:
-            raise _ReadFailed(f"blank text in file {self._rest}")
+        text = _text(data, self._rest)
         self._stamp, self._text = stamp, text
         return text
 
 
 def _stamp(stat: os.stat_result) -> tuple[int, int, int]:
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _text(data: bytes, rest: str) -> str:
+    """A file's bytes as its text, decoded and stripped, as CFG-26 checks it."""
+    try:
+        text = data.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        raise _ReadFailed(f"no UTF-8 text in file {rest}") from None
+    if not text:
+        raise _ReadFailed(f"blank text in file {rest}")
+    return text
+
+
+# Read-only, and without waiting: a FIFO with no writer opens at once (CON-10). The
+# rest keep the descriptor out of a child, a terminal from becoming the controlling
+# one, and Windows from translating line ends. A flag a platform lacks is 0.
+_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_NOCTTY", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _read_opened(
+    rest: str, cwd: Path, judge: Callable[[str], None] | None = None
+) -> str:
+    """The text of the ``file://`` reference ``rest``, a path against ``cwd`` unless
+    it starts with ``/``, read from one open file and never cached (CON-10). A file
+    that isn't a regular one is refused before it is read."""
+    path = Path(rest) if rest.startswith("/") else cwd / rest
+    try:
+        fd = os.open(path, _OPEN_FLAGS)
+    except (OSError, ValueError):  # ValueError: a NUL in the path
+        raise _ReadFailed(f"no file {rest}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _ReadFailed("not a regular file", missing=False)
+        chunks: list[bytes] = []
+        while chunk := os.read(fd, 65536):
+            chunks.append(chunk)
+    except OSError:
+        raise _ReadFailed(f"no file {rest}") from None
+    finally:
+        os.close(fd)
+    return _text(b"".join(chunks), rest)
 
 
 class Resolver:
