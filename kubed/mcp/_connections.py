@@ -8,11 +8,13 @@ Private: ``kubed.mcp`` exports ``Connections``, ``Connection`` and
 from __future__ import annotations
 
 import dataclasses
+import threading
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
-from ._config import _userinfo_masked
-from ._references import PREFIXES, SCHEME, Resolver
-from .entrypoints import Group
+from ._config import ConfigError, _userinfo_masked
+from ._references import PREFIXES, SCHEME, Resolver, _ReadFailed
+from .entrypoints import Group, _dist
 
 if TYPE_CHECKING:
     from .container import Container
@@ -67,6 +69,10 @@ class Connections:
         }
         # Whether the server has added one of its own (HLT-11).
         self._registered = False
+        # Each provider built, by name, and the lock its first build holds (ENT-14).
+        self._built: dict[str, ConnectionProvider] = {}
+        self._building: dict[str, threading.Lock] = {}
+        self._lock = threading.Lock()
 
     @property
     def _prefixes(self) -> tuple[str, ...]:
@@ -110,3 +116,93 @@ class Connections:
         self._by_form[form] = connection
         self._registered = True
         return connection
+
+    def read(self, url: str, *, rule: Callable[[str], str | None] | None) -> str:
+        """The text at ``url``, through the connection it belongs to (CON-8).
+
+        ``rule`` runs first, on every call: a reason it gives refuses the read, and
+        ``None`` lets it go on; ``rule=None`` sets no limit. ``env://`` and ``file://``
+        read as the load did. A read that fails raises a ``ConfigError`` naming the
+        URL, masked, and why, never with a value or an exception's text.
+        """
+        try:
+            if rule is not None:
+                try:
+                    refused = rule(url)
+                except Exception as exc:  # noqa: BLE001 - named by its type alone
+                    raise _ReadFailed(f"the rule raised {type(exc).__name__}") from None
+                if refused is not None:
+                    raise _ReadFailed(f"refused: {refused}")
+            return self._read(url)
+        except _ReadFailed as failed:
+            reason = failed.args[0]
+        raise ConfigError(f"{_userinfo_masked(url)}: {reason}")
+
+    def _read(self, url: str) -> str:
+        """``read`` without a rule, raising ``_ReadFailed`` with its reason, which
+        ``missing`` says is that the provider found nothing (CFG-28)."""
+        connection = self.find(url)
+        if connection is None or (
+            connection.provider is None and connection.prefix not in PREFIXES
+        ):
+            raise _ReadFailed(
+                "no connection answers values at this URL's prefix", missing=False
+            )
+        if connection.provider is None:
+            # The scheme as the load's resolver knows it, the rest as written.
+            rest = url[len(connection.prefix) :]
+            try:
+                return self._resolver.reader(connection.prefix + rest)()
+            except _ReadFailed as failed:
+                raise _ReadFailed(
+                    _userinfo_masked(failed.args[0]), missing=failed.missing
+                ) from None
+        name = connection.provider
+        provider = self._provider(name)
+        try:
+            text = provider.read(connection, url)
+        except LookupError:
+            raise _ReadFailed("nothing found") from None
+        except Exception as exc:  # noqa: BLE001 - named by its type alone (CON-5)
+            raise _ReadFailed(
+                f"the provider {name!r} raised {type(exc).__name__}", missing=False
+            ) from None
+        if not text.strip():
+            raise _ReadFailed("blank text", missing=False)
+        return text
+
+    def _provider(self, name: str) -> ConnectionProvider:
+        """The provider ``name``, built on its first read and kept, built once when
+        two reads need it at once (ENT-14). One that can't be built isn't kept."""
+        with self._lock:
+            lock = self._building.setdefault(name, threading.Lock())
+        with lock:
+            built = self._built.get(name)
+            if built is None:
+                built = self._build(name)
+                self._built[name] = built
+        return built
+
+    def _build(self, name: str) -> ConnectionProvider:
+        cls: Any = None
+        try:
+            cls = PROVIDERS.get(name)
+            return self._container.build_now(cls)
+        except Exception as exc:  # noqa: BLE001 - named by its type alone
+            by = _registered_by(name, cls)
+            raise _ReadFailed(
+                f"{PROVIDERS.name}: {name!r} can't be built ({by}): "
+                f"{type(exc).__name__}",
+                missing=False,
+            ) from None
+
+
+def _registered_by(name: str, cls: Any) -> str:
+    """Who registered the provider ``name``, for a message: its distribution, read
+    from the metadata when its class didn't import."""
+    if cls is not None:
+        return PROVIDERS.registered_by(cls)
+    point = PROVIDERS._read().get(name)
+    return (
+        "an added implementation" if point is None else f"registered by {_dist(point)}"
+    )
