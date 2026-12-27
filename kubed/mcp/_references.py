@@ -11,8 +11,9 @@ import os
 import re
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Self
 
 from pydantic import SecretBytes, SecretStr
@@ -268,3 +269,20 @@ class _Ref(NamedTuple):
     item: str
     reference: str
     held: Held | None
+
+
+class References:
+    """The record of a load's references (CFG-29): each reference as written, by its
+    path, in item order and then position order, and the line the server logs after
+    the boot line, masked, or ``None`` when the config holds none. ``connections`` are
+    the registered prefixes, masked."""
+
+    def __init__(
+        self, refs: Sequence[_Ref], line: str | None, connections: tuple[str, ...]
+    ) -> None:
+        self.refs = tuple(refs)
+        self.record: Mapping[str, str] = MappingProxyType(
+            {ref.path: ref.reference for ref in self.refs}
+        )
+        self.line = line
+        self.connections = connections

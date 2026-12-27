@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Annotated
@@ -354,3 +355,69 @@ def test_a_blank_optional_reference_still_stops_the_load(tmp_path, cfg):
         "the config did not load:\n"
         f"  maybe.token (file {config_file}): blank text in file {tmp_path}/blank"
     )
+
+
+# -- the record and the references line (CFG-29)
+
+
+def _recorded(tmp_path, cfg):
+    (tmp_path / "token").write_text("t0")
+    path = cfg("backends: [{url: u, password: env://BACKEND_PASSWORD}]\n")
+    return load(path, GRID_TOKEN=f"file://{tmp_path}/token", BACKEND_PASSWORD="p0")
+
+
+def test_the_record_lists_every_reference_in_item_order(tmp_path, cfg):
+    from kubed.mcp import QuickMCP
+
+    loaded = _recorded(tmp_path, cfg)
+    assert list(loaded.references.items()) == [
+        ("token", f"file://{tmp_path}/token"),
+        ("backends[0].password", "env://BACKEND_PASSWORD"),
+    ]
+    with pytest.raises(TypeError):
+        loaded.references["token"] = "x"  # type: ignore[index]
+    assert QuickMCP("t", loaded=loaded).config_references == loaded.references
+
+
+def _config_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == "kubed.mcp.config"]
+
+
+async def _serve_once(loaded) -> None:
+    from fastmcp import Client
+
+    from kubed.mcp import QuickMCP
+
+    async with Client(QuickMCP("t", loaded=loaded).server):
+        pass
+
+
+async def test_the_references_line_follows_the_boot_line(tmp_path, cfg, caplog):
+    caplog.set_level(logging.INFO, logger="kubed.mcp.config")
+    await _serve_once(_recorded(tmp_path, cfg))
+    boot, references = _config_lines(caplog)
+    assert "token=*** (env GRID_TOKEN)" in boot
+    assert references == (
+        f"references: token=file://{tmp_path}/token, "
+        "backends[0].password=env://BACKEND_PASSWORD"
+    )
+    assert all(r.levelno == logging.INFO for r in caplog.records)
+    assert "t0" not in caplog.text and "p0" not in caplog.text
+
+
+async def test_the_line_is_masked(cfg, caplog):
+    caplog.set_level(logging.INFO, logger="kubed.mcp.config")
+    path = cfg("maybe:\n  token: file://user:pw@host/t\n")
+    loaded = load_config(sections=[Maybe], environ={"CONFIG_FILE": str(path)})
+    assert loaded.references == {"maybe.token": "file://user:pw@host/t"}
+    await _serve_once(loaded)
+    assert _config_lines(caplog)[-1] == "references: maybe.token=file://***@host/t"
+    assert "pw" not in caplog.text
+
+
+async def test_no_reference_no_line(caplog):
+    caplog.set_level(logging.INFO, logger="kubed.mcp.config")
+    loaded = load()
+    assert loaded.references == {}
+    await _serve_once(loaded)
+    assert len(_config_lines(caplog)) == 1

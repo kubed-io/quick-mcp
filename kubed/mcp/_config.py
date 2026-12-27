@@ -47,6 +47,7 @@ from ._references import (
     PREFIXES,
     SCHEME,
     Held,
+    References,
     Resolver,
     _ReadFailed,
     _Ref,
@@ -1137,8 +1138,8 @@ class _Loaded(NamedTuple):
 
     ``sources`` maps each leaf item's path to where its value came from. ``boot_line``
     names each item not at its default, its value and its source: the server logs it
-    each time serving starts. ``refs`` holds each reference the load resolved, in item
-    order and then position order.
+    each time serving starts. ``references`` is the record of the references the load
+    resolved, with the line logged after the boot line.
     """
 
     config: Config
@@ -1146,7 +1147,7 @@ class _Loaded(NamedTuple):
     sources: Mapping[str, Source]
     boot_line: str
     schema: Callable[[], dict[str, Any]]
-    refs: tuple[_Ref, ...] = ()
+    references: References
 
 
 def _bad_values(what: str) -> TypeError:
@@ -1927,6 +1928,16 @@ def _boot_line(
     return "config: " + (", ".join(shown) if shown else "all defaults")
 
 
+def _references(refs: Sequence[_Ref]) -> References:
+    """The record of ``refs``, with its line, each reference masked as the boot line
+    masks a string (CFG-29), and the connections' prefixes masked the same way."""
+    line = None
+    if refs:
+        shown = ", ".join(f"{ref.path}={_mask(ref.reference)}" for ref in refs)
+        line = f"references: {shown}"
+    return References(refs, line, tuple(str(_mask(p)) for p in PREFIXES))
+
+
 def _drop(data: Mapping[str, Any], loc: tuple[str, ...]) -> dict[str, Any]:
     """``data`` without the value at ``loc``, copying the mappings on the way down."""
     head, rest = loc[0], loc[1:]
@@ -2433,7 +2444,7 @@ def _load(
         record,
         _boot_line(leaves, loaded, record),
         lambda: _schema_of(composition, hooked),
-        () if resolved is None else resolved.refs,
+        _references(() if resolved is None else resolved.refs),
     )
 
 
@@ -2472,6 +2483,12 @@ class LoadedConfig:
     def sources(self) -> Mapping[str, Source]:
         """Where each value came from, by dotted path. Read-only."""
         return self._loaded.sources
+
+    @property
+    def references(self) -> Mapping[str, str]:
+        """Each reference as written, by its path below its item, in item order:
+        read-only, and empty when the config holds none (CFG-29)."""
+        return self._loaded.references.record
 
 
 def load_config(

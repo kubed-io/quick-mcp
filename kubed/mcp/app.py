@@ -161,13 +161,15 @@ def _with_teardown(
     *,
     parts: Sequence[tuple[Component, BaseModel | None]],
     boot_line: str,
+    references_line: str | None = None,
     on_enter: Callable[[], None],
     on_started: Callable[[], None] = lambda: None,
     on_stopped: Callable[[], None] = lambda: None,
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
-    On every entry: ``on_enter`` runs, the boot line is logged, each component starts
+    On every entry: ``on_enter`` runs, the boot line is logged, then the references
+    line when the config holds a reference (CFG-29), each component starts
     in order, the server's ``lifespan`` runs, the started components stop in reverse,
     and the container is torn down last. ``on_started`` runs once every start has
     returned, and ``on_stopped`` before the stops, also when the server's ``lifespan``
@@ -180,6 +182,8 @@ def _with_teardown(
         try:
             on_enter()
             _BOOT.info("%s", boot_line)
+            if references_line is not None:
+                _BOOT.info("%s", references_line)
             started = await _start_all(parts)
             on_started()
             try:
@@ -433,6 +437,7 @@ class QuickMCP:
         self._groups: dict[type, Group] = {}
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
+        self._references = loaded_config.references
         self._provided = loaded_config.provided
         health = next((c for c in checked if isinstance(c, HealthComponent)), None)
         parts = [
@@ -471,6 +476,7 @@ class QuickMCP:
                 lifespan,
                 parts=parts,
                 boot_line=loaded_config.boot_line,
+                references_line=loaded_config.references.line,
                 on_enter=self._serving_starts,
                 on_started=self._started,
                 on_stopped=self._stopped,
@@ -692,6 +698,12 @@ class QuickMCP:
         """Where each leaf item's value came from, by its dotted path, in item order:
         read-only, as ``config`` is."""
         return self._config_sources
+
+    @property
+    def config_references(self) -> Mapping[str, str]:
+        """Each reference in the config as written, by its path below its item, in
+        item order: read-only, and empty when the config holds none (CFG-29)."""
+        return self._references.record
 
     @property
     def store_prefix(self) -> str:
