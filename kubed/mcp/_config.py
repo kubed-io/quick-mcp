@@ -2313,10 +2313,7 @@ class _Resolved(NamedTuple):
 
 _NO_CONNECTION = "no connection answers this value's prefix; the prefixes are {}"
 _MIXED = "the members of its union don't agree whether it follows references"
-_INSIDE_SECRET = (
-    "a reference inside a Secret[T] is never followed; write the whole value as one "
-    "reference"
-)
+_COLLECTION_SECRET = "a Secret of a list, tuple, set or dict takes no reference"
 _READ_ONCE_KINDS = frozenset({"read-once secret", "read-once union"})
 
 
@@ -2338,6 +2335,20 @@ def _strings(
             yield (*below, key), item
         else:
             yield from _strings(item, (*below, key))
+
+
+def _secret_of_collection(node: object) -> bool:
+    """Whether ``node``, past a ``None``, is a ``Secret[T]`` whose ``T`` is a list,
+    tuple, set or dict, which takes no reference (CFG-23)."""
+    node = _strip(node)
+    for member in _members(node) or (node,):
+        member = _strip(member)
+        args = typing.get_args(member)
+        if typing.get_origin(member) is Secret and args:
+            inner = _strip(args[0])
+            if _container(typing.get_origin(inner) or inner) is not None:
+                return True
+    return False
 
 
 def _least_length(node: object, metadata: Sequence[Any]) -> int:
@@ -2369,8 +2380,8 @@ def _resolve(
     holds it unread until the server starts (CON-6); any other position takes the
     text, to be validated as if written there. A reference that fails is an error
     line, and its position holds ``None``, whose own errors aren't reported. So does a
-    ``Secret[T]`` holding a reference inside it (CFG-23), with an error line at each
-    one."""
+    ``Secret[T]`` of a collection holding a reference, whole or inside it (CFG-23),
+    with an error line at each one."""
     items = {item.loc: item.path for item in composition.items}
     refs: list[_Ref] = []
     lines: list[str] = []
@@ -2382,7 +2393,7 @@ def _resolve(
             if at.kind in _READ_ONCE_KINDS and _follows(_setting(at.info), at.kind):
                 inside = [
                     f"  {_ref_path((*at.keyed, *below))} "
-                    f"({_source((*at.loc, *below), layers)}): {_INSIDE_SECRET}"
+                    f"({_source((*at.loc, *below), layers)}): {_COLLECTION_SECRET}"
                     for below, text in _strings(at.value)
                     if text.startswith(PREFIXES)
                 ]
@@ -2402,6 +2413,12 @@ def _resolve(
         until_start = resolver.prefix_of(reference) is None
         if at.mixed:
             lines.append(f"  {path} ({source}): {_MIXED}")
+        elif (
+            not until_start
+            and at.kind == "read-once secret"
+            and _secret_of_collection(at.node)
+        ):
+            lines.append(f"  {path} ({source}): {_COLLECTION_SECRET}")
         elif until_start and at.kind != "secret":
             # A Secret[T] is read while the config validates (CON-6).
             reason = _NO_CONNECTION.format(

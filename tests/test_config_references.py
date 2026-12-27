@@ -416,12 +416,15 @@ def test_a_refused_text_masks_the_reference(tmp_path, cfg):
     assert ":pw@" not in error
 
 
-def test_a_reference_inside_a_secret_t_is_refused(cfg):
+def test_a_secret_of_a_collection_takes_no_reference(cfg):
+    reason = "a Secret of a list, tuple, set or dict takes no reference"
     path = cfg("hosts: [a.example.com, file:///run/h]\n")
     assert refused(path) == (
-        "the config did not load:\n"
-        f"  hosts[1] (file {path}): a reference inside a Secret[T] is never followed; "
-        "write the whole value as one reference"
+        f"the config did not load:\n  hosts[1] (file {path}): {reason}"
+    )
+    path = cfg("hosts: env://H\n")
+    assert refused(path, H='["a.example.com"]') == (
+        f"the config did not load:\n  hosts (file {path}): {reason}"
     )
     hosts = load(cfg("hosts: [a.example.com, op://x]\n")).config.hosts
     assert hosts.get_secret_value() == ["a.example.com", "op://x"]
