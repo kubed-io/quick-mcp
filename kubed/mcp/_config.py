@@ -1987,12 +1987,12 @@ def _boot_line(
 
 def _references(refs: Sequence[_Ref]) -> References:
     """The record of ``refs``, with its line, each reference masked as the boot line
-    masks a string (CFG-29), and the connections' prefixes masked the same way."""
+    masks a string (CFG-29)."""
     line = None
     if refs:
         shown = ", ".join(f"{ref.path}={_mask(ref.reference)}" for ref in refs)
         line = f"references: {shown}"
-    return References(refs, line, tuple(str(_mask(p)) for p in PREFIXES))
+    return References(refs, line)
 
 
 def _drop(data: Mapping[str, Any], loc: tuple[str, ...]) -> dict[str, Any]:

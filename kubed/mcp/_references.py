@@ -312,18 +312,14 @@ class _Ref(NamedTuple):
 class References:
     """The record of a load's references (CFG-29): each reference as written, by its
     path, in item order and then position order, and the line the server logs after
-    the boot line, masked, or ``None`` when the config holds none. ``connections`` are
-    the registered prefixes, masked."""
+    the boot line, masked, or ``None`` when the config holds none."""
 
-    def __init__(
-        self, refs: Sequence[_Ref], line: str | None, connections: tuple[str, ...]
-    ) -> None:
+    def __init__(self, refs: Sequence[_Ref], line: str | None) -> None:
         self.refs = tuple(refs)
         self.record: Mapping[str, str] = MappingProxyType(
             {ref.path: ref.reference for ref in self.refs}
         )
         self.line = line
-        self.connections = connections
 
     def check(self) -> list[str]:
         """Read each reference held until the start once, in item order, and give the
@@ -342,14 +338,23 @@ class References:
                     lines.append(f"  {exc}")
         return lines
 
-    def health(self) -> dict[str, Any] | None:
-        """``/health``'s ``config`` (HLT-11): the connections, and how many references
-        whose last read failed each item holds, in item order. ``None`` when the config
-        holds no reference. It reads nothing: each ``Held`` keeps its last outcome."""
-        if not self.refs:
+    def health(
+        self, connections: Sequence[str], registered: bool
+    ) -> dict[str, Any] | None:
+        """``/health``'s ``config`` (HLT-11): every registered prefix in
+        ``connections``, masked, and how many references whose last read failed each
+        item holds, in item order. ``None`` when the config holds no reference and the
+        server has ``registered`` no connection of its own. It reads nothing: each
+        ``Held`` keeps its last outcome."""
+        from ._config import _userinfo_masked
+
+        if not self.refs and not registered:
             return None
         failed: dict[str, int] = {}
         for ref in self.refs:
             if ref.held is not None and ref.held.failed:
                 failed[ref.item] = failed.get(ref.item, 0) + 1
-        return {"connections": list(self.connections), "failed": failed}
+        return {
+            "connections": [_userinfo_masked(p) for p in connections],
+            "failed": failed,
+        }
