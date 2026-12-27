@@ -159,23 +159,23 @@ class Held:
 
     def read(self) -> str:
         """The text, or a ``ConfigError`` worded as the load's error, without its
-        indent (CFG-28)."""
+        indent, the reference masked as the boot line masks a URL (CFG-28)."""
+        from ._config import ConfigError, _userinfo_masked
+
         missing = False
         try:
             text = self._read()
         except _ReadFailed as failed:
-            reason, missing = failed.args[0], failed.missing
+            reason, missing = _userinfo_masked(failed.args[0]), failed.missing
         else:
             try:
                 self._check(text)
             except ValueError as refused:
-                reason = f"{self.reference}: {refused.args[0]}"
+                reason = f"{_userinfo_masked(self.reference)}: {refused.args[0]}"
             else:
                 self.failed = self.missing = False
                 return text
         self.failed, self.missing = True, missing
-        from ._config import ConfigError
-
         raise ConfigError(f"{self.path} ({self.source}): {reason}") from None
 
 

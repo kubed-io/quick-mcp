@@ -44,6 +44,7 @@ class Grid(Config):
     )
     backends: list[Backend] = Field(default_factory=list, env="GRID_BACKENDS")
     keys: dict[str, SecretStr] = Field(default_factory=dict, env="GRID_KEYS")
+    hosts: Secret[list[str]] | None = Field(None, env="GRID_HOSTS")
 
 
 @pytest.fixture
@@ -318,6 +319,42 @@ def test_a_refused_text_is_never_shown(tmp_path, cfg, item):
         f"the config did not load:\n  {item} (file {path}): file://"
     )
     assert "MRK" not in error
+
+
+def test_a_load_error_masks_the_reference(cfg):
+    path = cfg("strong: file://user:pw@host/s\n")
+    error = refused(path)
+    assert (
+        error == f"the config did not load:\n  strong (file {path}): no file ***@host/s"
+    )
+    assert ":pw@" not in error
+
+
+def test_a_refused_text_masks_the_reference(tmp_path, cfg):
+    folder = tmp_path / "user:pw@host"
+    folder.mkdir()
+    (folder / "s").write_text("12345678")
+    strong = load(cfg(f"strong: file://{folder}/s\n")).config.strong
+    (folder / "s").write_text("MRK")
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert "***@host/s: " in str(caught.value)
+    assert ":pw@" not in str(caught.value)
+    (folder / "p").write_text("x")
+    error = refused(cfg(f"port: file://{folder}/p\n"))
+    assert "***@host/p: " in error
+    assert ":pw@" not in error
+
+
+def test_a_reference_inside_a_secret_t_is_refused(cfg):
+    path = cfg("hosts: [a.example.com, file:///run/h]\n")
+    assert refused(path) == (
+        "the config did not load:\n"
+        f"  hosts[1] (file {path}): a reference inside a Secret[T] is never followed; "
+        "write the whole value as one reference"
+    )
+    hosts = load(cfg("hosts: [a.example.com, op://x]\n")).config.hosts
+    assert hosts.get_secret_value() == ["a.example.com", "op://x"]
 
 
 def test_every_failed_reference_is_reported_at_once(cfg):

@@ -722,9 +722,10 @@ def _positions(
     """Each position ``value`` reaches in ``annotation``, as its loc below the field,
     its node and the value there. A union is entered by the members the value's shape
     can take: a mapping by its models and mappings, a list by its other collections,
-    anything else by the rest, which are one position. Models are yielded as one node,
-    to be entered by each one's own fields. Without a value, each position of the
-    annotation is yielded once, and each member is entered.
+    anything else by the rest, which are one position. A mapping or a list that no
+    such member takes reaches the rest, as a ``Secret[list[str]]`` takes a list.
+    Models are yielded as one node, to be entered by each one's own fields. Without a
+    value, each position of the annotation is yielded once, and each member is entered.
     """
     node = _strip(annotation)
     members = _members(node)
@@ -739,13 +740,14 @@ def _positions(
         if shape is None:
             walked = []
         else:
-            ends = ()
             walked = [
                 m
                 for m in walked
                 if ("object" if _is_model(m) else _container(typing.get_origin(m) or m))
                 == shape
             ]
+            if walked:
+                ends = ()
     if ends:
         whole = len(ends) == len(members)
         yield below, node if whole else typing.Union[ends], value  # noqa: UP007
@@ -2309,15 +2311,44 @@ class _Resolved(NamedTuple):
 
 _NO_CONNECTION = "no connection answers this value's prefix; the prefixes are {}"
 _MIXED = "the members of its union don't agree whether it follows references"
+_INSIDE_SECRET = (
+    "a reference inside a Secret[T] is never followed; write the whole value as one "
+    "reference"
+)
+_READ_ONCE_KINDS = frozenset({"read-once secret", "read-once union"})
+
+
+def _strings(
+    value: Any, below: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], str]]:
+    """Each string inside a collection, at any depth, with its loc below it: a
+    mapping's values and a list's, tuple's or set's items."""
+    if isinstance(value, Mapping):
+        items: Iterable[tuple[int | str, Any]] = value.items()
+    elif isinstance(value, (list, tuple, AbstractSet)) and not isinstance(
+        value, _Marker
+    ):
+        items = enumerate(value)
+    else:
+        return
+    for key, item in items:
+        if isinstance(item, str):
+            yield (*below, key), item
+        else:
+            yield from _strings(item, (*below, key))
 
 
 def _resolve(
-    composition: _Composition, data: dict[str, Any], resolver: Resolver
+    composition: _Composition,
+    data: dict[str, Any],
+    resolver: Resolver,
+    layers: Sequence[_Layer],
 ) -> _Resolved:
     """Read each marker the merge left (CFG-26, CFG-27). A secret that reads again
     holds a ``_Referenced*``; any other position takes the text, to be validated as if
     written there. A reference that fails is an error line, and its position holds
-    ``None``, whose own errors aren't reported."""
+    ``None``, whose own errors aren't reported. So does a ``Secret[T]`` holding a
+    reference inside it (CFG-23), with an error line at each one."""
     items = {item.loc: item.path for item in composition.items}
     refs: list[_Ref] = []
     lines: list[str] = []
@@ -2326,6 +2357,17 @@ def _resolve(
     read: set[tuple[int | str, ...]] = set()
     for at in list(_model_positions(composition.model, data)):
         if not isinstance(at.value, _Marker):
+            if at.kind in _READ_ONCE_KINDS and _follows(_setting(at.info), at.kind):
+                inside = [
+                    f"  {_ref_path((*at.keyed, *below))} "
+                    f"({_source((*at.loc, *below), layers)}): {_INSIDE_SECRET}"
+                    for below, text in _strings(at.value)
+                    if text.startswith(PREFIXES)
+                ]
+                if inside:
+                    lines += inside
+                    failed.add(at.pattern)
+                    data = _with(data, at.loc, None)
             continue
         loc, info = at.loc, at.info
         path, (reference, source) = _ref_path(at.keyed), at.value
@@ -2338,7 +2380,9 @@ def _resolve(
         if at.mixed:
             lines.append(f"  {path} ({source}): {_MIXED}")
         elif resolver.prefix_of(reference) is None:
-            reason = _NO_CONNECTION.format(", ".join(resolver.prefixes))
+            reason = _NO_CONNECTION.format(
+                ", ".join(_userinfo_masked(p) for p in resolver.prefixes)
+            )
             lines.append(f"  {path} ({source}): {reason}")
         elif at.kind in _REREAD_KINDS:
             as_bytes, check = _secret_check(
@@ -2361,7 +2405,7 @@ def _resolve(
             try:
                 value = resolver.reader(reference)()
             except _ReadFailed as exc:
-                lines.append(f"  {path} ({source}): {exc.args[0]}")
+                lines.append(f"  {path} ({source}): {_userinfo_masked(exc.args[0])}")
             else:
                 filled[at.pattern] = (path, reference, source)
                 read.add(at.keyed)
@@ -2438,7 +2482,10 @@ def _validate(
             at = next((at for at in resolved.filled if _under(loc, at)), None)
             if at is not None:
                 path, reference, source = resolved.filled[at]
-                lines.append(f"  {path} ({source}): {reference}: {_message(error)}")
+                lines.append(
+                    f"  {path} ({source}): {_userinfo_masked(reference)}: "
+                    f"{_message(error)}"
+                )
                 continue
         lines.append(
             f"  {_path(loc, composition.model)} ({_source(loc, layers)}): "
@@ -2566,7 +2613,7 @@ def _load(
     resolved: _Resolved | None = None
     if values is None:
         assert environ is not None
-        resolved = _resolve(composition, data, Resolver(environ, Path.cwd()))
+        resolved = _resolve(composition, data, Resolver(environ, Path.cwd()), layers)
         data = resolved.data
         lines += resolved.lines
     # Built outside an ``except``, so no original error is on a chain.
