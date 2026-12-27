@@ -162,6 +162,7 @@ def test_a_command_that_never_serves_isnt_asked(vault, capsys):
     for command in ("check", "x"):
         assert c([command], {"VAULTED_TOKEN": "op://v/t"}) == 0
     assert vault.BUILT == [] and vault.READS == []
+    assert capsys.readouterr().out.endswith("references: vaulted.token=***\n")
 
 
 def test_refused_exits_with_its_code(capsys, logs_kept):

@@ -687,7 +687,8 @@ async def test_the_start_reads_each_held_reference_once(cfg, vault):
     )
 
 
-async def test_the_start_fails_with_every_error(cfg, vault):
+async def test_the_start_fails_with_every_error(cfg, vault, caplog):
+    caplog.set_level(logging.INFO, logger="kubed.mcp.config")
     vault.ANSWERS["op://v/t"] = LookupError("MARK")
     sees = Sees()
     path = cfg("token: op://v/t\nbackends: [{url: u, password: abc://x}]\n")
@@ -700,6 +701,7 @@ async def test_the_start_fails_with_every_error(cfg, vault):
     )
     assert sees.seen == []
     assert "MARK" not in str(error) and "abc" not in str(error)
+    assert "abc" not in caplog.text  # no references line before the check (APP-5)
 
 
 async def test_a_missing_optional_reference_doesnt_stop_the_start(cfg, vault):

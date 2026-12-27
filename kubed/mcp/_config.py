@@ -1987,12 +1987,19 @@ def _boot_line(
 
 def _references(refs: Sequence[_Ref]) -> References:
     """The record of ``refs``, with its line, each reference masked as the boot line
-    masks a string (CFG-29)."""
-    line = None
-    if refs:
-        shown = ", ".join(f"{ref.path}={_mask(ref.reference)}" for ref in refs)
-        line = f"references: {shown}"
-    return References(refs, line)
+    masks a string (CFG-29), and the line for a command that never serves, where one
+    held until the start is ``***``: until a connection answers it, it may be a
+    password that starts with a scheme (CON-6)."""
+    if not refs:
+        return References(refs, None, None)
+    shown = [f"{ref.path}={_mask(ref.reference)}" for ref in refs]
+    unchecked = [
+        f"{ref.path}=***" if ref.held_until_start else each
+        for ref, each in zip(refs, shown, strict=True)
+    ]
+    return References(
+        refs, "references: " + ", ".join(shown), "references: " + ", ".join(unchecked)
+    )
 
 
 def _drop(data: Mapping[str, Any], loc: tuple[str, ...]) -> dict[str, Any]:

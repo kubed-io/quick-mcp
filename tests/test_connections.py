@@ -153,9 +153,10 @@ async def _served(mcp: QuickMCP) -> tuple[list[str], list[str], list[str]]:
 async def test_a_connection_serves_nothing():
     bare = await _served(server())
     mcp = server()
-    mcp.add_connection("op://", settings={"token": "t"})
+    added = mcp.add_connection("op://", settings={"token": "MARK"})
     mcp.add_connection("https://flows.example.com/", settings="f")
     assert await _served(mcp) == bare
+    assert "MARK" not in repr(added)  # nor its repr, which a provider may log
 
 
 # -- providers and reads

@@ -311,15 +311,20 @@ class _Ref(NamedTuple):
 
 class References:
     """The record of a load's references (CFG-29): each reference as written, by its
-    path, in item order and then position order, and the line the server logs after
-    the boot line, masked, or ``None`` when the config holds none."""
+    path, in item order and then position order, and the line the server logs once
+    the start has checked them, masked, or ``None`` when the config holds none.
+    ``unchecked_line`` is that line with each reference held until the start as
+    ``***``, for a command that never serves (CLI-4)."""
 
-    def __init__(self, refs: Sequence[_Ref], line: str | None) -> None:
+    def __init__(
+        self, refs: Sequence[_Ref], line: str | None, unchecked_line: str | None
+    ) -> None:
         self.refs = tuple(refs)
         self.record: Mapping[str, str] = MappingProxyType(
             {ref.path: ref.reference for ref in self.refs}
         )
         self.line = line
+        self.unchecked_line = unchecked_line
 
     def check(self) -> list[str]:
         """Read each reference held until the start once, in item order, and give the

@@ -31,7 +31,8 @@ class Connection:
     that carries its settings and answers no value (CON-4)."""
 
     prefix: str
-    settings: Any
+    # Out of the repr: the settings may hold a token, and a provider may log this.
+    settings: Any = dataclasses.field(repr=False)
     provider: str | None = None
 
 

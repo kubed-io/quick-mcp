@@ -172,11 +172,11 @@ def _with_teardown(
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
-    On every entry: ``on_enter`` runs, the boot line is logged, then the references
-    line when the config holds a reference (CFG-29). ``check`` then reads each
-    reference held until the start in a worker thread, and the error lines it gives
-    fail the boot in one ``ConfigError`` before any component starts (CON-6); else
-    ``on_checked`` runs. Then each component starts in order, the server's
+    On every entry: ``on_enter`` runs and the boot line is logged. ``check`` then reads
+    each reference held until the start in a worker thread, and the error lines it
+    gives fail the boot in one ``ConfigError`` before any component starts (CON-6);
+    else the references line is logged when the config holds a reference (CFG-29),
+    and ``on_checked`` runs. Then each component starts in order, the server's
     ``lifespan`` runs, the started components stop in reverse, and the container is
     torn down last. ``on_started`` runs once every start has returned, and
     ``on_stopped`` before the stops, also when the server's ``lifespan`` raised. A
@@ -189,13 +189,15 @@ def _with_teardown(
         try:
             on_enter()
             _BOOT.info("%s", boot_line)
-            if references_line is not None:
-                _BOOT.info("%s", references_line)
             lines = await anyio.to_thread.run_sync(check)
             if lines:
                 raise ConfigError(
                     "the config's references did not resolve:\n" + "\n".join(lines)
                 )
+            # After the check: until a connection answers it, a held reference may be
+            # a password that starts with a scheme (CON-6).
+            if references_line is not None:
+                _BOOT.info("%s", references_line)
             on_checked()
             started = await _start_all(parts)
             on_started()
