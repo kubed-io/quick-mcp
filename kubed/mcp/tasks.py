@@ -446,9 +446,12 @@ async def heartbeat(
     beat = Beat(report, wake)
 
     async def loop() -> None:
-        while True:
+        # Not asyncio.wait_for: on 3.11 it drops a cancel that lands as its
+        # wait ends (#278).
+        while not closed:
             try:
-                await asyncio.wait_for(wake.wait(), every)
+                async with asyncio.timeout(every):
+                    await wake.wait()
             except TimeoutError:
                 await report(None)
             else:
