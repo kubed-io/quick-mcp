@@ -196,6 +196,7 @@ class _Referenced(Config):
 
 def test_health_counts_failed_reads_by_item(tmp_path) -> None:  # HLT-11
     (tmp_path / "token").write_text("t")
+    (tmp_path / "a").write_text(" \n")  # blank counts as missing (CFG-28)
     file = tmp_path / "config.yaml"
     file.write_text(
         f"token: file://{tmp_path}/token\n"

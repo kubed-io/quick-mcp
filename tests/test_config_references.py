@@ -548,15 +548,23 @@ def test_a_missing_optional_reference_lets_the_load_go_on(
         held.get_secret_value()
 
 
-def test_a_blank_optional_reference_still_stops_the_load(tmp_path, cfg):
-    (tmp_path / "blank").write_text(" \n")
-    config_file = cfg(f"maybe:\n  token: file://{tmp_path}/blank\n")
+def test_a_blank_optional_reference_counts_as_missing(tmp_path, cfg):
+    token = tmp_path / "token"
+    token.write_text(" \n")
+    config_file = cfg(f"maybe:\n  token: file://{token}\n")
+    environ = {"CONFIG_FILE": str(config_file)}
+    held = load_config(sections=[Maybe], environ=environ).config.maybe.token
     with pytest.raises(ConfigError) as caught:
-        load_config(sections=[Maybe], environ={"CONFIG_FILE": str(config_file)})
+        held.get_secret_value()
     assert str(caught.value) == (
-        "the config did not load:\n"
-        f"  maybe.token (file {config_file}): blank text in file {tmp_path}/blank"
+        f"maybe.token (file {config_file}): blank text in file {token}"
     )
+    token.write_text("now")
+    assert held.get_secret_value() == "now"
+    token.write_text("")  # emptied while the server runs, then the restart's load
+    held = load_config(sections=[Maybe], environ=environ).config.maybe.token
+    with pytest.raises(ConfigError):
+        held.get_secret_value()
 
 
 # -- the record and the references line (CFG-29)
@@ -701,6 +709,11 @@ async def test_a_missing_optional_reference_doesnt_stop_the_start(cfg, vault):
     async with Client(mcp.server):
         pass
     assert mcp.config_references == {"maybe.token": "op://v/m"}
+    vault.ANSWERS["op://v/m"] = "  "  # blank text counts as nothing found (CFG-28)
+    async with Client(mcp.server):
+        pass
+    with pytest.raises(ConfigError):
+        mcp.config.maybe.token.get_secret_value()
     vault.ANSWERS["op://v/m"] = PermissionError("MARK")
     error = await _start_error(mcp)
     assert str(error).endswith(

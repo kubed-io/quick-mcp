@@ -42,8 +42,8 @@ _SERIALIZER_CODE = getattr(
 
 class _ReadFailed(Exception):
     """A read that failed. ``args[0]`` is the reason, naming the reference's rest and
-    never the text. ``missing`` is false when it found text, but blank, which a
-    reference that may be missing doesn't excuse (CFG-28)."""
+    never the text. ``missing`` says it found nothing, or blank text, which a
+    reference that may be missing excuses (CFG-28)."""
 
     def __init__(self, reason: str, *, missing: bool = True) -> None:
         super().__init__(reason)
@@ -95,7 +95,7 @@ class _File:
         except UnicodeDecodeError:
             raise _ReadFailed(f"no UTF-8 text in file {self._rest}") from None
         if not text:
-            raise _ReadFailed(f"blank text in file {self._rest}", missing=False)
+            raise _ReadFailed(f"blank text in file {self._rest}")
         self._stamp, self._text = stamp, text
         return text
 

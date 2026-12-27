@@ -183,7 +183,7 @@ class Connections:
                 f"the provider {name!r} raised {type(exc).__name__}", missing=False
             ) from None
         if not text.strip():
-            raise _ReadFailed("blank text", missing=False)
+            raise _ReadFailed("blank text")
         return text
 
     def _provider(self, name: str) -> ConnectionProvider:
