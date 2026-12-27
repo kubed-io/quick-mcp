@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -10,9 +11,11 @@ from typing import Annotated, Literal
 import pytest
 from pydantic import BaseModel, ConfigDict, Secret, SecretBytes, SecretStr
 from pydantic import Field as PydanticField
+from test_connections import Vault
 
-from kubed.mcp import ConfigError, TelemetrySettings, load_config
+from kubed.mcp import Component, ConfigError, TelemetrySettings, load_config
 from kubed.mcp._config import Config, Field, config
+from kubed.mcp._connections import PROVIDERS
 
 pytestmark = pytest.mark.unit
 
@@ -164,16 +167,23 @@ def test_another_prefix_is_held_at_load(cfg, where, line, secret):
     assert len(held) == 0
 
 
+class OffLoop(Vault):
+    """test_connections' ``Vault``, which fails a read made on an event loop (CON-6)."""
+
+    def read(self, connection, url: str) -> str:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return super().read(connection, url)
+        raise AssertionError("read on the event loop")
+
+
 @pytest.fixture
 def vault():
-    """The ``vault`` provider of test_connections, in the group."""
-    from test_connections import Vault
-
-    from kubed.mcp._connections import PROVIDERS
-
+    """``OffLoop`` as ``vault``, in the group."""
     for kept in (Vault.ANSWERS, Vault.BUILT, Vault.READS):
         kept.clear()
-    with PROVIDERS.add("vault", Vault):
+    with PROVIDERS.add("vault", OffLoop):
         yield Vault
 
 
@@ -610,3 +620,86 @@ async def test_no_reference_no_line(caplog):
     assert loaded.references == {}
     await _serve_once(loaded)
     assert len(_config_lines(caplog)) == 1
+
+
+# --- The check at start (CON-6) ---------------------------------------------------
+
+
+class Sees(Component):
+    """Records how many reads the provider had made when it started."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    async def start(self, section) -> None:
+        self.seen.append(len(Vault.READS))
+
+
+def _serving(path: Path, *components: Component):
+    from kubed.mcp import QuickMCP
+
+    loaded = load_config(
+        sections=[Grid, Maybe],
+        components=components,
+        environ={"CONFIG_FILE": str(path)},
+    )
+    mcp = QuickMCP("t", loaded=loaded)
+    mcp.add_connection("op://", settings=None, provider="vault")
+    return mcp
+
+
+async def _start_error(mcp) -> ConfigError:
+    from fastmcp import Client
+
+    with pytest.raises(RuntimeError) as caught:  # the client's "failed to connect"
+        async with Client(mcp.server):
+            pass
+    assert isinstance(caught.value.__cause__, ConfigError)
+    return caught.value.__cause__
+
+
+async def test_the_start_reads_each_held_reference_once(cfg, vault):
+    from fastmcp import Client
+
+    vault.ANSWERS.update({"op://v/t": "t", "op://v/p": "p"})
+    sees = Sees()
+    path = cfg("token: op://v/t\nbackends: [{url: u, password: op://v/p}]\n")
+    mcp = _serving(path, sees)
+    async with Client(mcp.server):
+        with pytest.raises(RuntimeError) as caught:  # CON-3
+            mcp.add_connection("x://", settings=None)
+    assert [url for _, url in vault.READS] == ["op://v/t", "op://v/p"]
+    assert sees.seen == [2]
+    assert str(caught.value) == (
+        "connections are fixed once the server has started: call "
+        "mcp.add_connection before run()"
+    )
+
+
+async def test_the_start_fails_with_every_error(cfg, vault):
+    vault.ANSWERS["op://v/t"] = LookupError("MARK")
+    sees = Sees()
+    path = cfg("token: op://v/t\nbackends: [{url: u, password: abc://x}]\n")
+    error = await _start_error(_serving(path, sees))
+    assert str(error) == (
+        "the config's references did not resolve:\n"
+        f"  token (file {path}): op://v/t: nothing found\n"
+        f"  backends[0].password (file {path}): no connection answers this value's "
+        "prefix; the prefixes are env://, file://, op://"
+    )
+    assert sees.seen == []
+    assert "MARK" not in str(error) and "abc" not in str(error)
+
+
+async def test_a_missing_optional_reference_doesnt_stop_the_start(cfg, vault):
+    from fastmcp import Client
+
+    mcp = _serving(cfg("maybe: {token: op://v/m}\n"))
+    async with Client(mcp.server):
+        pass
+    assert mcp.config_references == {"maybe.token": "op://v/m"}
+    vault.ANSWERS["op://v/m"] = PermissionError("MARK")
+    error = await _start_error(mcp)
+    assert str(error).endswith(
+        ": op://v/m: the provider 'vault' raised PermissionError"
+    )

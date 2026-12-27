@@ -2414,6 +2414,7 @@ def _resolve(
             held = Held(
                 reference, path, item, source, resolver.reader(reference), check
             )
+            held.optional = _setting(info) == "optional"
             if until_start:
                 # Read when the server starts (CON-6); while the load validates,
                 # len() gives the least length the type admits, reading nothing.
@@ -2424,7 +2425,7 @@ def _resolve(
                 except ConfigError as exc:
                     # One that may be missing holds its reference, to read later
                     # (CFG-28).
-                    if not (held.missing and _setting(info) == "optional"):
+                    if not (held.missing and held.optional):
                         lines.append(f"  {exc}")
                         held = None
             if held is not None:

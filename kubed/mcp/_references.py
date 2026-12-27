@@ -183,6 +183,8 @@ class Held:
         self.source = source
         self.failed = False
         self.missing = False
+        # Whether the item says its reference may be missing (CFG-28).
+        self.optional = False
         # While the load validates, what len() gives a reference held until the
         # start, unread: the least length its type admits (CON-6); else None.
         self.while_loading: int | None = None
@@ -322,6 +324,23 @@ class References:
         )
         self.line = line
         self.connections = connections
+
+    def check(self) -> list[str]:
+        """Read each reference held until the start once, in item order, and give the
+        error line of each that fails; one that may be missing and finds nothing gives
+        none (CON-6, CFG-28). It reads, so it runs off the event loop."""
+        from ._config import ConfigError
+
+        lines: list[str] = []
+        for ref in self.refs:
+            if not ref.held_until_start or ref.held is None:
+                continue
+            try:
+                ref.held.read()
+            except ConfigError as exc:
+                if not (ref.held.missing and ref.held.optional):
+                    lines.append(f"  {exc}")
+        return lines
 
     def health(self) -> dict[str, Any] | None:
         """``/health``'s ``config`` (HLT-11): the connections, and how many references

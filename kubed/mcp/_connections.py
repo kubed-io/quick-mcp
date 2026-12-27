@@ -69,6 +69,8 @@ class Connections:
         }
         # Whether the server has added one of its own (HLT-11).
         self._registered = False
+        # Set once the start has checked the references (CON-3).
+        self._fixed = False
         # Each provider built, by name, and the lock its first build holds (ENT-14).
         self._built: dict[str, ConnectionProvider] = {}
         self._building: dict[str, threading.Lock] = {}
@@ -80,6 +82,11 @@ class Connections:
         added."""
         return tuple(c.prefix for c in self._by_form.values())
 
+    def _fix(self) -> None:
+        """Refuse every connection added from now on: the start has checked the
+        references against these (CON-3)."""
+        self._fixed = True
+
     def find(self, url: str) -> Connection | None:
         """The connection with the longest prefix ``url`` starts with, or ``None``."""
         form = _form(url)
@@ -89,6 +96,11 @@ class Connections:
     def _add(self, prefix: str, settings: Any, provider: str | None) -> Connection:
         """Registers a connection, or refuses it with nothing registered (CON-2,
         CON-3)."""
+        if self._fixed:
+            raise RuntimeError(
+                "connections are fixed once the server has started: call "
+                "mcp.add_connection before run()"
+            )
         shown = _userinfo_masked(prefix)
         form = _form(prefix)
         if SCHEME.match(prefix) is None:

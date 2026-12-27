@@ -26,6 +26,7 @@ from collections.abc import (
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
+import anyio.to_thread
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.middleware import Middleware
@@ -39,7 +40,7 @@ from ._builtins import (
     StoreSettings,
     _builtin_components,
 )
-from ._config import Config, LoadedConfig, Source, _Top, load_config
+from ._config import Config, ConfigError, LoadedConfig, Source, _Top, load_config
 from ._connections import Connection, Connections
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
@@ -166,16 +167,21 @@ def _with_teardown(
     on_enter: Callable[[], None],
     on_started: Callable[[], None] = lambda: None,
     on_stopped: Callable[[], None] = lambda: None,
+    check: Callable[[], list[str]] = list,
+    on_checked: Callable[[], None] = lambda: None,
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
     On every entry: ``on_enter`` runs, the boot line is logged, then the references
-    line when the config holds a reference (CFG-29), each component starts
-    in order, the server's ``lifespan`` runs, the started components stop in reverse,
-    and the container is torn down last. ``on_started`` runs once every start has
-    returned, and ``on_stopped`` before the stops, also when the server's ``lifespan``
-    raised. A start that raises stops those already started, tears the container down
-    and fails the boot with its error.
+    line when the config holds a reference (CFG-29). ``check`` then reads each
+    reference held until the start in a worker thread, and the error lines it gives
+    fail the boot in one ``ConfigError`` before any component starts (CON-6); else
+    ``on_checked`` runs. Then each component starts in order, the server's
+    ``lifespan`` runs, the started components stop in reverse, and the container is
+    torn down last. ``on_started`` runs once every start has returned, and
+    ``on_stopped`` before the stops, also when the server's ``lifespan`` raised. A
+    start that raises stops those already started, tears the container down and fails
+    the boot with its error.
     """
 
     @asynccontextmanager
@@ -185,6 +191,12 @@ def _with_teardown(
             _BOOT.info("%s", boot_line)
             if references_line is not None:
                 _BOOT.info("%s", references_line)
+            lines = await anyio.to_thread.run_sync(check)
+            if lines:
+                raise ConfigError(
+                    "the config's references did not resolve:\n" + "\n".join(lines)
+                )
+            on_checked()
             started = await _start_all(parts)
             on_started()
             try:
@@ -481,6 +493,8 @@ class QuickMCP:
                 on_enter=self._serving_starts,
                 on_started=self._started,
                 on_stopped=self._stopped,
+                check=loaded_config.references.check,
+                on_checked=lambda: self._connections._fix(),
             ),
             **fastmcp_options,
         )
