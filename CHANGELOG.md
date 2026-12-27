@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A `Connections.read` rule also judges the real path of the file a `file://` URL opens, and a FIFO or device is refused.
+
 ## [0.18.1] - 2026-12-27
 
 ### Fixed

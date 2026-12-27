@@ -431,6 +431,224 @@ def test_a_file_read_keeps_the_loads_reasons(tmp_path, monkeypatch, name, data, 
     assert str(caught.value) == f"file://{name}: {reason}"
 
 
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """``denied/f``, ``ok/dir/f``, ``ok/f`` and a ``link`` the test points, under the
+    working directory of a server's load; and that server's read."""
+    for name, text in [("denied/f", "DENIED"), ("ok/dir/f", "ok"), ("ok/f", "ok")]:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    return tmp_path, _server_in(tmp_path, monkeypatch).connections.read
+
+
+def _not_under(root: Path):
+    """A rule refusing a URL under ``root``, and the list of every URL it is given."""
+    seen: list[str] = []
+    prefix = f"file://{root.resolve()}/"
+
+    def rule(url: str) -> str | None:
+        seen.append(url)
+        return "outside the workspace" if url.startswith(prefix) else None
+
+    return rule, seen
+
+
+def _only_under(root: Path):
+    """A rule refusing a URL not under ``root``, and the list of every URL it is given."""
+    seen: list[str] = []
+    prefix = f"file://{root.resolve()}/"
+
+    def rule(url: str) -> str | None:
+        seen.append(url)
+        return None if url.startswith(prefix) else "outside the workspace"
+
+    return rule, seen
+
+
+def _after(monkeypatch, name: str, when: Path, then) -> None:
+    """``os.<name>`` calls ``then()`` after the real call on ``when`` returns."""
+    real = getattr(os, name) if name != "realpath" else os.path.realpath
+
+    def wrapped(path, *args, **kwargs):
+        result = real(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(when):
+            then()
+        return result
+
+    if name == "realpath":
+        monkeypatch.setattr(os.path, "realpath", wrapped)
+    else:
+        monkeypatch.setattr(os, name, wrapped)
+
+
+def _without_proc(monkeypatch) -> None:
+    """A system whose open file can't name its path through ``/proc``."""
+    real = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if os.fspath(path).startswith("/proc/self/fd/"):
+            raise FileNotFoundError(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+
+@linux
+def test_the_rule_sees_the_url_then_the_real_path(tree):
+    tmp, read = tree
+    (tmp / "link").symlink_to(tmp / "ok/f")
+    rule, seen = _not_under(tmp / "denied")
+    assert read(f"file://{tmp}/link", rule=rule) == "ok"
+    assert seen == [f"file://{tmp}/link", f"file://{(tmp / 'ok/f').resolve()}"]
+
+
+@linux
+def test_dot_dot_is_judged_by_the_real_path(tree):
+    tmp, read = tree
+    rule, _ = _only_under(tmp / "ok")
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{tmp}/ok/../denied/f", rule=rule)
+    assert str(caught.value) == (
+        f"file://{tmp}/ok/../denied/f: refused: outside the workspace"
+    )
+
+
+@linux
+def test_a_url_the_rule_refuses_is_never_opened(tree, monkeypatch):
+    tmp, read = tree
+    opened: list[str] = []
+    real = os.open
+
+    def recording(path, *args, **kwargs):
+        opened.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording)
+    rule, _ = _not_under(tmp / "denied")
+    with pytest.raises(ConfigError):
+        read(f"file://{tmp}/denied/f", rule=rule)
+    assert not [path for path in opened if path.endswith("denied/f")]
+    assert read(f"file://{tmp}/ok/f", rule=rule) == "ok"
+    assert [path for path in opened if path.endswith("ok/f")]
+
+
+@linux
+def test_two_swaps_after_the_open_are_refused(tree, monkeypatch):
+    tmp, read = tree
+    link = tmp / "link"
+    link.symlink_to(tmp / "denied/f")
+
+    def repoint():
+        link.unlink()
+        link.symlink_to(tmp / "ok/dir/f")
+
+    def swap_the_folder():
+        (tmp / "ok/dir").rename(tmp / "ok/away")
+        (tmp / "ok/dir").symlink_to(tmp / "denied")
+
+    _after(monkeypatch, "open", link, repoint)
+    _after(monkeypatch, "realpath", link, swap_the_folder)
+    rule, _ = _not_under(tmp / "denied")
+    before = _fds()
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{link}", rule=rule)
+    message = str(caught.value)
+    assert message == f"file://{link}: refused: outside the workspace"
+    assert "DENIED" not in message
+    assert str(tmp / "denied") not in message
+    assert _fds() == before
+
+
+@linux
+def test_a_file_deleted_after_the_open_is_refused(tree, monkeypatch):
+    tmp, read = tree
+    _after(monkeypatch, "open", tmp / "ok/f", (tmp / "ok/f").unlink)
+    rule, _ = _not_under(tmp / "denied")
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{tmp}/ok/f", rule=rule)
+    assert str(caught.value) == (
+        f"file://{tmp}/ok/f: the file changed while it was opened"
+    )
+
+
+@linux
+def test_the_rule_raising_on_the_real_path_fails_closed(tree):
+    tmp, read = tree
+    (tmp / "link").symlink_to(tmp / "ok/f")
+    under_ok = f"file://{(tmp / 'ok').resolve()}/"
+
+    def rule(url: str) -> str | None:
+        if url.startswith(under_ok):
+            raise RuntimeError("MARK")
+        return None
+
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{tmp}/link", rule=rule)
+    message = str(caught.value)
+    assert message == f"file://{tmp}/link: the rule raised RuntimeError"
+    assert "MARK" not in message
+
+
+@linux
+def test_without_proc_the_path_is_checked_again(tree, monkeypatch):
+    import fcntl
+
+    tmp, read = tree
+    link = tmp / "link"
+    _without_proc(monkeypatch)
+    monkeypatch.delattr(fcntl, "F_GETPATH", raising=False)
+    link.symlink_to(tmp / "ok/f")
+    rule, seen = _not_under(tmp / "denied")
+    assert read(f"file://{link}", rule=rule) == "ok"
+    assert seen[1] == f"file://{(tmp / 'ok/f').resolve()}"
+
+    link.unlink()
+    link.symlink_to(tmp / "denied/f")
+
+    def repoint():
+        link.unlink()
+        link.symlink_to(tmp / "ok/f")
+
+    _after(monkeypatch, "open", link, repoint)
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{link}", rule=rule)
+    assert str(caught.value) == (f"file://{link}: the file changed while it was opened")
+
+
+@linux
+def test_f_getpath_names_the_file(tree, monkeypatch):
+    import fcntl
+
+    tmp, read = tree
+    (tmp / "link").symlink_to(tmp / "ok/f")
+    named = os.fsencode(tmp / "ok/dir/f")
+    real = fcntl.fcntl
+    _without_proc(monkeypatch)
+    monkeypatch.setattr(fcntl, "F_GETPATH", 50, raising=False)
+
+    def macos(fd, cmd, arg=0):
+        if cmd == 50:
+            return named.ljust(len(arg), b"\0")
+        return real(fd, cmd, arg)
+
+    monkeypatch.setattr(fcntl, "fcntl", macos)
+    rule, seen = _not_under(tmp / "denied")
+    assert read(f"file://{tmp}/link", rule=rule) == "ok"
+    assert seen[1] == f"file://{tmp}/ok/dir/f"
+
+    def failing(fd, cmd, arg=0):
+        if cmd == 50:
+            raise OSError("no path")
+        return real(fd, cmd, arg)
+
+    monkeypatch.setattr(fcntl, "fcntl", failing)
+    with pytest.raises(ConfigError) as caught:
+        read(f"file://{tmp}/link", rule=rule)
+    assert str(caught.value) == (
+        f"file://{tmp}/link: the file changed while it was opened"
+    )
+
+
 def test_the_url_is_masked():
     with pytest.raises(ConfigError) as caught:
         server().connections.read("https://user:pw@nowhere.example.com/x", rule=None)
