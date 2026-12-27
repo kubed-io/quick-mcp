@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Secret, SecretBytes, SecretStr
@@ -181,6 +181,98 @@ def test_a_reference_deep_in_a_list(tmp_path, cfg):
         f"  backends[0].password (file {path}): no file {tmp_path}/missing\n"
         f"  keys.github (file {path}): no env var NOPE"
     )
+
+
+class Dav(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["dav"]
+    password: SecretStr
+
+
+class Bucket(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["bucket"]
+    password: SecretStr | None = None
+
+
+class Ftp(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["ftp"]
+    password: str = ""
+
+
+@config()
+class Stores(Config):
+    model_config = ConfigDict(populate_by_name=True)
+    stores: list[Annotated[Dav | Bucket, PydanticField(discriminator="kind")]] = Field(
+        default_factory=list
+    )
+    either: list[SecretStr] | SecretStr | None = None
+    mixed: list[Annotated[Dav | Ftp, PydanticField(discriminator="kind")]] = Field(
+        default_factory=list
+    )
+    api_token: SecretStr | None = Field(None, validation_alias="api-token")
+
+
+def _stores(path: Path, **environ: str):
+    return load_config(sections=[Stores], environ={"CONFIG_FILE": str(path), **environ})
+
+
+def test_each_model_of_a_union_follows_references(cfg):
+    path = cfg(
+        "stores: [{kind: dav, password: env://A}, {kind: bucket, password: env://B}]\n"
+        "either: [env://A, plain]\n"
+    )
+    loaded = _stores(path, A="a", B="b")
+    assert [s.password.get_secret_value() for s in loaded.config.stores] == ["a", "b"]
+    assert [t.get_secret_value() for t in loaded.config.either] == ["a", "plain"]
+    assert (
+        _stores(cfg("either: env://B\n"), B="b").config.either.get_secret_value() == "b"
+    )
+    path = cfg("stores: [{kind: bucket, password: abc://x}]\neither: abc://x\n")
+    with pytest.raises(ConfigError) as caught:
+        _stores(path)
+    assert str(caught.value) == (
+        "the config did not load:\n"
+        f"  stores[0].password (file {path}): {NO_CONNECTION}\n"
+        f"  either (file {path}): {NO_CONNECTION}"
+    )
+
+
+def test_a_reference_where_a_unions_models_disagree_is_refused(cfg):
+    path = cfg("mixed: [{kind: ftp, password: env://A}]\n")
+    with pytest.raises(ConfigError) as caught:
+        _stores(path, A="a")
+    assert str(caught.value) == (
+        "the config did not load:\n  mixed[0].password (file "
+        f"{path}): the members of its union don't agree whether it follows references"
+    )
+    loaded = _stores(cfg("mixed: [{kind: ftp, password: plain}]\n"))
+    assert loaded.config.mixed[0].password == "plain"
+
+
+def test_a_reference_in_a_union_of_models_is_refused_in_code():
+    given = {"stores": [Dav(kind="dav", password="env://A")]}
+    with pytest.raises(ConfigError) as caught:
+        load_config(sections=[Stores], config=given)
+    assert str(caught.value) == (
+        f"the config did not load:\n  stores[0].password (code): {IN_CODE}"
+    )
+
+    @config("dflt")
+    class Dflt(Config):
+        stores: list[Dav | Bucket] = Field(
+            [Bucket(kind="bucket", password="file:///x")]
+        )
+
+    with pytest.raises(TypeError, match=r"^dflt\.stores\[0\]\.password: a default"):
+        load_config(sections=[Dflt], environ={})
+
+
+def test_a_field_written_by_its_name_is_recorded_by_its_key(cfg):
+    loaded = _stores(cfg("api_token: env://A\n"), A="a")
+    assert loaded.config.api_token.get_secret_value() == "a"
+    assert loaded.references == {"api-token": "env://A"}
 
 
 @pytest.mark.parametrize("trouble", ["not UTF-8", "a directory", "unreadable"])

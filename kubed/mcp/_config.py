@@ -667,27 +667,37 @@ def _container(origin: object) -> Literal["object", "array"] | None:
     return None
 
 
+def _is_model(node: object) -> bool:
+    origin = typing.get_origin(node) or node
+    return isinstance(origin, type) and issubclass(origin, BaseModel)
+
+
+def _walks(node: object) -> bool:
+    """Whether the walk goes into ``node``, a model or a collection, rather than
+    stopping at it as a position."""
+    return _is_model(node) or _container(typing.get_origin(node) or node) is not None
+
+
 def _ref_kind(node: object) -> _RefKind | None:
-    """The kind of position ``node`` is, or ``None`` for one the walk goes through: a
-    model, a collection, or either with ``None``."""
+    """The kind of position ``node`` is, by its members that aren't models or
+    collections, or ``None`` for a node the walk goes into: models, entered by their
+    own fields."""
     node = _strip(node)
     members = _members(node)
     members = (node,) if members is None else tuple(_strip(m) for m in members)
-    if len(members) == 1:
-        origin = typing.get_origin(members[0]) or members[0]
-        if _container(origin) or (
-            isinstance(origin, type) and issubclass(origin, BaseModel)
-        ):
-            return None
     holds = set()
     for member in members:
         origin = typing.get_origin(member) or member
+        if _walks(member):
+            continue
         if isinstance(origin, type) and issubclass(origin, (SecretStr, SecretBytes)):
             holds.add("reread")
         elif isinstance(origin, type) and issubclass(origin, Secret):
             holds.add("once")
         else:
             holds.add("plain")
+    if not holds:
+        return None
     if "plain" not in holds:
         return "secret" if "reread" in holds else "read-once secret"
     if "reread" in holds:
@@ -695,45 +705,82 @@ def _ref_kind(node: object) -> _RefKind | None:
     return "read-once union" if "once" in holds else "plain"
 
 
+def _shape(value: Any) -> Literal["object", "array"] | None:
+    """Which of a union's walked members a value can take: a mapping or a model takes
+    models and mappings, a list, tuple or set the other collections. A marker, a
+    tuple too, is text."""
+    if isinstance(value, (Mapping, BaseModel)):
+        return "object"
+    if isinstance(value, (list, tuple, AbstractSet)) and not isinstance(value, _Marker):
+        return "array"
+    return None
+
+
 def _positions(
     annotation: object, value: Any = _NO_VALUE, below: tuple[int | str, ...] = ()
 ) -> Iterable[tuple[tuple[int | str, ...], object, Any]]:
     """Each position ``value`` reaches in ``annotation``, as its loc below the field,
-    its node and the value there. A model is yielded as a node of its own, to be entered
-    by its own fields. Without a value, each position of the annotation is yielded once.
+    its node and the value there. A union is entered by the members the value's shape
+    can take: a mapping by its models and mappings, a list by its other collections,
+    anything else by the rest, which are one position. Models are yielded as one node,
+    to be entered by each one's own fields. Without a value, each position of the
+    annotation is yielded once, and each member is entered.
     """
     node = _strip(annotation)
-    if _ref_kind(node) is not None:
-        yield below, node, value
-        return
     members = _members(node)
-    if members is not None:
-        if value is None:
-            return
-        node = _strip(members[0])
+    if members is None:
+        members = (node,)
+    elif value is None:
+        return
+    ends = tuple(m for m in members if not _walks(_strip(m)))
+    walked = [_strip(m) for m in members if _walks(_strip(m))]
+    if value is not _NO_VALUE:
+        shape = _shape(value)
+        if shape is None:
+            walked = []
+        else:
+            ends = ()
+            walked = [
+                m
+                for m in walked
+                if ("object" if _is_model(m) else _container(typing.get_origin(m) or m))
+                == shape
+            ]
+    if ends:
+        whole = len(ends) == len(members)
+        yield below, node if whole else typing.Union[ends], value  # noqa: UP007
+    models = tuple(m for m in walked if _is_model(m))
+    if models:
+        yield below, models[0] if len(models) == 1 else typing.Union[models], value  # noqa: UP007
+    for member in walked:
+        if not _is_model(member):
+            yield from _inside(member, value, below)
+
+
+def _inside(
+    node: object, value: Any, below: tuple[int | str, ...]
+) -> Iterable[tuple[tuple[int | str, ...], object, Any]]:
+    """The positions ``value`` reaches inside a collection."""
     origin = typing.get_origin(node) or node
     args = typing.get_args(node)
-    held = _container(origin)
-    if held is None:  # a model
-        yield below, node, value
-    elif held == "object":
+    if _container(origin) == "object":
         inner = args[1] if len(args) == 2 else Any
         if value is _NO_VALUE:
             yield from _positions(inner, value, below)
         elif isinstance(value, Mapping):
             for key, item in value.items():
                 yield from _positions(inner, item, (*below, key))
-    else:
-        fixed = origin is tuple and args and args[-1] is not Ellipsis
-        inners = args if fixed else (args[0] if args else Any,)
-        if value is _NO_VALUE:
-            for inner in inners:
-                yield from _positions(inner, value, below)
-        elif isinstance(value, (list, tuple, AbstractSet)):
-            for i, item in enumerate(value):
-                if fixed and i >= len(inners):
-                    break
-                yield from _positions(inners[i if fixed else 0], item, (*below, i))
+        return
+    fixed = origin is tuple and args and args[-1] is not Ellipsis
+    inners = args if fixed else (args[0] if args else Any,)
+    if value is _NO_VALUE:
+        for inner in inners:
+            yield from _positions(inner, value, below)
+    elif isinstance(value, (list, tuple, AbstractSet)):
+        for i, item in enumerate(value):
+            if fixed and i >= len(inners):
+                break
+            yield from _positions(inners[i if fixed else 0], item, (*below, i))
 
 
 def _below(loc: tuple[int | str, ...]) -> str:
@@ -804,22 +851,28 @@ def _refuse_reference_default(
     """Refuse a default written as a reference, at any depth (CFG-24)."""
     for below, node, held in _positions(annotation, value):
         kind = _ref_kind(node)
-        if kind is None:  # a model, entered by its own fields
-            model = typing.get_origin(node) or node
-            for name, info in model.model_fields.items():
-                key = _key(model, name, info)
-                if isinstance(held, BaseModel):
-                    inner = getattr(held, name, None)
-                elif isinstance(held, Mapping) and key in held:
-                    inner = held[key]
-                else:
-                    continue
-                _refuse_reference_default(
-                    info.annotation,
-                    _setting(info),
-                    inner,
-                    f"{path}{_below(below)}.{key}",
+        if kind is None:  # models, each entered by its own fields
+            if isinstance(held, BaseModel):
+                models: tuple[Any, ...] = (type(held),)
+            else:
+                models = tuple(
+                    typing.get_origin(m) or m for m in _members(node) or (node,)
                 )
+            for model in models:
+                for name, info in model.model_fields.items():
+                    key = _key(model, name, info)
+                    if isinstance(held, BaseModel):
+                        inner = getattr(held, name, None)
+                    elif isinstance(held, Mapping) and key in held:
+                        inner = held[key]
+                    else:
+                        continue
+                    _refuse_reference_default(
+                        info.annotation,
+                        _setting(info),
+                        inner,
+                        f"{path}{_below(below)}.{key}",
+                    )
         elif _follows(setting, kind):
             text = _text(held)
             if text is not None and _is_reference(text, kind):
@@ -2060,25 +2113,120 @@ class _Marker(NamedTuple):
     source: Source
 
 
-def _model_positions(
-    model: type[BaseModel], data: Any, loc: tuple[int | str, ...] = ()
-) -> Iterable[tuple[tuple[int | str, ...], int, object, FieldInfo, Any]]:
-    """Each position the mappings in ``data`` reach in ``model``'s fields, at any
-    depth: its loc, the length of its field's loc, its node, its field and its value.
-    """
+class _Position(NamedTuple):
+    """A position a text source's data reaches in the composed model: its loc in the
+    data, its loc by each field's key, as the items and paths have it (CFG-13), the
+    pattern of pydantic's error locs at it, the length of its field's loc, its node,
+    its kind, its field and its value. ``mixed`` says the models of a union reach it by
+    different rules (CFG-23)."""
+
+    loc: tuple[int | str, ...]
+    keyed: tuple[int | str, ...]
+    pattern: tuple[Any, ...]
+    depth: int
+    node: object
+    kind: _RefKind
+    info: FieldInfo
+    value: Any
+    mixed: bool = False
+
+
+def _reach(
+    node: object,
+    data: Any,
+    loc: tuple[int | str, ...],
+    keyed: tuple[int | str, ...],
+    pattern: tuple[Any, ...],
+) -> Iterable[_Position]:
+    """Each position the mappings in ``data`` reach in a model, or in each model of a
+    union, at any depth."""
     if not isinstance(data, Mapping):
         return
-    for name, info in model.model_fields.items():
-        for key in _accepts(model, name, info):
-            if key not in data:
-                continue
-            field = (*loc, key)
-            for below, node, value in _positions(info.annotation, data[key], field):
-                if _ref_kind(node) is None:
-                    inner = typing.get_origin(node) or node
-                    yield from _model_positions(inner, value, below)
-                else:
-                    yield below, len(field), node, info, value
+    for member in _members(node) or (node,):
+        model = typing.get_origin(member) or member
+        for name, info in model.model_fields.items():
+            for key in _accepts(model, name, info):
+                if key not in data:
+                    continue
+                field, at = (*loc, key), (*keyed, _key(model, name, info))
+                for below, inner, value in _positions(info.annotation, data[key]):
+                    here, there = (*field, *below), (*at, *below)
+                    kind = _ref_kind(inner)
+                    shown = (
+                        *pattern,
+                        key,
+                        *_tagged(info.annotation, below, last=kind is None),
+                    )
+                    if kind is None:
+                        yield from _reach(inner, value, here, there, shown)
+                    else:
+                        yield _Position(
+                            here, there, shown, len(field), inner, kind, info, value
+                        )
+
+
+# Where pydantic's error loc names a union's member, in a position's pattern.
+_TAG: Any = object()
+
+
+def _tagged(
+    annotation: object, below: tuple[int | str, ...], *, last: bool
+) -> tuple[Any, ...]:
+    """``below``, a loc under a field of ``annotation``, as a pattern of pydantic's
+    error locs: with ``_TAG`` after each union of several members it goes through, and
+    at its end when ``last`` and the node there is one."""
+    pattern: list[Any] = []
+    node = _strip(annotation)
+    for part in below:
+        members = _members(node)
+        if members is not None:
+            if len(members) > 1:
+                pattern.append(_TAG)
+            shape = "array" if isinstance(part, int) else "object"
+            node = next(
+                (
+                    _strip(m)
+                    for m in members
+                    if _container(typing.get_origin(_strip(m)) or _strip(m)) == shape
+                ),
+                Any,
+            )
+        pattern.append(part)
+        args = typing.get_args(node)
+        fixed = typing.get_origin(node) is tuple and args and args[-1] is not Ellipsis
+        if _container(typing.get_origin(node) or node) == "object":
+            node = _strip(args[1]) if len(args) == 2 else Any
+        elif fixed and isinstance(part, int):
+            node = _strip(args[part]) if part < len(args) else Any
+        else:
+            node = _strip(args[0]) if args else Any
+    members = _members(node)
+    if last and members is not None and len(members) > 1:
+        pattern.append(_TAG)
+    return tuple(pattern)
+
+
+def _under(loc: tuple[int | str, ...], pattern: tuple[Any, ...]) -> bool:
+    """Whether a pydantic error loc is at or below a position's pattern."""
+    return len(loc) >= len(pattern) and all(
+        p is _TAG or p == part for p, part in zip(pattern, loc, strict=False)
+    )
+
+
+def _model_positions(model: type[BaseModel], data: Any) -> Iterable[_Position]:
+    """Each position the mappings in ``data`` reach in ``model``'s fields, at any
+    depth, once. Where the models of a union reach one by rules that differ in its
+    kind or whether it follows, it is the first that follows, ``mixed``."""
+    found: dict[tuple[int | str, ...], list[_Position]] = {}
+    for position in _reach(model, data, (), (), ()):
+        found.setdefault(position.loc, []).append(position)
+    for each in found.values():
+        rules = {(p.kind, _follows(_setting(p.info), p.kind)) for p in each}
+        following = [p for p in each if _follows(_setting(p.info), p.kind)]
+        if len(rules) > 1 and following:
+            yield following[0]._replace(mixed=True)
+        else:
+            yield each[0]
 
 
 def _with(data: Any, loc: tuple[int | str, ...], value: Any) -> Any:
@@ -2098,14 +2246,13 @@ def _spot(model: type[BaseModel], layer: _Layer) -> _Layer:
     a marker. On a position that holds only secrets, any scheme is one, to be refused
     unless a connection answers it (CFG-25)."""
     data: Any = layer.data
-    for loc, _, node, info, value in _model_positions(model, layer.data):
-        kind = typing.cast(_RefKind, _ref_kind(node))
+    for at in _model_positions(model, layer.data):
         if (
-            isinstance(value, str)
-            and _follows(_setting(info), kind)
-            and _is_reference(value, kind)
+            isinstance(at.value, str)
+            and _follows(_setting(at.info), at.kind)
+            and _is_reference(at.value, at.kind)
         ):
-            data = _with(data, loc, _Marker(value, _source(loc, [layer])))
+            data = _with(data, at.loc, _Marker(at.value, _source(at.loc, [layer])))
     return layer._replace(data=data)
 
 
@@ -2148,16 +2295,20 @@ def _secret_check(
 class _Resolved(NamedTuple):
     """What resolving a load's markers gives: the data with values in their place,
     each reference resolved, the error lines, the positions a value read once filled
-    with their path, reference and source, and the positions that failed."""
+    with their path, reference and source, and the positions that failed, each by its
+    pattern of pydantic's error locs, and the positions a value read once filled by
+    their keys."""
 
     data: dict[str, Any]
     refs: tuple[_Ref, ...]
     lines: list[str]
-    filled: dict[tuple[int | str, ...], tuple[str, str, Source]]
-    failed: frozenset[tuple[int | str, ...]]
+    filled: dict[tuple[Any, ...], tuple[str, str, Source]]
+    failed: frozenset[tuple[Any, ...]]
+    read: frozenset[tuple[int | str, ...]]
 
 
 _NO_CONNECTION = "no connection answers this value's prefix; the prefixes are {}"
+_MIXED = "the members of its union don't agree whether it follows references"
 
 
 def _resolve(
@@ -2170,22 +2321,28 @@ def _resolve(
     items = {item.loc: item.path for item in composition.items}
     refs: list[_Ref] = []
     lines: list[str] = []
-    filled: dict[tuple[int | str, ...], tuple[str, str, Source]] = {}
-    failed: set[tuple[int | str, ...]] = set()
-    for loc, depth, node, info, marker in list(
-        _model_positions(composition.model, data)
-    ):
-        if not isinstance(marker, _Marker):
+    filled: dict[tuple[Any, ...], tuple[str, str, Source]] = {}
+    failed: set[tuple[Any, ...]] = set()
+    read: set[tuple[int | str, ...]] = set()
+    for at in list(_model_positions(composition.model, data)):
+        if not isinstance(at.value, _Marker):
             continue
-        path, (reference, source) = _ref_path(loc), marker
-        item = next(items[loc[:n]] for n in range(len(loc), 0, -1) if loc[:n] in items)
+        loc, info = at.loc, at.info
+        path, (reference, source) = _ref_path(at.keyed), at.value
+        item = next(
+            items[at.keyed[:n]]
+            for n in range(len(at.keyed), 0, -1)
+            if at.keyed[:n] in items
+        )
         value: Any = None
-        if resolver.prefix_of(reference) is None:
+        if at.mixed:
+            lines.append(f"  {path} ({source}): {_MIXED}")
+        elif resolver.prefix_of(reference) is None:
             reason = _NO_CONNECTION.format(", ".join(resolver.prefixes))
             lines.append(f"  {path} ({source}): {reason}")
-        elif _ref_kind(node) in _REREAD_KINDS:
+        elif at.kind in _REREAD_KINDS:
             as_bytes, check = _secret_check(
-                node, info.metadata if depth == len(loc) else ()
+                at.node, info.metadata if at.depth == len(loc) else ()
             )
             held = Held(
                 reference, path, item, source, resolver.reader(reference), check
@@ -2206,12 +2363,15 @@ def _resolve(
             except _ReadFailed as exc:
                 lines.append(f"  {path} ({source}): {exc.args[0]}")
             else:
-                filled[loc] = (path, reference, source)
+                filled[at.pattern] = (path, reference, source)
+                read.add(at.keyed)
                 refs.append(_Ref(path, item, reference, None))
         if value is None:
-            failed.add(loc)
+            failed.add(at.pattern)
         data = _with(data, loc, value)
-    return _Resolved(data, tuple(refs), lines, filled, frozenset(failed))
+    return _Resolved(
+        data, tuple(refs), lines, filled, frozenset(failed), frozenset(read)
+    )
 
 
 def _held_positions(
@@ -2242,11 +2402,11 @@ def _references_in_code(
     """A line for each value given in code, made by a ``default_factory`` or held by a
     hook's section that is a reference (CFG-24). The text sources' references are
     resolved by now, and what one read is the value, never a reference again."""
-    filled = {} if resolved is None else resolved.filled
+    read = frozenset() if resolved is None else resolved.read
     lines: list[str] = []
     for loc, node, info, value in _held_positions(loaded):
         kind = typing.cast(_RefKind, _ref_kind(node))
-        if loc in filled or not _follows(_setting(info), kind):
+        if loc in read or not _follows(_setting(info), kind):
             continue
         text = _text(value)
         if text is not None and _is_reference(text, kind):
@@ -2273,9 +2433,9 @@ def _validate(
     for error in errors:
         loc = tuple(error["loc"])
         if resolved is not None:
-            if any(loc[: len(at)] == at for at in resolved.failed):
+            if any(_under(loc, at) for at in resolved.failed):
                 continue
-            at = next((at for at in resolved.filled if loc[: len(at)] == at), None)
+            at = next((at for at in resolved.filled if _under(loc, at)), None)
             if at is not None:
                 path, reference, source = resolved.filled[at]
                 lines.append(f"  {path} ({source}): {reference}: {_message(error)}")
