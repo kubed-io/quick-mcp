@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-27
+
 ### Added
 
 - Write a config value as `env://NAME` or `file://PATH`; a secret behind a file follows the file when it changes.
