@@ -1194,7 +1194,8 @@ class _Loaded(NamedTuple):
     ``sources`` maps each leaf item's path to where its value came from. ``boot_line``
     names each item not at its default, its value and its source: the server logs it
     each time serving starts. ``references`` is the record of the references the load
-    resolved, with the line logged after the boot line.
+    resolved, with the line logged after the boot line. ``resolver`` is the load's,
+    which reads ``env://`` and ``file://`` as the load did (CON-8).
     """
 
     config: Config
@@ -1203,6 +1204,7 @@ class _Loaded(NamedTuple):
     boot_line: str
     schema: Callable[[], dict[str, Any]]
     references: References
+    resolver: Resolver
 
 
 def _bad_values(what: str) -> TypeError:
@@ -2610,10 +2612,10 @@ def _load(
     for layer in layers:
         data = _merge(data, layer.data)
     data = _over_defaults(composition.model, data)
+    resolver = Resolver(os.environ if environ is None else environ, Path.cwd())
     resolved: _Resolved | None = None
     if values is None:
-        assert environ is not None
-        resolved = _resolve(composition, data, Resolver(environ, Path.cwd()), layers)
+        resolved = _resolve(composition, data, resolver, layers)
         data = resolved.data
         lines += resolved.lines
     # Built outside an ``except``, so no original error is on a chain.
@@ -2652,6 +2654,7 @@ def _load(
         _boot_line(leaves, loaded, record),
         lambda: _schema_of(composition, hooked),
         _references(() if resolved is None else resolved.refs),
+        resolver,
     )
 
 

@@ -21,6 +21,7 @@ from pydantic import types as _pydantic_types
 
 if TYPE_CHECKING:
     from ._config import Source
+    from ._connections import Connections
 
 # A scheme and "://" at the start of a value (CFG-25).
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -105,11 +106,13 @@ def _stamp(stat: os.stat_result) -> tuple[int, int, int]:
 class Resolver:
     """A load's connections, found by the longest prefix a reference starts with
     (CFG-23): ``env://`` reads ``environ``, ``file://`` a path against ``cwd``
-    (CFG-26)."""
+    (CFG-26). ``connections`` are the server's, once it has made them (CON-6).
+    """
 
     def __init__(self, environ: Mapping[str, str], cwd: Path) -> None:
         self._environ = environ
         self._cwd = cwd
+        self.connections: Connections | None = None
 
     @property
     def prefixes(self) -> tuple[str, ...]:

@@ -40,6 +40,7 @@ from ._builtins import (
     _builtin_components,
 )
 from ._config import Config, LoadedConfig, Source, _Top, load_config
+from ._connections import Connection, Connections
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
@@ -490,6 +491,11 @@ class QuickMCP:
         SERVING[self.server] = self._container
         for key, value in loaded_config.provided.items():
             self._container.provide(key, value)
+        # Before the components register, so one may add a connection (CON-3), and
+        # bound to the load's resolver, so a held reference reads through it (CON-6).
+        self._connections = Connections(loaded_config.resolver, self._container)
+        loaded_config.resolver.connections = self._connections
+        self._container.provide(Connections, self._connections)
         # FastMCP's own, unchanged.
         self.prompt = self.server.prompt
         self.add_middleware = self.server.add_middleware
@@ -999,6 +1005,24 @@ class QuickMCP:
         """
         self._instructions = fn
         return fn
+
+    def add_connection(
+        self, prefix: str, *, settings: Any, provider: str | None = None
+    ) -> Connection:
+        """Registers a connection under ``prefix``, with ``settings`` and, for one that
+        answers values, the name of a provider in ``providers.mcp.kubed.io``, and
+        returns it (CON-2, CON-3).
+
+        A prefix with no scheme and ``://``, one that doesn't end in ``/``, one under
+        ``env://`` or ``file://``, one already registered, or a provider the group
+        doesn't hold, is refused with a ``ValueError``, and nothing is registered.
+        """
+        return self._connections._add(prefix, settings, provider)
+
+    @property
+    def connections(self) -> Connections:
+        """The server's connections, which ``Inject[Connections]`` gives too (CON-4)."""
+        return self._connections
 
     def add_loader(self, loader: PluginLoader) -> None:
         """Registers ``loader`` for the address schemes it names.

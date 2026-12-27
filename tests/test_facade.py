@@ -116,6 +116,9 @@ OWN = {
         "Component",
         "Config",
         "ConfigError",
+        "Connection",
+        "ConnectionProvider",
+        "Connections",
         "Delivery",
         "DeliverySettings",
         "Field",
@@ -303,6 +306,15 @@ def test_importing_kubed_mcp_auth_imports_no_fastmcp(name: str) -> None:  # FAC-
     lines = _run(
         "import sys, kubed.mcp.auth"
         f"{read}\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
+    )
+    assert lines[-2] == "[]"
+
+
+def test_importing_the_connections_imports_no_fastmcp() -> None:  # FAC-11
+    lines = _run(
+        "import sys\n"
+        "from kubed.mcp import Connection, ConnectionProvider, Connections\n"
         f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
     )
     assert lines[-2] == "[]"
