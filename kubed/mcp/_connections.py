@@ -1,5 +1,5 @@
 """Connections: a server's backends, each under the URL prefix it answers, and the group
-of providers that read through them (CON-1 to CON-9).
+of providers that read through them (CON-1 to CON-10).
 
 Private: ``kubed.mcp`` exports ``Connections``, ``Connection`` and
 ``ConnectionProvider``. It imports no FastMCP (FAC-11).
@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ._config import ConfigError, _userinfo_masked
-from ._references import PREFIXES, SCHEME, Resolver, _ReadFailed
+from ._references import PREFIXES, SCHEME, Resolver, _read_opened, _ReadFailed
 from .entrypoints import Group, _dist
 
 if TYPE_CHECKING:
@@ -135,28 +135,26 @@ class Connections:
 
         ``rule`` runs first, on every call: a reason it gives refuses the read, and
         ``None`` lets it go on; ``rule=None`` sets no limit. The rule, and the read,
-        take the URL in CON-2's matched form. ``env://`` and ``file://`` read as the
-        load did. A read that fails raises a ``ConfigError`` naming the
-        URL, masked, and why, never with a value or an exception's text.
+        take the URL in CON-2's matched form. ``env://`` reads as the load did, and
+        ``file://`` from one open file, the rule running again on ``file://`` and that
+        file's real path (CON-10). A read that fails raises a ``ConfigError`` naming
+        the URL, masked, and why, never with a value or an exception's text.
         """
         # The rule sees the URL as CON-2 matches it, so no case slips past it (CON-8).
         form = _form(url)
+        judge = None if rule is None else _judge(rule)
         try:
-            if rule is not None:
-                try:
-                    refused = rule(form)
-                except Exception as exc:  # noqa: BLE001 - named by its type alone
-                    raise _ReadFailed(f"the rule raised {type(exc).__name__}") from None
-                if refused is not None:
-                    raise _ReadFailed(f"refused: {refused}")
-            return self._read(form)
+            if judge is not None:
+                judge(form)
+            return self._read(form, judge)
         except _ReadFailed as failed:
             reason = failed.args[0]
         raise ConfigError(f"{_userinfo_masked(url)}: {reason}")
 
-    def _read(self, url: str) -> str:
-        """``read`` without a rule, raising ``_ReadFailed`` with its reason, which
-        ``missing`` says is that the provider found nothing (CFG-28)."""
+    def _read(self, url: str, judge: Callable[[str], None] | None = None) -> str:
+        """``read`` without the rule's first call, raising ``_ReadFailed`` with its
+        reason, which ``missing`` says is that the provider found nothing (CFG-28).
+        ``judge`` judges the real path of a ``file://`` read (CON-10)."""
         connection = self.find(url)
         if connection is None or (
             connection.provider is None and connection.prefix not in PREFIXES
@@ -168,6 +166,8 @@ class Connections:
             # The scheme as the load's resolver knows it, the rest as written.
             rest = url[len(connection.prefix) :]
             try:
+                if connection.prefix == "file://":
+                    return _read_opened(rest, self._resolver._cwd, judge)
                 return self._resolver.reader(connection.prefix + rest)()
             except _ReadFailed as failed:
                 raise _ReadFailed(
@@ -211,6 +211,21 @@ class Connections:
                 f"{type(exc).__name__}",
                 missing=False,
             ) from None
+
+
+def _judge(rule: Callable[[str], str | None]) -> Callable[[str], None]:
+    """``rule`` as a call that raises ``_ReadFailed`` with CON-8's reason when the
+    rule refuses a URL or raises, and returns when it lets the read go on."""
+
+    def judge(url: str) -> None:
+        try:
+            refused = rule(url)
+        except Exception as exc:  # noqa: BLE001 - named by its type alone
+            raise _ReadFailed(f"the rule raised {type(exc).__name__}") from None
+        if refused is not None:
+            raise _ReadFailed(f"refused: {refused}")
+
+    return judge
 
 
 def _registered_by(name: str, cls: Any) -> str:
