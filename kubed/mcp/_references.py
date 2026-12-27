@@ -7,6 +7,7 @@ FastMCP (FAC-11).
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import sys
@@ -124,14 +125,39 @@ class Resolver:
 
     def reader(self, reference: str) -> Callable[[], str]:
         """A reader of ``reference``, raising ``_ReadFailed`` on each call that finds
-        nothing. A ``ValueError`` when no connection answers its prefix."""
+        nothing. One whose prefix isn't ``env://`` or ``file://`` reads through the
+        server's connections as they are at each call (CON-6)."""
         prefix = self.prefix_of(reference)
         if prefix is None:
-            raise ValueError("no connection answers this reference's prefix")
+            return functools.partial(self._read_held, reference)
         rest = reference[len(prefix) :]
         if prefix == "env://":
             return _env(self._environ, rest)
         return _File(rest, self._cwd)
+
+    def _read_held(self, reference: str) -> str:
+        """A held reference's text, through the connection that answers values at its
+        prefix. Until one does, CFG-25's reason, which never names the reference, as it
+        may be a password that starts with a scheme (CON-6); then the reason names it,
+        masked (CFG-28)."""
+        from ._config import _NO_CONNECTION, _userinfo_masked
+
+        connections = self.connections
+        if connections is not None:
+            connection = connections.find(reference)
+            if connection is not None and connection.provider is not None:
+                try:
+                    return connections._read(reference)
+                except _ReadFailed as failed:
+                    shown = _userinfo_masked(reference)
+                    raise _ReadFailed(
+                        f"{shown}: {failed.args[0]}", missing=failed.missing
+                    ) from None
+        prefixes = PREFIXES if connections is None else connections._prefixes
+        raise _ReadFailed(
+            _NO_CONNECTION.format(", ".join(map(_userinfo_masked, prefixes))),
+            missing=False,
+        )
 
 
 class Held:
@@ -157,6 +183,9 @@ class Held:
         self.source = source
         self.failed = False
         self.missing = False
+        # While the load validates, what len() gives a reference held until the
+        # start, unread: the least length its type admits (CON-6); else None.
+        self.while_loading: int | None = None
         self._read = read
         self._check = check
 
@@ -199,6 +228,8 @@ class _Referenced:
     def __len__(self) -> int:
         from ._config import ConfigError
 
+        if self._held.while_loading is not None:
+            return self._held.while_loading
         try:
             return len(self.get_secret_value())
         except ConfigError:
@@ -266,12 +297,14 @@ class _ReferencedBytes(_Referenced, SecretBytes):
 class _Ref(NamedTuple):
     """One reference a load resolved: the path below its leaf item (decision J), the
     leaf item's path, the reference as written, and what a secret holds of it, or
-    ``None`` for a value read once."""
+    ``None`` for a value read once. ``held_until_start`` says it wasn't read at load,
+    as its prefix is a connection's the server registers (CON-6)."""
 
     path: str
     item: str
     reference: str
     held: Held | None
+    held_until_start: bool = False
 
 
 class References:

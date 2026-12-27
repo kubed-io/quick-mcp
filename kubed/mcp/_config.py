@@ -2340,6 +2340,24 @@ def _strings(
             yield from _strings(item, (*below, key))
 
 
+def _least_length(node: object, metadata: Sequence[Any]) -> int:
+    """The least length a secret position's constraints admit: the largest
+    ``min_length`` in ``metadata`` and its members' own, or 0."""
+    pending = list(metadata)
+    for member in _members(node) or (node,):
+        if typing.get_origin(member) is Annotated:
+            pending += typing.get_args(member)[1:]
+    least = 0
+    while pending:
+        meta = pending.pop()
+        if isinstance(meta, FieldInfo):
+            pending += meta.metadata
+        found = getattr(meta, "min_length", None)
+        if isinstance(found, int):
+            least = max(least, found)
+    return least
+
+
 def _resolve(
     composition: _Composition,
     data: dict[str, Any],
@@ -2347,10 +2365,12 @@ def _resolve(
     layers: Sequence[_Layer],
 ) -> _Resolved:
     """Read each marker the merge left (CFG-26, CFG-27). A secret that reads again
-    holds a ``_Referenced*``; any other position takes the text, to be validated as if
-    written there. A reference that fails is an error line, and its position holds
-    ``None``, whose own errors aren't reported. So does a ``Secret[T]`` holding a
-    reference inside it (CFG-23), with an error line at each one."""
+    holds a ``_Referenced*``, and one whose prefix isn't ``env://`` or ``file://``
+    holds it unread until the server starts (CON-6); any other position takes the
+    text, to be validated as if written there. A reference that fails is an error
+    line, and its position holds ``None``, whose own errors aren't reported. So does a
+    ``Secret[T]`` holding a reference inside it (CFG-23), with an error line at each
+    one."""
     items = {item.loc: item.path for item in composition.items}
     refs: list[_Ref] = []
     lines: list[str] = []
@@ -2379,30 +2399,37 @@ def _resolve(
             if at.keyed[:n] in items
         )
         value: Any = None
+        until_start = resolver.prefix_of(reference) is None
         if at.mixed:
             lines.append(f"  {path} ({source}): {_MIXED}")
-        elif resolver.prefix_of(reference) is None:
+        elif until_start and at.kind != "secret":
+            # A Secret[T] is read while the config validates (CON-6).
             reason = _NO_CONNECTION.format(
                 ", ".join(_userinfo_masked(p) for p in resolver.prefixes)
             )
             lines.append(f"  {path} ({source}): {reason}")
         elif at.kind in _REREAD_KINDS:
-            as_bytes, check = _secret_check(
-                at.node, info.metadata if at.depth == len(loc) else ()
-            )
+            metadata = info.metadata if at.depth == len(loc) else ()
+            as_bytes, check = _secret_check(at.node, metadata)
             held = Held(
                 reference, path, item, source, resolver.reader(reference), check
             )
-            try:
-                held.read()
-            except ConfigError as exc:
-                # One that may be missing holds its reference, to read later (CFG-28).
-                if not (held.missing and _setting(info) == "optional"):
-                    lines.append(f"  {exc}")
-                    held = None
+            if until_start:
+                # Read when the server starts (CON-6); while the load validates,
+                # len() gives the least length the type admits, reading nothing.
+                held.while_loading = _least_length(at.node, metadata)
+            else:
+                try:
+                    held.read()
+                except ConfigError as exc:
+                    # One that may be missing holds its reference, to read later
+                    # (CFG-28).
+                    if not (held.missing and _setting(info) == "optional"):
+                        lines.append(f"  {exc}")
+                        held = None
             if held is not None:
                 value = (_ReferencedBytes if as_bytes else _ReferencedStr)(held)
-                refs.append(_Ref(path, item, reference, held))
+                refs.append(_Ref(path, item, reference, held, until_start))
         else:
             try:
                 value = resolver.reader(reference)()
@@ -2634,6 +2661,11 @@ def _load(
     if not lines:
         assert loaded is not None
         lines = _references_in_code(loaded, layers, resolved)
+    if resolved is not None:
+        # The load has validated: from here on len() reads (CFG-27).
+        for ref in resolved.refs:
+            if ref.held is not None:
+                ref.held.while_loading = None
     if lines:
         raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None

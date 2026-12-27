@@ -162,8 +162,9 @@ def test_the_longest_prefix_wins(tmp_path):
     assert resolver.prefix_of("env://X") == "env://"
     assert resolver.prefix_of("vault://x") is None
     assert resolver.prefix_of(" env://X") is None
-    with pytest.raises(ValueError):
-        resolver.reader("vault://x")
+    # Read through the server's connections, at each call (CON-6).
+    with pytest.raises(_ReadFailed, match=r"^no connection answers this value's"):
+        resolver.reader("vault://x")()
 
 
 # --- The referenced secret (CFG-27, CFG-28) ---------------------------------------

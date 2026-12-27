@@ -144,26 +144,85 @@ def test_a_union_follows_only_a_registered_prefix():
 
 
 @pytest.mark.parametrize(
-    "where, line",
+    "where, line, secret",
     [
-        ("token: abc://x\n", "token"),
-        ("tokens: [plain, abc://x]\n", "tokens[1]"),
-        ("raw: abc://x\n", "raw"),
+        ("token: abc://x\n", "token", lambda c: c.token),
+        ("tokens: [plain, abc://x]\n", "tokens[1]", lambda c: c.tokens[1]),
+        ("raw: abc://x\n", "raw", lambda c: c.raw),
     ],
 )
-def test_a_secret_that_only_looks_like_a_reference_is_refused(cfg, where, line):
+def test_another_prefix_is_held_at_load(cfg, where, line, secret):
     path = cfg(where)
-    error = refused(path)
-    assert error == f"the config did not load:\n  {line} (file {path}): {NO_CONNECTION}"
-    assert "abc" not in error
+    loaded = load(path)
+    assert loaded.references == {line: "abc://x"}
+    held = secret(loaded.config)
+    with pytest.raises(ConfigError) as caught:
+        held.get_secret_value()
+    # The value may be a password that starts with a scheme (CON-6).
+    assert str(caught.value) == f"{line} (file {path}): {NO_CONNECTION}"
+    assert "abc" not in str(caught.value)
+    assert len(held) == 0
 
 
-def test_a_flag_that_only_looks_like_a_reference_is_refused():
-    error = refused(argv=["--grid-token=abc://x"])
-    assert (
-        error
-        == f"the config did not load:\n  token (arg --grid-token): {NO_CONNECTION}"
+@pytest.fixture
+def vault():
+    """The ``vault`` provider of test_connections, in the group."""
+    from test_connections import Vault
+
+    from kubed.mcp._connections import PROVIDERS
+
+    for kept in (Vault.ANSWERS, Vault.BUILT, Vault.READS):
+        kept.clear()
+    with PROVIDERS.add("vault", Vault):
+        yield Vault
+
+
+def _server(path: Path):
+    from kubed.mcp import QuickMCP
+
+    return QuickMCP("t", loaded=load(path))
+
+
+def test_a_held_reference_reads_once_its_connection_is_registered(cfg, vault):
+    mcp = _server(cfg("token: op://v/t\n"))
+    mcp.add_connection("op://", settings=None, provider="vault")
+    assert vault.BUILT == []
+    vault.ANSWERS["op://v/t"] = "one"
+    assert mcp.config.token.get_secret_value() == "one"
+    vault.ANSWERS["op://v/t"] = "two"
+    assert mcp.config.token.get_secret_value() == "two"
+    assert len(vault.READS) == 2
+
+
+def test_a_connection_without_a_provider_answers_no_value(cfg):
+    path = cfg("token: op://v/t\n")
+    mcp = _server(path)
+    mcp.add_connection("op://", settings=None)
+    mcp.add_connection("https://user:pw@flows.example.com/", settings=None)
+    with pytest.raises(ConfigError) as caught:
+        mcp.config.token.get_secret_value()
+    assert str(caught.value) == (
+        f"token (file {path}): no connection answers this value's prefix; the "
+        "prefixes are env://, file://, op://, https://***@flows.example.com/"
     )
+
+
+def test_a_held_reference_names_itself_once_a_connection_answers(cfg, vault):
+    path = cfg("strong: op://v/s\n")
+    mcp = _server(path)
+    mcp.add_connection("op://", settings=None, provider="vault")
+    strong = mcp.config.strong
+    vault.ANSWERS["op://v/s"] = "short"
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert str(caught.value) == (
+        f"strong (file {path}): op://v/s: Value should have at least 8 items after "
+        "validation, not 5"
+    )
+    vault.ANSWERS["op://v/s"] = LookupError("MARK")
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert str(caught.value) == f"strong (file {path}): op://v/s: nothing found"
 
 
 def test_a_reference_inside_a_longer_string_is_kept(cfg):
@@ -231,13 +290,14 @@ def test_each_model_of_a_union_follows_references(cfg):
         _stores(cfg("either: env://B\n"), B="b").config.either.get_secret_value() == "b"
     )
     path = cfg("stores: [{kind: bucket, password: abc://x}]\neither: abc://x\n")
-    with pytest.raises(ConfigError) as caught:
-        _stores(path)
-    assert str(caught.value) == (
-        "the config did not load:\n"
-        f"  stores[0].password (file {path}): {NO_CONNECTION}\n"
-        f"  either (file {path}): {NO_CONNECTION}"
-    )
+    held = _stores(path).config
+    for secret, line in (
+        (held.stores[0].password, "stores[0].password"),
+        (held.either, "either"),
+    ):
+        with pytest.raises(ConfigError) as caught:
+            secret.get_secret_value()
+        assert str(caught.value) == f"{line} (file {path}): {NO_CONNECTION}"
 
 
 def test_a_reference_where_a_unions_models_disagree_is_refused(cfg):
