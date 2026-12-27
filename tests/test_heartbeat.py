@@ -69,6 +69,19 @@ async def test_an_empty_body_gets_one_report() -> None:
     assert len(ctx.calls) == 1
 
 
+async def test_now_as_the_last_await_ends_the_block() -> None:
+    class Yielding:
+        async def report_progress(self, *args) -> None:
+            await anyio.sleep(0)
+
+    for _ in range(5):
+        with anyio.fail_after(2):
+            async with heartbeat(Yielding(), every=30, message="m") as beat:
+                await anyio.sleep(0.002)
+                await beat.now("done")
+        assert _pending() == []
+
+
 def _pending() -> list:
     import asyncio
 
