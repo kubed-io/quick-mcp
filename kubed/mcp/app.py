@@ -26,6 +26,7 @@ from collections.abc import (
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
 from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
+import anyio.to_thread
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.middleware import Middleware
@@ -39,7 +40,8 @@ from ._builtins import (
     StoreSettings,
     _builtin_components,
 )
-from ._config import Config, LoadedConfig, Source, _Top, load_config
+from ._config import Config, ConfigError, LoadedConfig, Source, _Top, load_config
+from ._connections import Connection, Connections
 from ._handshake import _Describe
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
@@ -161,18 +163,25 @@ def _with_teardown(
     *,
     parts: Sequence[tuple[Component, BaseModel | None]],
     boot_line: str,
+    references_line: str | None = None,
     on_enter: Callable[[], None],
     on_started: Callable[[], None] = lambda: None,
     on_stopped: Callable[[], None] = lambda: None,
+    check: Callable[[], list[str]] = list,
+    on_checked: Callable[[], None] = lambda: None,
 ) -> Callable[[FastMCP], AbstractAsyncContextManager[Any]]:
     """The server's lifespan, with the components started before it and stopped after.
 
-    On every entry: ``on_enter`` runs, the boot line is logged, each component starts
-    in order, the server's ``lifespan`` runs, the started components stop in reverse,
-    and the container is torn down last. ``on_started`` runs once every start has
-    returned, and ``on_stopped`` before the stops, also when the server's ``lifespan``
-    raised. A start that raises stops those already started, tears the container down
-    and fails the boot with its error.
+    On every entry: ``on_enter`` runs and the boot line is logged. ``check`` then reads
+    each reference held until the start in a worker thread, and the error lines it
+    gives fail the boot in one ``ConfigError`` before any component starts (CON-6);
+    else the references line is logged when the config holds a reference (CFG-29),
+    and ``on_checked`` runs. Then each component starts in order, the server's
+    ``lifespan`` runs, the started components stop in reverse, and the container is
+    torn down last. ``on_started`` runs once every start has returned, and
+    ``on_stopped`` before the stops, also when the server's ``lifespan`` raised. A
+    start that raises stops those already started, tears the container down and fails
+    the boot with its error.
     """
 
     @asynccontextmanager
@@ -180,6 +189,16 @@ def _with_teardown(
         try:
             on_enter()
             _BOOT.info("%s", boot_line)
+            lines = await anyio.to_thread.run_sync(check)
+            if lines:
+                raise ConfigError(
+                    "the config's references did not resolve:\n" + "\n".join(lines)
+                )
+            # After the check: until a connection answers it, a held reference may be
+            # a password that starts with a scheme (CON-6).
+            if references_line is not None:
+                _BOOT.info("%s", references_line)
+            on_checked()
             started = await _start_all(parts)
             on_started()
             try:
@@ -433,6 +452,7 @@ class QuickMCP:
         self._groups: dict[type, Group] = {}
         self._config = loaded_config.config
         self._config_sources = loaded_config.sources
+        self._references = loaded_config.references
         self._provided = loaded_config.provided
         health = next((c for c in checked if isinstance(c, HealthComponent)), None)
         parts = [
@@ -471,9 +491,12 @@ class QuickMCP:
                 lifespan,
                 parts=parts,
                 boot_line=loaded_config.boot_line,
+                references_line=loaded_config.references.line,
                 on_enter=self._serving_starts,
                 on_started=self._started,
                 on_stopped=self._stopped,
+                check=loaded_config.references.check,
+                on_checked=lambda: self._connections._fix(),
             ),
             **fastmcp_options,
         )
@@ -484,6 +507,11 @@ class QuickMCP:
         SERVING[self.server] = self._container
         for key, value in loaded_config.provided.items():
             self._container.provide(key, value)
+        # Before the components register, so one may add a connection (CON-3), and
+        # bound to the load's resolver, so a held reference reads through it (CON-6).
+        self._connections = Connections(loaded_config.resolver, self._container)
+        loaded_config.resolver.connections = self._connections
+        self._container.provide(Connections, self._connections)
         # FastMCP's own, unchanged.
         self.prompt = self.server.prompt
         self.add_middleware = self.server.add_middleware
@@ -692,6 +720,12 @@ class QuickMCP:
         """Where each leaf item's value came from, by its dotted path, in item order:
         read-only, as ``config`` is."""
         return self._config_sources
+
+    @property
+    def config_references(self) -> Mapping[str, str]:
+        """Each reference in the config as written, by its path below its item, in
+        item order: read-only, and empty when the config holds none (CFG-29)."""
+        return self._references.record
 
     @property
     def store_prefix(self) -> str:
@@ -987,6 +1021,24 @@ class QuickMCP:
         """
         self._instructions = fn
         return fn
+
+    def add_connection(
+        self, prefix: str, *, settings: Any, provider: str | None = None
+    ) -> Connection:
+        """Registers a connection under ``prefix``, with ``settings`` and, for one that
+        answers values, the name of a provider in ``providers.mcp.kubed.io``, and
+        returns it (CON-2, CON-3).
+
+        A prefix with no scheme and ``://``, one that doesn't end in ``/``, one under
+        ``env://`` or ``file://``, one already registered, or a provider the group
+        doesn't hold, is refused with a ``ValueError``, and nothing is registered.
+        """
+        return self._connections._add(prefix, settings, provider)
+
+    @property
+    def connections(self) -> Connections:
+        """The server's connections, which ``Inject[Connections]`` gives too (CON-4)."""
+        return self._connections
 
     def add_loader(self, loader: PluginLoader) -> None:
         """Registers ``loader`` for the address schemes it names.

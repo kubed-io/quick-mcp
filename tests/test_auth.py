@@ -10,6 +10,7 @@ from fastmcp import Client
 from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.utilities.tests import asgi_server
 from fastmcp_tasks.client import call_tool_task
+from pydantic import SecretStr
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -95,6 +96,28 @@ def test_a_blank_token_is_unset() -> None:  # AUTH-3, CFG-10
 def test_an_empty_token_in_code_is_a_config_error() -> None:  # AUTH-3
     with pytest.raises(ConfigError, match=r"auth\.token"):
         load_config(sections=[AuthSettings], config={"auth": {"token": ""}})
+
+
+def test_an_optional_token_that_is_missing_loads(tmp_path) -> None:  # CFG-28
+    @config("auth")
+    class MaybeAuth(AuthSettings):
+        token: SecretStr | None = Field(
+            None, env="AUTH_TOKEN", arg="--auth-token", references="optional"
+        )
+
+    environ = {"AUTH_TOKEN": f"file://{tmp_path}/none"}
+    loaded = load_config(sections=[MaybeAuth], environ=environ)
+    with pytest.raises(ConfigError):
+        loaded.config.auth.token.get_secret_value()
+
+    (tmp_path / "blank").write_text(" \n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(
+            sections=[AuthSettings], environ={"AUTH_TOKEN": f"file://{tmp_path}/blank"}
+        )
+    assert str(caught.value).splitlines()[1:] == [
+        f"  auth.token (env AUTH_TOKEN): blank text in file {tmp_path}/blank"
+    ]
 
 
 def test_a_server_extends_the_auth_section_by_subclassing_it() -> None:  # AUTH-3, CFG-3

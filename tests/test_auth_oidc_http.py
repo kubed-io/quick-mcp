@@ -35,7 +35,7 @@ OPEN = (
 )
 
 
-def _server(issuer: Issuer, kinds: list) -> QuickMCP:
+def _server(issuer: Issuer, kinds: list, token: str = "s3cret") -> QuickMCP:
     environ = {
         "OIDC_ISSUER": issuer.issuer,
         "OIDC_AUDIENCE": issuer.audience,
@@ -43,7 +43,7 @@ def _server(issuer: Issuer, kinds: list) -> QuickMCP:
         "OIDC_ROLES": "mcp",
     }
     if TokenAuth in kinds:
-        environ["AUTH_TOKEN"] = "s3cret"
+        environ["AUTH_TOKEN"] = token
     mcp = QuickMCP("t", components=[k() for k in kinds], environ=environ)
 
     @mcp.route("GET", "/thing")
@@ -111,3 +111,17 @@ async def test_an_unreachable_issuer_is_a_401(issuer: Issuer) -> None:  # AUTH-9
         route = await http.get("/thing", headers=headers)
         call = await http.post("/mcp", headers={**headers, **ACCEPT}, json=INITIALIZE)
     assert (route.status_code, call.status_code) == (401, 401)
+
+
+async def test_a_failed_token_read_still_lets_a_jwt_in(
+    issuer: Issuer, tmp_path
+) -> None:  # AUTH-5, CFG-28
+    token = tmp_path / "t"
+    token.write_text("s3cret\n")
+    mcp = _server(issuer, [TokenAuth, OidcAuth], token=f"file://{token}")
+    token.unlink()
+    headers = {"Authorization": f"Bearer {issuer.mint()}"}
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        route = await http.get("/thing", headers=headers)
+        call = await http.post("/mcp", headers={**headers, **ACCEPT}, json=INITIALIZE)
+    assert (route.status_code, call.status_code) == (200, 200)

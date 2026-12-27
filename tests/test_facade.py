@@ -116,6 +116,9 @@ OWN = {
         "Component",
         "Config",
         "ConfigError",
+        "Connection",
+        "ConnectionProvider",
+        "Connections",
         "Delivery",
         "DeliverySettings",
         "Field",
@@ -243,11 +246,12 @@ print(json.dumps({{
 """
 
 
-# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the six modules of kubed.mcp's eager imports.
+# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the seven modules of kubed.mcp's eager imports.
 LIGHT = {
     "loaded": [
         "kubed.mcp._builtins",
         "kubed.mcp._config",
+        "kubed.mcp._references",
         "kubed.mcp.components",
         "kubed.mcp.logs",
         "kubed.mcp.redis",
@@ -302,6 +306,15 @@ def test_importing_kubed_mcp_auth_imports_no_fastmcp(name: str) -> None:  # FAC-
     lines = _run(
         "import sys, kubed.mcp.auth"
         f"{read}\n"
+        f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
+    )
+    assert lines[-2] == "[]"
+
+
+def test_importing_the_connections_imports_no_fastmcp() -> None:  # FAC-11
+    lines = _run(
+        "import sys\n"
+        "from kubed.mcp import Connection, ConnectionProvider, Connections\n"
         f"print([m for m in sys.modules if m.split('.')[0] in {FASTMCP!r}])"
     )
     assert lines[-2] == "[]"
@@ -402,7 +415,8 @@ def test_a_submodule_still_imports_from_the_package() -> None:
     [
         ("kubed.mcp.telemetry", set(), {"_config"}),
         ("kubed.mcp.logs", set(), {"_config"}),
-        ("kubed.mcp._config", {"yaml"}, {"components"}),
+        ("kubed.mcp._config", {"yaml"}, {"components", "_references"}),
+        ("kubed.mcp._references", set(), set()),
         (
             "kubed.mcp._builtins",
             set(),
