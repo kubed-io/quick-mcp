@@ -2182,8 +2182,11 @@ def _resolve(
             try:
                 held.read()
             except ConfigError as exc:
-                lines.append(f"  {exc}")
-            else:
+                # One that may be missing holds its reference, to read later (CFG-28).
+                if not (held.missing and _setting(info) == "optional"):
+                    lines.append(f"  {exc}")
+                    held = None
+            if held is not None:
                 value = (_ReferencedBytes if as_bytes else _ReferencedStr)(held)
                 refs.append(_Ref(path, item, reference, held))
         else:
@@ -2198,6 +2201,46 @@ def _resolve(
             failed.add(loc)
         data = _with(data, loc, value)
     return _Resolved(data, tuple(refs), lines, filled, frozenset(failed))
+
+
+def _held_positions(
+    instance: BaseModel, loc: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], object, FieldInfo, Any]]:
+    """Each position a validated model holds, at any depth: its loc, its node, its
+    field and its value."""
+    cls = type(instance)
+    for name, info in cls.model_fields.items():
+        field = (*loc, _key(cls, name, info))
+        value = getattr(instance, name, None)
+        for below, node, held in _positions(info.annotation, value, field):
+            if _ref_kind(node) is not None:
+                yield below, node, info, held
+            elif isinstance(held, BaseModel):
+                yield from _held_positions(held, below)
+
+
+_IN_CODE = (
+    "a value given in code can't be a reference; write it in the config file, an env "
+    "var or a flag"
+)
+
+
+def _references_in_code(
+    loaded: Config, layers: Sequence[_Layer], resolved: _Resolved | None
+) -> list[str]:
+    """A line for each value given in code, made by a ``default_factory`` or held by a
+    hook's section that is a reference (CFG-24). The text sources' references are
+    resolved by now, and what one read is the value, never a reference again."""
+    filled = {} if resolved is None else resolved.filled
+    lines: list[str] = []
+    for loc, node, info, value in _held_positions(loaded):
+        kind = typing.cast(_RefKind, _ref_kind(node))
+        if loc in filled or not _follows(_setting(info), kind):
+            continue
+        text = _text(value)
+        if text is not None and _is_reference(text, kind):
+            lines.append(f"  {_ref_path(loc)} ({_source(loc, layers)}): {_IN_CODE}")
+    return lines
 
 
 def _validate(
@@ -2368,6 +2411,9 @@ def _load(
             loaded, lines = _validate(
                 composition, {**data, **validated}, layers, resolved
             )
+    if not lines:
+        assert loaded is not None
+        lines = _references_in_code(loaded, layers, resolved)
     if lines:
         raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None

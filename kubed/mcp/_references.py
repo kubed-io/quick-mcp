@@ -38,8 +38,13 @@ _SERIALIZER_CODE = getattr(
 
 
 class _ReadFailed(Exception):
-    """A read that found nothing. ``args[0]`` is the reason, naming the reference's
-    rest and never the text."""
+    """A read that failed. ``args[0]`` is the reason, naming the reference's rest and
+    never the text. ``missing`` is false when it found text, but blank, which a
+    reference that may be missing doesn't excuse (CFG-28)."""
+
+    def __init__(self, reason: str, *, missing: bool = True) -> None:
+        super().__init__(reason)
+        self.missing = missing
 
 
 def _env(environ: Mapping[str, str], name: str) -> Callable[[], str]:
@@ -87,7 +92,7 @@ class _File:
         except UnicodeDecodeError:
             raise _ReadFailed(f"no UTF-8 text in file {self._rest}") from None
         if not text:
-            raise _ReadFailed(f"blank text in file {self._rest}")
+            raise _ReadFailed(f"blank text in file {self._rest}", missing=False)
         self._stamp, self._text = stamp, text
         return text
 
@@ -130,7 +135,7 @@ class Held:
     and keeps whether the last read failed (CFG-28).
 
     ``check`` raises ``ValueError`` with pydantic's message, never holding the text,
-    when the type refuses it.
+    when the type refuses it. ``missing`` says the last read found nothing.
     """
 
     def __init__(
@@ -147,25 +152,27 @@ class Held:
         self.item = item
         self.source = source
         self.failed = False
+        self.missing = False
         self._read = read
         self._check = check
 
     def read(self) -> str:
         """The text, or a ``ConfigError`` worded as the load's error, without its
         indent (CFG-28)."""
+        missing = False
         try:
             text = self._read()
         except _ReadFailed as failed:
-            reason = failed.args[0]
+            reason, missing = failed.args[0], failed.missing
         else:
             try:
                 self._check(text)
             except ValueError as refused:
                 reason = f"{self.reference}: {refused.args[0]}"
             else:
-                self.failed = False
+                self.failed = self.missing = False
                 return text
-        self.failed = True
+        self.failed, self.missing = True, missing
         from ._config import ConfigError
 
         raise ConfigError(f"{self.path} ({self.source}): {reason}") from None

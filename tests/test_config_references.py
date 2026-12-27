@@ -10,7 +10,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict, Secret, SecretBytes, SecretStr
 from pydantic import Field as PydanticField
 
-from kubed.mcp import ConfigError, load_config
+from kubed.mcp import ConfigError, TelemetrySettings, load_config
 from kubed.mcp._config import Config, Field, config
 
 pytestmark = pytest.mark.unit
@@ -37,7 +37,7 @@ class Grid(Config):
     grid_url: str = Field("", env="GRID_GRID_URL")
     name: str = Field("", env="GRID_NAME", references=True)
     port: int = Field(0, env="GRID_PORT", references=True)
-    code: str = Field("", env="GRID_CODE", references=True, pattern=r"^\d+$")
+    code: str = Field("0", env="GRID_CODE", references=True, pattern=r"^\d+$")
     strong: Annotated[SecretStr, PydanticField(min_length=8)] | None = Field(
         None, env="GRID_STRONG"
     )
@@ -245,3 +245,112 @@ def test_an_overridden_reference_is_never_read(cfg):
 def test_a_reference_is_never_read_twice_as_a_reference(tmp_path, cfg):
     (tmp_path / "n").write_text("env://X\n")
     assert load(cfg(f"name: file://{tmp_path}/n\n"), X="no").config.name == "env://X"
+
+
+# -- values given in code (CFG-24)
+
+IN_CODE = (
+    "a value given in code can't be a reference; write it in the config file, an env "
+    "var or a flag"
+)
+
+
+@pytest.mark.parametrize(
+    "given", [{"token": "file:///t"}, [Grid(token=SecretStr("env://X"))]]
+)
+def test_a_reference_in_code_is_refused(given):
+    with pytest.raises(ConfigError) as caught:
+        load_config(sections=[Grid], config=given)
+    assert str(caught.value) == f"the config did not load:\n  token (code): {IN_CODE}"
+
+
+@config("made")
+class Made(Config):
+    key: SecretStr = Field(default_factory=lambda: SecretStr("env://X"))
+
+
+def test_a_factory_default_that_is_a_reference_is_refused():
+    with pytest.raises(ConfigError) as caught:
+        load_config(sections=[Made], environ={})
+    assert (
+        str(caught.value)
+        == f"the config did not load:\n  made.key (default): {IN_CODE}"
+    )
+
+
+@config("telemetry")
+class KeyedTelemetry(TelemetrySettings):
+    key: SecretStr | None = None
+
+
+def test_a_hook_section_holding_a_reference_is_refused():
+    def given(_):
+        return KeyedTelemetry(key=SecretStr("env://X"))
+
+    with pytest.raises(ConfigError) as caught:
+        load_config(
+            sections=[Grid, KeyedTelemetry], environ={}, hooks={"telemetry": given}
+        )
+    assert str(caught.value) == (
+        f"the config did not load:\n  telemetry.key (hook): {IN_CODE}"
+    )
+
+    def passed_on(loaded):
+        return KeyedTelemetry(key=loaded.token)
+
+    loaded = load_config(
+        sections=[Grid, KeyedTelemetry],
+        environ={"GRID_TOKEN": "env://T", "T": "t"},
+        hooks={"telemetry": passed_on},
+    )
+    assert loaded.config.telemetry.key.get_secret_value() == "t"
+
+
+# -- a reference that may be missing (CFG-28)
+
+
+@config("maybe")
+class Maybe(Config):
+    token: SecretStr | None = Field(None, references="optional")
+    tokens: list[SecretStr] = Field(default_factory=list, references="optional")
+    user: str | SecretStr | None = Field(None, references="optional")
+    keys: dict[str, SecretStr] = Field(default_factory=dict, references="optional")
+    raw: SecretBytes | None = Field(None, references="optional")
+
+
+@pytest.mark.parametrize(
+    "written, path, secret",
+    [
+        ("token: {}", "maybe.token", lambda m: m.token),
+        ("tokens: [{}]", "maybe.tokens[0]", lambda m: m.tokens[0]),
+        ("user: {}", "maybe.user", lambda m: m.user),
+        ("keys: {{k: {}}}", "maybe.keys.k", lambda m: m.keys["k"]),
+        ("raw: {}", "maybe.raw", lambda m: m.raw),
+    ],
+)
+def test_a_missing_optional_reference_lets_the_load_go_on(
+    tmp_path, cfg, written, path, secret
+):
+    later = tmp_path / "later"
+    config_file = cfg("maybe:\n  " + written.format(f"file://{later}") + "\n")
+    loaded = load_config(sections=[Maybe], environ={"CONFIG_FILE": str(config_file)})
+    held = secret(loaded.config.maybe)
+    with pytest.raises(ConfigError) as caught:
+        held.get_secret_value()
+    assert str(caught.value) == f"{path} (file {config_file}): no file {later}"
+    later.write_text("now\n")
+    assert held.get_secret_value() in ("now", b"now")
+    later.unlink()
+    with pytest.raises(ConfigError):
+        held.get_secret_value()
+
+
+def test_a_blank_optional_reference_still_stops_the_load(tmp_path, cfg):
+    (tmp_path / "blank").write_text(" \n")
+    config_file = cfg(f"maybe:\n  token: file://{tmp_path}/blank\n")
+    with pytest.raises(ConfigError) as caught:
+        load_config(sections=[Maybe], environ={"CONFIG_FILE": str(config_file)})
+    assert str(caught.value) == (
+        "the config did not load:\n"
+        f"  maybe.token (file {config_file}): blank text in file {tmp_path}/blank"
+    )
