@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -10,9 +11,11 @@ from typing import Annotated, Literal
 import pytest
 from pydantic import BaseModel, ConfigDict, Secret, SecretBytes, SecretStr
 from pydantic import Field as PydanticField
+from test_connections import Vault
 
-from kubed.mcp import ConfigError, TelemetrySettings, load_config
+from kubed.mcp import Component, ConfigError, TelemetrySettings, load_config
 from kubed.mcp._config import Config, Field, config
+from kubed.mcp._connections import PROVIDERS
 
 pytestmark = pytest.mark.unit
 
@@ -44,6 +47,7 @@ class Grid(Config):
     )
     backends: list[Backend] = Field(default_factory=list, env="GRID_BACKENDS")
     keys: dict[str, SecretStr] = Field(default_factory=dict, env="GRID_KEYS")
+    hosts: Secret[list[str]] | None = Field(None, env="GRID_HOSTS")
 
 
 @pytest.fixture
@@ -143,26 +147,92 @@ def test_a_union_follows_only_a_registered_prefix():
 
 
 @pytest.mark.parametrize(
-    "where, line",
+    "where, line, secret",
     [
-        ("token: abc://x\n", "token"),
-        ("tokens: [plain, abc://x]\n", "tokens[1]"),
-        ("raw: abc://x\n", "raw"),
+        ("token: abc://x\n", "token", lambda c: c.token),
+        ("tokens: [plain, abc://x]\n", "tokens[1]", lambda c: c.tokens[1]),
+        ("raw: abc://x\n", "raw", lambda c: c.raw),
     ],
 )
-def test_a_secret_that_only_looks_like_a_reference_is_refused(cfg, where, line):
+def test_another_prefix_is_held_at_load(cfg, where, line, secret):
     path = cfg(where)
-    error = refused(path)
-    assert error == f"the config did not load:\n  {line} (file {path}): {NO_CONNECTION}"
-    assert "abc" not in error
+    loaded = load(path)
+    assert loaded.references == {line: "abc://x"}
+    held = secret(loaded.config)
+    with pytest.raises(ConfigError) as caught:
+        held.get_secret_value()
+    # The value may be a password that starts with a scheme (CON-6).
+    assert str(caught.value) == f"{line} (file {path}): {NO_CONNECTION}"
+    assert "abc" not in str(caught.value)
+    assert len(held) == 0
 
 
-def test_a_flag_that_only_looks_like_a_reference_is_refused():
-    error = refused(argv=["--grid-token=abc://x"])
-    assert (
-        error
-        == f"the config did not load:\n  token (arg --grid-token): {NO_CONNECTION}"
+class OffLoop(Vault):
+    """test_connections' ``Vault``, which fails a read made on an event loop (CON-6)."""
+
+    def read(self, connection, url: str) -> str:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return super().read(connection, url)
+        raise AssertionError("read on the event loop")
+
+
+@pytest.fixture
+def vault():
+    """``OffLoop`` as ``vault``, in the group."""
+    for kept in (Vault.ANSWERS, Vault.BUILT, Vault.READS):
+        kept.clear()
+    with PROVIDERS.add("vault", OffLoop):
+        yield Vault
+
+
+def _server(path: Path):
+    from kubed.mcp import QuickMCP
+
+    return QuickMCP("t", loaded=load(path))
+
+
+def test_a_held_reference_reads_once_its_connection_is_registered(cfg, vault):
+    mcp = _server(cfg("token: op://v/t\n"))
+    mcp.add_connection("op://", settings=None, provider="vault")
+    assert vault.BUILT == []
+    vault.ANSWERS["op://v/t"] = "one"
+    assert mcp.config.token.get_secret_value() == "one"
+    vault.ANSWERS["op://v/t"] = "two"
+    assert mcp.config.token.get_secret_value() == "two"
+    assert len(vault.READS) == 2
+
+
+def test_a_connection_without_a_provider_answers_no_value(cfg):
+    path = cfg("token: op://v/t\n")
+    mcp = _server(path)
+    mcp.add_connection("op://", settings=None)
+    mcp.add_connection("https://user:pw@flows.example.com/", settings=None)
+    with pytest.raises(ConfigError) as caught:
+        mcp.config.token.get_secret_value()
+    assert str(caught.value) == (
+        f"token (file {path}): no connection answers this value's prefix; the "
+        "prefixes are env://, file://, op://, https://***@flows.example.com/"
     )
+
+
+def test_a_held_reference_names_itself_once_a_connection_answers(cfg, vault):
+    path = cfg("strong: op://v/s\n")
+    mcp = _server(path)
+    mcp.add_connection("op://", settings=None, provider="vault")
+    strong = mcp.config.strong
+    vault.ANSWERS["op://v/s"] = "short"
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert str(caught.value) == (
+        f"strong (file {path}): op://v/s: Value should have at least 8 items after "
+        "validation, not 5"
+    )
+    vault.ANSWERS["op://v/s"] = LookupError("MARK")
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert str(caught.value) == f"strong (file {path}): op://v/s: nothing found"
 
 
 def test_a_reference_inside_a_longer_string_is_kept(cfg):
@@ -230,13 +300,14 @@ def test_each_model_of_a_union_follows_references(cfg):
         _stores(cfg("either: env://B\n"), B="b").config.either.get_secret_value() == "b"
     )
     path = cfg("stores: [{kind: bucket, password: abc://x}]\neither: abc://x\n")
-    with pytest.raises(ConfigError) as caught:
-        _stores(path)
-    assert str(caught.value) == (
-        "the config did not load:\n"
-        f"  stores[0].password (file {path}): {NO_CONNECTION}\n"
-        f"  either (file {path}): {NO_CONNECTION}"
-    )
+    held = _stores(path).config
+    for secret, line in (
+        (held.stores[0].password, "stores[0].password"),
+        (held.either, "either"),
+    ):
+        with pytest.raises(ConfigError) as caught:
+            secret.get_secret_value()
+        assert str(caught.value) == f"{line} (file {path}): {NO_CONNECTION}"
 
 
 def test_a_reference_where_a_unions_models_disagree_is_refused(cfg):
@@ -318,6 +389,45 @@ def test_a_refused_text_is_never_shown(tmp_path, cfg, item):
         f"the config did not load:\n  {item} (file {path}): file://"
     )
     assert "MRK" not in error
+
+
+def test_a_load_error_masks_the_reference(cfg):
+    path = cfg("strong: file://user:pw@host/s\n")
+    error = refused(path)
+    assert (
+        error == f"the config did not load:\n  strong (file {path}): no file ***@host/s"
+    )
+    assert ":pw@" not in error
+
+
+def test_a_refused_text_masks_the_reference(tmp_path, cfg):
+    folder = tmp_path / "user:pw@host"
+    folder.mkdir()
+    (folder / "s").write_text("12345678")
+    strong = load(cfg(f"strong: file://{folder}/s\n")).config.strong
+    (folder / "s").write_text("MRK")
+    with pytest.raises(ConfigError) as caught:
+        strong.get_secret_value()
+    assert "***@host/s: " in str(caught.value)
+    assert ":pw@" not in str(caught.value)
+    (folder / "p").write_text("x")
+    error = refused(cfg(f"port: file://{folder}/p\n"))
+    assert "***@host/p: " in error
+    assert ":pw@" not in error
+
+
+def test_a_secret_of_a_collection_takes_no_reference(cfg):
+    reason = "a Secret of a list, tuple, set or dict takes no reference"
+    path = cfg("hosts: [a.example.com, file:///run/h]\n")
+    assert refused(path) == (
+        f"the config did not load:\n  hosts[1] (file {path}): {reason}"
+    )
+    path = cfg("hosts: env://H\n")
+    assert refused(path, H='["a.example.com"]') == (
+        f"the config did not load:\n  hosts (file {path}): {reason}"
+    )
+    hosts = load(cfg("hosts: [a.example.com, op://x]\n")).config.hosts
+    assert hosts.get_secret_value() == ["a.example.com", "op://x"]
 
 
 def test_every_failed_reference_is_reported_at_once(cfg):
@@ -438,15 +548,23 @@ def test_a_missing_optional_reference_lets_the_load_go_on(
         held.get_secret_value()
 
 
-def test_a_blank_optional_reference_still_stops_the_load(tmp_path, cfg):
-    (tmp_path / "blank").write_text(" \n")
-    config_file = cfg(f"maybe:\n  token: file://{tmp_path}/blank\n")
+def test_a_blank_optional_reference_counts_as_missing(tmp_path, cfg):
+    token = tmp_path / "token"
+    token.write_text(" \n")
+    config_file = cfg(f"maybe:\n  token: file://{token}\n")
+    environ = {"CONFIG_FILE": str(config_file)}
+    held = load_config(sections=[Maybe], environ=environ).config.maybe.token
     with pytest.raises(ConfigError) as caught:
-        load_config(sections=[Maybe], environ={"CONFIG_FILE": str(config_file)})
+        held.get_secret_value()
     assert str(caught.value) == (
-        "the config did not load:\n"
-        f"  maybe.token (file {config_file}): blank text in file {tmp_path}/blank"
+        f"maybe.token (file {config_file}): blank text in file {token}"
     )
+    token.write_text("now")
+    assert held.get_secret_value() == "now"
+    token.write_text("")  # emptied while the server runs, then the restart's load
+    held = load_config(sections=[Maybe], environ=environ).config.maybe.token
+    with pytest.raises(ConfigError):
+        held.get_secret_value()
 
 
 # -- the record and the references line (CFG-29)
@@ -513,3 +631,91 @@ async def test_no_reference_no_line(caplog):
     assert loaded.references == {}
     await _serve_once(loaded)
     assert len(_config_lines(caplog)) == 1
+
+
+# --- The check at start (CON-6) ---------------------------------------------------
+
+
+class Sees(Component):
+    """Records how many reads the provider had made when it started."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    async def start(self, section) -> None:
+        self.seen.append(len(Vault.READS))
+
+
+def _serving(path: Path, *components: Component):
+    from kubed.mcp import QuickMCP
+
+    loaded = load_config(
+        sections=[Grid, Maybe],
+        components=components,
+        environ={"CONFIG_FILE": str(path)},
+    )
+    mcp = QuickMCP("t", loaded=loaded)
+    mcp.add_connection("op://", settings=None, provider="vault")
+    return mcp
+
+
+async def _start_error(mcp) -> ConfigError:
+    from fastmcp import Client
+
+    with pytest.raises(RuntimeError) as caught:  # the client's "failed to connect"
+        async with Client(mcp.server):
+            pass
+    assert isinstance(caught.value.__cause__, ConfigError)
+    return caught.value.__cause__
+
+
+async def test_the_start_reads_each_held_reference_once(cfg, vault):
+    from fastmcp import Client
+
+    vault.ANSWERS.update({"op://v/t": "t", "op://v/p": "p"})
+    sees = Sees()
+    path = cfg("token: op://v/t\nbackends: [{url: u, password: op://v/p}]\n")
+    mcp = _serving(path, sees)
+    async with Client(mcp.server):
+        with pytest.raises(RuntimeError) as caught:  # CON-3
+            mcp.add_connection("x://", settings=None)
+    assert [url for _, url in vault.READS] == ["op://v/t", "op://v/p"]
+    assert sees.seen == [2]
+    assert str(caught.value) == (
+        "connections are fixed once the server has started: call "
+        "mcp.add_connection before run()"
+    )
+
+
+async def test_the_start_fails_with_every_error(cfg, vault):
+    vault.ANSWERS["op://v/t"] = LookupError("MARK")
+    sees = Sees()
+    path = cfg("token: op://v/t\nbackends: [{url: u, password: abc://x}]\n")
+    error = await _start_error(_serving(path, sees))
+    assert str(error) == (
+        "the config's references did not resolve:\n"
+        f"  token (file {path}): op://v/t: nothing found\n"
+        f"  backends[0].password (file {path}): no connection answers this value's "
+        "prefix; the prefixes are env://, file://, op://"
+    )
+    assert sees.seen == []
+    assert "MARK" not in str(error) and "abc" not in str(error)
+
+
+async def test_a_missing_optional_reference_doesnt_stop_the_start(cfg, vault):
+    from fastmcp import Client
+
+    mcp = _serving(cfg("maybe: {token: op://v/m}\n"))
+    async with Client(mcp.server):
+        pass
+    assert mcp.config_references == {"maybe.token": "op://v/m"}
+    vault.ANSWERS["op://v/m"] = "  "  # blank text counts as nothing found (CFG-28)
+    async with Client(mcp.server):
+        pass
+    with pytest.raises(ConfigError):
+        mcp.config.maybe.token.get_secret_value()
+    vault.ANSWERS["op://v/m"] = PermissionError("MARK")
+    error = await _start_error(mcp)
+    assert str(error).endswith(
+        ": op://v/m: the provider 'vault' raised PermissionError"
+    )

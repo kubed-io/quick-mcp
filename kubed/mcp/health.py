@@ -147,7 +147,8 @@ class _Health:
             "version": self._version,
             "components": components,
         }
-        config = mcp._references.health()
+        connections = mcp.connections
+        config = mcp._references.health(connections._prefixes, connections._registered)
         if config is not None:
             answer["config"] = config
         return answer

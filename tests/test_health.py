@@ -196,6 +196,7 @@ class _Referenced(Config):
 
 def test_health_counts_failed_reads_by_item(tmp_path) -> None:  # HLT-11
     (tmp_path / "token").write_text("t")
+    (tmp_path / "a").write_text(" \n")  # blank counts as missing (CFG-28)
     file = tmp_path / "config.yaml"
     file.write_text(
         f"token: file://{tmp_path}/token\n"
@@ -214,6 +215,49 @@ def test_health_counts_failed_reads_by_item(tmp_path) -> None:  # HLT-11
         assert client.get("/health").json()["config"]["failed"] == {"backends": 2}
         loaded.config.backends[0].password.get_secret_value()
         assert client.get("/health").json()["config"]["failed"] == {"backends": 1}
+
+
+def test_health_lists_registered_prefixes() -> None:  # HLT-4, HLT-11
+    mcp = _server()
+    with TestClient(mcp.server.http_app()) as client:
+        assert "config" not in client.get("/health").json()
+    mcp = _server()
+    mcp.add_connection("https://user:pw@flows.example.com/", settings=None)
+    mcp.add_connection("op://", settings=None)
+    with TestClient(mcp.server.http_app()) as client:
+        assert client.get("/health").json()["config"] == {
+            "connections": [
+                "env://",
+                "file://",
+                "https://***@flows.example.com/",
+                "op://",
+            ],
+            "failed": {},
+        }
+
+
+def test_health_counts_a_held_reference_and_reads_nothing(tmp_path) -> None:
+    from test_connections import Vault
+
+    from kubed.mcp._connections import PROVIDERS
+
+    for kept in (Vault.ANSWERS, Vault.BUILT, Vault.READS):
+        kept.clear()
+    file = tmp_path / "config.yaml"
+    file.write_text("backends: [{password: op://v/p}]\n")
+    loaded = load_config(sections=[_Referenced], environ={"CONFIG_FILE": str(file)})
+    with PROVIDERS.add("vault", Vault):
+        mcp = QuickMCP("t", loaded=loaded)
+        mcp.add_connection("op://", settings=None, provider="vault")
+        with TestClient(mcp.server.http_app()) as client:
+            for _ in range(3):
+                answer = client.get("/health").json()["config"]
+    # The start's read found nothing, which an "optional" item lets pass (CFG-28).
+    assert answer == {
+        "connections": ["env://", "file://", "op://"],
+        "failed": {"backends": 1},
+    }
+    assert len(Vault.READS) == 1
 
 
 def test_health_never_calls_ready() -> None:

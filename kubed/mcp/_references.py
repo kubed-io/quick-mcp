@@ -7,6 +7,7 @@ FastMCP (FAC-11).
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import sys
@@ -21,6 +22,7 @@ from pydantic import types as _pydantic_types
 
 if TYPE_CHECKING:
     from ._config import Source
+    from ._connections import Connections
 
 # A scheme and "://" at the start of a value (CFG-25).
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -40,8 +42,8 @@ _SERIALIZER_CODE = getattr(
 
 class _ReadFailed(Exception):
     """A read that failed. ``args[0]`` is the reason, naming the reference's rest and
-    never the text. ``missing`` is false when it found text, but blank, which a
-    reference that may be missing doesn't excuse (CFG-28)."""
+    never the text. ``missing`` says it found nothing, or blank text, which a
+    reference that may be missing excuses (CFG-28)."""
 
     def __init__(self, reason: str, *, missing: bool = True) -> None:
         super().__init__(reason)
@@ -93,7 +95,7 @@ class _File:
         except UnicodeDecodeError:
             raise _ReadFailed(f"no UTF-8 text in file {self._rest}") from None
         if not text:
-            raise _ReadFailed(f"blank text in file {self._rest}", missing=False)
+            raise _ReadFailed(f"blank text in file {self._rest}")
         self._stamp, self._text = stamp, text
         return text
 
@@ -105,11 +107,13 @@ def _stamp(stat: os.stat_result) -> tuple[int, int, int]:
 class Resolver:
     """A load's connections, found by the longest prefix a reference starts with
     (CFG-23): ``env://`` reads ``environ``, ``file://`` a path against ``cwd``
-    (CFG-26)."""
+    (CFG-26). ``connections`` are the server's, once it has made them (CON-6).
+    """
 
     def __init__(self, environ: Mapping[str, str], cwd: Path) -> None:
         self._environ = environ
         self._cwd = cwd
+        self.connections: Connections | None = None
 
     @property
     def prefixes(self) -> tuple[str, ...]:
@@ -121,14 +125,39 @@ class Resolver:
 
     def reader(self, reference: str) -> Callable[[], str]:
         """A reader of ``reference``, raising ``_ReadFailed`` on each call that finds
-        nothing. A ``ValueError`` when no connection answers its prefix."""
+        nothing. One whose prefix isn't ``env://`` or ``file://`` reads through the
+        server's connections as they are at each call (CON-6)."""
         prefix = self.prefix_of(reference)
         if prefix is None:
-            raise ValueError("no connection answers this reference's prefix")
+            return functools.partial(self._read_held, reference)
         rest = reference[len(prefix) :]
         if prefix == "env://":
             return _env(self._environ, rest)
         return _File(rest, self._cwd)
+
+    def _read_held(self, reference: str) -> str:
+        """A held reference's text, through the connection that answers values at its
+        prefix. Until one does, CFG-25's reason, which never names the reference, as it
+        may be a password that starts with a scheme (CON-6); then the reason names it,
+        masked (CFG-28)."""
+        from ._config import _NO_CONNECTION, _userinfo_masked
+
+        connections = self.connections
+        if connections is not None:
+            connection = connections.find(reference)
+            if connection is not None and connection.provider is not None:
+                try:
+                    return connections._read(reference)
+                except _ReadFailed as failed:
+                    shown = _userinfo_masked(reference)
+                    raise _ReadFailed(
+                        f"{shown}: {failed.args[0]}", missing=failed.missing
+                    ) from None
+        prefixes = PREFIXES if connections is None else connections._prefixes
+        raise _ReadFailed(
+            _NO_CONNECTION.format(", ".join(map(_userinfo_masked, prefixes))),
+            missing=False,
+        )
 
 
 class Held:
@@ -154,28 +183,33 @@ class Held:
         self.source = source
         self.failed = False
         self.missing = False
+        # Whether the item says its reference may be missing (CFG-28).
+        self.optional = False
+        # While the load validates, what len() gives a reference held until the
+        # start, unread: the least length its type admits (CON-6); else None.
+        self.while_loading: int | None = None
         self._read = read
         self._check = check
 
     def read(self) -> str:
         """The text, or a ``ConfigError`` worded as the load's error, without its
-        indent (CFG-28)."""
+        indent, the reference masked as the boot line masks a URL (CFG-28)."""
+        from ._config import ConfigError, _userinfo_masked
+
         missing = False
         try:
             text = self._read()
         except _ReadFailed as failed:
-            reason, missing = failed.args[0], failed.missing
+            reason, missing = _userinfo_masked(failed.args[0]), failed.missing
         else:
             try:
                 self._check(text)
             except ValueError as refused:
-                reason = f"{self.reference}: {refused.args[0]}"
+                reason = f"{_userinfo_masked(self.reference)}: {refused.args[0]}"
             else:
                 self.failed = self.missing = False
                 return text
         self.failed, self.missing = True, missing
-        from ._config import ConfigError
-
         raise ConfigError(f"{self.path} ({self.source}): {reason}") from None
 
 
@@ -196,6 +230,8 @@ class _Referenced:
     def __len__(self) -> int:
         from ._config import ConfigError
 
+        if self._held.while_loading is not None:
+            return self._held.while_loading
         try:
             return len(self.get_secret_value())
         except ConfigError:
@@ -263,38 +299,62 @@ class _ReferencedBytes(_Referenced, SecretBytes):
 class _Ref(NamedTuple):
     """One reference a load resolved: the path below its leaf item (decision J), the
     leaf item's path, the reference as written, and what a secret holds of it, or
-    ``None`` for a value read once."""
+    ``None`` for a value read once. ``held_until_start`` says it wasn't read at load,
+    as its prefix is a connection's the server registers (CON-6)."""
 
     path: str
     item: str
     reference: str
     held: Held | None
+    held_until_start: bool = False
 
 
 class References:
     """The record of a load's references (CFG-29): each reference as written, by its
     path, in item order and then position order, and the line the server logs after
-    the boot line, masked, or ``None`` when the config holds none. ``connections`` are
-    the registered prefixes, masked."""
+    the boot line, masked, or ``None`` when the config holds none."""
 
-    def __init__(
-        self, refs: Sequence[_Ref], line: str | None, connections: tuple[str, ...]
-    ) -> None:
+    def __init__(self, refs: Sequence[_Ref], line: str | None) -> None:
         self.refs = tuple(refs)
         self.record: Mapping[str, str] = MappingProxyType(
             {ref.path: ref.reference for ref in self.refs}
         )
         self.line = line
-        self.connections = connections
 
-    def health(self) -> dict[str, Any] | None:
-        """``/health``'s ``config`` (HLT-11): the connections, and how many references
-        whose last read failed each item holds, in item order. ``None`` when the config
-        holds no reference. It reads nothing: each ``Held`` keeps its last outcome."""
-        if not self.refs:
+    def check(self) -> list[str]:
+        """Read each reference held until the start once, in item order, and give the
+        error line of each that fails; one that may be missing and finds nothing gives
+        none (CON-6, CFG-28). It reads, so it runs off the event loop."""
+        from ._config import ConfigError
+
+        lines: list[str] = []
+        for ref in self.refs:
+            if not ref.held_until_start or ref.held is None:
+                continue
+            try:
+                ref.held.read()
+            except ConfigError as exc:
+                if not (ref.held.missing and ref.held.optional):
+                    lines.append(f"  {exc}")
+        return lines
+
+    def health(
+        self, connections: Sequence[str], registered: bool
+    ) -> dict[str, Any] | None:
+        """``/health``'s ``config`` (HLT-11): every registered prefix in
+        ``connections``, masked, and how many references whose last read failed each
+        item holds, in item order. ``None`` when the config holds no reference and the
+        server has ``registered`` no connection of its own. It reads nothing: each
+        ``Held`` keeps its last outcome."""
+        from ._config import _userinfo_masked
+
+        if not self.refs and not registered:
             return None
         failed: dict[str, int] = {}
         for ref in self.refs:
             if ref.held is not None and ref.held.failed:
                 failed[ref.item] = failed.get(ref.item, 0) + 1
-        return {"connections": list(self.connections), "failed": failed}
+        return {
+            "connections": [_userinfo_masked(p) for p in connections],
+            "failed": failed,
+        }

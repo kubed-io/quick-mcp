@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from typing import Annotated, Any
 
 import pytest
 from pydantic import AliasChoices, BaseModel, RootModel, SecretStr, create_model
+from test_connections import Vault
 from typing_extensions import TypedDict
 
 from kubed.mcp import (
@@ -33,6 +35,7 @@ from kubed.mcp import (
     config_schema,
     load_config,
 )
+from kubed.mcp._connections import PROVIDERS
 from kubed.mcp.cli import Invocation
 
 pytestmark = pytest.mark.unit
@@ -121,6 +124,44 @@ def test_a_config_error_from_build_exits_2(capsys, logs_kept):
 
     assert make(build)([], {}) == 2
     assert capsys.readouterr().err == "t: grid.url is required\n"
+
+
+@config("vaulted")
+class Vaulted(Config):
+    token: SecretStr | None = Field(None, env="VAULTED_TOKEN")
+
+
+def _vaulted(loaded: LoadedConfig) -> QuickMCP:
+    mcp = QuickMCP("t", loaded=loaded)
+    mcp.add_connection("op://", settings=None, provider="vault")
+    return mcp
+
+
+@pytest.fixture
+def vault():
+    """test_connections' ``Vault`` as ``vault``, holding nothing."""
+    for kept in (Vault.ANSWERS, Vault.BUILT, Vault.READS):
+        kept.clear()
+    with PROVIDERS.add("vault", Vault):
+        yield Vault
+
+
+def test_the_start_check_exits_2(vault, capsys, monkeypatch, root_logging, logs_kept):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO()))
+    c = Cli("t", build=_vaulted, sections=[Vaulted])
+    assert c(["serve"], {"VAULTED_TOKEN": "op://v/t"}) == 2  # CLI-7, CON-6
+    assert capsys.readouterr().err.endswith(  # after the boot lines
+        "\nt: the config's references did not resolve:\n"
+        "  vaulted.token (env VAULTED_TOKEN): op://v/t: nothing found\n"
+    )
+
+
+def test_a_command_that_never_serves_isnt_asked(vault, capsys):
+    built = Command(lambda inv: None, "build", "x")
+    c = Cli("t", build=_vaulted, sections=[Vaulted], commands={"x": built})
+    for command in ("check", "x"):
+        assert c([command], {"VAULTED_TOKEN": "op://v/t"}) == 0
+    assert vault.BUILT == [] and vault.READS == []
 
 
 def test_refused_exits_with_its_code(capsys, logs_kept):
