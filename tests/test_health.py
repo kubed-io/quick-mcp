@@ -11,7 +11,7 @@ import httpx2 as httpx
 import pytest
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, SecretStr
 from starlette.testclient import TestClient
 
 from kubed.mcp import (
@@ -183,6 +183,39 @@ def test_a_health_that_raises_is_failed_and_logged_by_type(
     assert "secret" not in caplog.text
 
 
+class _Pass(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: SecretStr = Field(references="optional")
+
+
+@config()
+class _Referenced(Config):
+    token: SecretStr | None = None
+    backends: list[_Pass] = Field(default_factory=list)
+
+
+def test_health_counts_failed_reads_by_item(tmp_path) -> None:  # HLT-11
+    (tmp_path / "token").write_text("t")
+    file = tmp_path / "config.yaml"
+    file.write_text(
+        f"token: file://{tmp_path}/token\n"
+        f"backends: [{{password: file://{tmp_path}/a}}, {{password: file://{tmp_path}/b}}]\n"
+    )
+    loaded = load_config(sections=[_Referenced], environ={"CONFIG_FILE": str(file)})
+    mcp = QuickMCP("t", loaded=loaded)
+    with TestClient(mcp.server.http_app()) as client:
+        assert client.get("/health").json()["config"] == {
+            "connections": ["env://", "file://"],
+            "failed": {"backends": 2},
+        }
+        (tmp_path / "a").write_text("a")
+        (tmp_path / "b").write_text("b")
+        # The probe reads nothing: until a secret is read, its last read stands.
+        assert client.get("/health").json()["config"]["failed"] == {"backends": 2}
+        loaded.config.backends[0].password.get_secret_value()
+        assert client.get("/health").json()["config"]["failed"] == {"backends": 1}
+
+
 def test_health_never_calls_ready() -> None:
     class Hung(Component):
         async def ready(self, section):
@@ -224,6 +257,10 @@ async def test_the_probes_are_described_and_public() -> None:
     assert "BackendHealth" in str(components["properties"]["backend"])
     assert "BackendHealth" in doc["components"]["schemas"]
     assert doc["paths"]["/health"]["get"]["tags"] == ["probes"]
+    # HLT-11: the config key is described, and optional.
+    assert "HealthConfig" in doc["components"]["schemas"]
+    assert "config" in health["properties"]
+    assert "config" not in health["required"]
 
 
 def test_the_probes_log_no_access_line() -> None:

@@ -286,3 +286,15 @@ class References:
         )
         self.line = line
         self.connections = connections
+
+    def health(self) -> dict[str, Any] | None:
+        """``/health``'s ``config`` (HLT-11): the connections, and how many references
+        whose last read failed each item holds, in item order. ``None`` when the config
+        holds no reference. It reads nothing: each ``Held`` keeps its last outcome."""
+        if not self.refs:
+            return None
+        failed: dict[str, int] = {}
+        for ref in self.refs:
+            if ref.held is not None and ref.held.failed:
+                failed[ref.item] = failed.get(ref.item, 0) + 1
+        return {"connections": list(self.connections), "failed": failed}
