@@ -43,6 +43,18 @@ from pydantic.errors import PydanticUndefinedAnnotation, PydanticUserError
 from pydantic.fields import FieldInfo
 from pydantic.json_schema import GenerateJsonSchema, PydanticJsonSchemaWarning
 
+from ._references import (
+    PREFIXES,
+    SCHEME,
+    Held,
+    References,
+    Resolver,
+    _ReadFailed,
+    _Ref,
+    _Referenced,
+    _ReferencedBytes,
+    _ReferencedStr,
+)
 from .components import Component, _components
 
 M = TypeVar("M", bound=BaseModel)
@@ -180,6 +192,7 @@ def Field(
     env: str | None = None,
     arg: str | None = None,
     sensitive: bool = False,
+    references: bool | Literal["optional"] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Pydantic's ``Field``, with the config item's metadata.
@@ -190,13 +203,15 @@ def Field(
     ``SecretBytes`` or ``Secret[T]``: pydantic masks it in ``repr``, ``str`` and every
     dump, ``get_secret_value()`` reads it, and the schema never writes its default.
     ``sensitive=True`` says so, and is refused at composition on a field with no
-    secret type. They are written to the field's ``json_schema_extra``, and only the
-    ones given. Every other keyword goes to pydantic.
+    secret type. ``references`` says whether the field follows references (CFG-7):
+    ``None`` takes its type's default, and ``"optional"`` follows them and lets one be
+    missing. They are written to the field's ``json_schema_extra``, and only the ones
+    given. Every other keyword goes to pydantic.
 
     Raises:
-        TypeError: ``env`` or ``arg`` isn't a non-empty ``str``, or ``description``
-            or ``json_schema_extra`` is passed, which ``doc=`` and the item keywords
-            replace.
+        TypeError: ``env`` or ``arg`` isn't a non-empty ``str``, ``references`` isn't
+            one of its four values, or ``description`` or ``json_schema_extra`` is
+            passed, which ``doc=`` and the item keywords replace.
     """
     for name in ("description", "json_schema_extra"):
         if name in kwargs:
@@ -215,6 +230,13 @@ def Field(
         extra[name] = value
     if sensitive:
         extra["sensitive"] = True
+    if references is not None:
+        if not (references is True or references is False or references == "optional"):
+            raise TypeError(
+                'Field(references=) takes None, True, False or "optional", got a '
+                f"{type(references).__qualname__}"
+            )
+        extra["references"] = references
     if doc is not None:
         kwargs["description"] = doc
     if extra:
@@ -255,8 +277,8 @@ class _Item(NamedTuple):
     ``leaf`` is a field the walk doesn't descend into. ``env`` and ``arg`` are the names
     that set it, as written, ``sensitive`` says a secret type is in its annotation or,
     on a leaf, a model with a secret field at any depth, and ``takes`` says how a raw
-    value from an env var or a flag decodes. ``info`` is the field itself, for its
-    default and its description.
+    value from an env var or a flag decodes. ``references`` is the field's setting as
+    given (CFG-7). ``info`` is the field itself, for its default and its description.
     """
 
     loc: tuple[str, ...]
@@ -267,6 +289,7 @@ class _Item(NamedTuple):
     arg: str | None
     sensitive: bool
     takes: Literal["string", "array", "object"]
+    references: bool | Literal["optional"] | None
     info: FieldInfo
 
 
@@ -398,7 +421,7 @@ def _holds_secret(annotation: object) -> bool:
 
 
 # The keywords ``Field`` writes that only mean something on the field itself.
-_ITEM_KEYWORDS = ("env", "arg", "sensitive")
+_ITEM_KEYWORDS = ("env", "arg", "sensitive", "references")
 
 
 def _check_item_keywords(cls: type[BaseModel], name: str, path: str) -> None:
@@ -530,6 +553,7 @@ def _check_strict(
         prefix = "" if path == "the root section" else f"{path}."
         for name, info in cls.model_fields.items():
             _check_item_keywords(cls, name, f"{prefix}{name}")
+            _check_references(info, f"{prefix}{name}")
             for inner in _models_in(info.annotation):
                 _check_strict(inner, f"{prefix}{name}", seen)
     elif dataclasses.is_dataclass(cls) or _is_typed_dict(cls):
@@ -618,6 +642,261 @@ def _takes(info: FieldInfo) -> Literal["string", "array", "object"]:
     return _kind(info.annotation)
 
 
+# Where a reference can stand: a terminal node of a field's annotation, of one of five
+# kinds by its union's members, ``None`` aside. A secret kind holds only secret types,
+# a union a plain type too; the read-once ones hold ``Secret[T]`` and no ``SecretStr``
+# or ``SecretBytes``, which read again (CFG-27).
+_RefKind = Literal["secret", "read-once secret", "union", "read-once union", "plain"]
+_SECRET_KINDS = frozenset({"secret", "read-once secret"})
+# The kinds that may say a reference may be missing (CFG-28).
+_REREAD_KINDS = frozenset({"secret", "union"})
+# A walk's value for an annotation walked without data.
+_NO_VALUE: Any = object()
+
+
+def _container(origin: object) -> Literal["object", "array"] | None:
+    """Whether a node the walk goes through holds values by key or by index."""
+    if not isinstance(origin, type) or issubclass(
+        origin, (str, bytes, bytearray, SecretStr, SecretBytes, Secret, BaseModel)
+    ):
+        return None
+    if issubclass(origin, Mapping):
+        return "object"
+    if issubclass(origin, (Sequence, AbstractSet)):
+        return "array"
+    return None
+
+
+def _is_model(node: object) -> bool:
+    origin = typing.get_origin(node) or node
+    return isinstance(origin, type) and issubclass(origin, BaseModel)
+
+
+def _walks(node: object) -> bool:
+    """Whether the walk goes into ``node``, a model or a collection, rather than
+    stopping at it as a position."""
+    return _is_model(node) or _container(typing.get_origin(node) or node) is not None
+
+
+def _ref_kind(node: object) -> _RefKind | None:
+    """The kind of position ``node`` is, by its members that aren't models or
+    collections, or ``None`` for a node the walk goes into: models, entered by their
+    own fields."""
+    node = _strip(node)
+    members = _members(node)
+    members = (node,) if members is None else tuple(_strip(m) for m in members)
+    holds = set()
+    for member in members:
+        origin = typing.get_origin(member) or member
+        if _walks(member):
+            continue
+        if isinstance(origin, type) and issubclass(origin, (SecretStr, SecretBytes)):
+            holds.add("reread")
+        elif isinstance(origin, type) and issubclass(origin, Secret):
+            holds.add("once")
+        else:
+            holds.add("plain")
+    if not holds:
+        return None
+    if "plain" not in holds:
+        return "secret" if "reread" in holds else "read-once secret"
+    if "reread" in holds:
+        return "union"
+    return "read-once union" if "once" in holds else "plain"
+
+
+def _shape(value: Any) -> Literal["object", "array"] | None:
+    """Which of a union's walked members a value can take: a mapping or a model takes
+    models and mappings, a list, tuple or set the other collections. A marker, a
+    tuple too, is text."""
+    if isinstance(value, (Mapping, BaseModel)):
+        return "object"
+    if isinstance(value, (list, tuple, AbstractSet)) and not isinstance(value, _Marker):
+        return "array"
+    return None
+
+
+def _positions(
+    annotation: object, value: Any = _NO_VALUE, below: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], object, Any]]:
+    """Each position ``value`` reaches in ``annotation``, as its loc below the field,
+    its node and the value there. A union is entered by the members the value's shape
+    can take: a mapping by its models and mappings, a list by its other collections,
+    anything else by the rest, which are one position. Models are yielded as one node,
+    to be entered by each one's own fields. Without a value, each position of the
+    annotation is yielded once, and each member is entered.
+    """
+    node = _strip(annotation)
+    members = _members(node)
+    if members is None:
+        members = (node,)
+    elif value is None:
+        return
+    ends = tuple(m for m in members if not _walks(_strip(m)))
+    walked = [_strip(m) for m in members if _walks(_strip(m))]
+    if value is not _NO_VALUE:
+        shape = _shape(value)
+        if shape is None:
+            walked = []
+        else:
+            ends = ()
+            walked = [
+                m
+                for m in walked
+                if ("object" if _is_model(m) else _container(typing.get_origin(m) or m))
+                == shape
+            ]
+    if ends:
+        whole = len(ends) == len(members)
+        yield below, node if whole else typing.Union[ends], value  # noqa: UP007
+    models = tuple(m for m in walked if _is_model(m))
+    if models:
+        yield below, models[0] if len(models) == 1 else typing.Union[models], value  # noqa: UP007
+    for member in walked:
+        if not _is_model(member):
+            yield from _inside(member, value, below)
+
+
+def _inside(
+    node: object, value: Any, below: tuple[int | str, ...]
+) -> Iterable[tuple[tuple[int | str, ...], object, Any]]:
+    """The positions ``value`` reaches inside a collection."""
+    origin = typing.get_origin(node) or node
+    args = typing.get_args(node)
+    if _container(origin) == "object":
+        inner = args[1] if len(args) == 2 else Any
+        if value is _NO_VALUE:
+            yield from _positions(inner, value, below)
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                yield from _positions(inner, item, (*below, key))
+        return
+    fixed = origin is tuple and args and args[-1] is not Ellipsis
+    inners = args if fixed else (args[0] if args else Any,)
+    if value is _NO_VALUE:
+        for inner in inners:
+            yield from _positions(inner, value, below)
+    elif isinstance(value, (list, tuple, AbstractSet)):
+        for i, item in enumerate(value):
+            if fixed and i >= len(inners):
+                break
+            yield from _positions(inners[i if fixed else 0], item, (*below, i))
+
+
+def _below(loc: tuple[int | str, ...]) -> str:
+    """A loc below an item, as a path writes it: ``[0]`` for an index, ``.key`` for a
+    key or a field."""
+    return "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in loc)
+
+
+def _setting(info: FieldInfo) -> bool | Literal["optional"] | None:
+    """A field's ``references`` as given."""
+    extra = info.json_schema_extra
+    return extra.get("references") if isinstance(extra, dict) else None
+
+
+def _follows(
+    setting: bool | Literal["optional"] | None, kind: _RefKind
+) -> Literal[False, True, "optional"]:
+    """Whether a position of ``kind`` follows references under a field's setting
+    (CFG-23). Only a secret that reads again may be missing (CFG-28)."""
+    if setting is None:
+        return kind != "plain"
+    if setting == "optional" and kind not in _REREAD_KINDS:
+        return True
+    return setting
+
+
+def _field_follows(info: FieldInfo) -> Literal[False, True, "optional"]:
+    """Whether any of a field's own positions follows, and as what (CFG-15)."""
+    setting = _setting(info)
+    kinds = {_ref_kind(node) for _, node, _ in _positions(info.annotation)}
+    if not any(_follows(setting, k) for k in kinds if k is not None):
+        return False
+    return "optional" if setting == "optional" else True
+
+
+def _text(value: Any) -> str | None:
+    """The text a value written in code holds, to be checked for a reference, or
+    ``None`` when it holds none. A referenced secret is never read here."""
+    if isinstance(value, _Referenced):
+        return None
+    if isinstance(value, (SecretStr, SecretBytes, Secret)):
+        value = value.get_secret_value()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value if isinstance(value, str) else None
+
+
+def _is_reference(text: str, kind: _RefKind) -> bool:
+    """Whether text at a following position is a reference: on a secret kind, any
+    scheme is one (CFG-25); elsewhere, only a prefix a connection answers (CFG-23)."""
+    if kind in _SECRET_KINDS:
+        return SCHEME.match(text) is not None
+    return text.startswith(PREFIXES)
+
+
+_DEFAULT_REFERENCE = (
+    "{}: a default can't be a reference; write it in the config file, an env var or "
+    "a flag"
+)
+
+
+def _refuse_reference_default(
+    annotation: object,
+    setting: bool | Literal["optional"] | None,
+    value: Any,
+    path: str,
+) -> None:
+    """Refuse a default written as a reference, at any depth (CFG-24)."""
+    for below, node, held in _positions(annotation, value):
+        kind = _ref_kind(node)
+        if kind is None:  # models, each entered by its own fields
+            if isinstance(held, BaseModel):
+                models: tuple[Any, ...] = (type(held),)
+            else:
+                models = tuple(
+                    typing.get_origin(m) or m for m in _members(node) or (node,)
+                )
+            for model in models:
+                for name, info in model.model_fields.items():
+                    key = _key(model, name, info)
+                    if isinstance(held, BaseModel):
+                        inner = getattr(held, name, None)
+                    elif isinstance(held, Mapping) and key in held:
+                        inner = held[key]
+                    else:
+                        continue
+                    _refuse_reference_default(
+                        info.annotation,
+                        _setting(info),
+                        inner,
+                        f"{path}{_below(below)}.{key}",
+                    )
+        elif _follows(setting, kind):
+            text = _text(held)
+            if text is not None and _is_reference(text, kind):
+                raise _SectionError(_DEFAULT_REFERENCE.format(f"{path}{_below(below)}"))
+
+
+_OPTIONAL_REFUSED = (
+    '{}: references="optional" takes an item holding SecretStr or SecretBytes, alone, '
+    "with a plain type or in a collection"
+)
+
+
+def _check_references(info: FieldInfo, path: str) -> None:
+    """Refuse ``"optional"`` where no secret reads again (CFG-28), and a default
+    written as a reference (CFG-24)."""
+    setting = _setting(info)
+    if setting == "optional":
+        kinds = {_ref_kind(node) for _, node, _ in _positions(info.annotation)}
+        if not kinds & _REREAD_KINDS:
+            raise _SectionError(_OPTIONAL_REFUSED.format(path))
+    if info.default_factory is None and not info.is_required():
+        _refuse_reference_default(info.annotation, setting, info.default, path)
+
+
 def _walk_items(
     cls: type[BaseModel],
     loc: tuple[str, ...],
@@ -652,6 +931,7 @@ def _walk_items(
                 sensitive=name in _sensitive_fields(cls)
                 or (leaf and _holds_secret(info.annotation)),
                 takes=_takes(info),
+                references=extra.get("references"),
                 info=info,
             )
         )
@@ -911,7 +1191,8 @@ class _Loaded(NamedTuple):
 
     ``sources`` maps each leaf item's path to where its value came from. ``boot_line``
     names each item not at its default, its value and its source: the server logs it
-    each time serving starts.
+    each time serving starts. ``references`` is the record of the references the load
+    resolved, with the line logged after the boot line.
     """
 
     config: Config
@@ -919,6 +1200,7 @@ class _Loaded(NamedTuple):
     sources: Mapping[str, Source]
     boot_line: str
     schema: Callable[[], dict[str, Any]]
+    references: References
 
 
 def _bad_values(what: str) -> TypeError:
@@ -1699,6 +1981,16 @@ def _boot_line(
     return "config: " + (", ".join(shown) if shown else "all defaults")
 
 
+def _references(refs: Sequence[_Ref]) -> References:
+    """The record of ``refs``, with its line, each reference masked as the boot line
+    masks a string (CFG-29), and the connections' prefixes masked the same way."""
+    line = None
+    if refs:
+        shown = ", ".join(f"{ref.path}={_mask(ref.reference)}" for ref in refs)
+        line = f"references: {shown}"
+    return References(refs, line, tuple(str(_mask(p)) for p in PREFIXES))
+
+
 def _drop(data: Mapping[str, Any], loc: tuple[str, ...]) -> dict[str, Any]:
     """``data`` without the value at ``loc``, copying the mappings on the way down."""
     head, rest = loc[0], loc[1:]
@@ -1813,19 +2105,346 @@ def _run_hooks(
     return validated, lines
 
 
+class _Marker(NamedTuple):
+    """A reference a text source wrote at a position that follows them, and that
+    source, until the merge has settled which value stands (CFG-24)."""
+
+    reference: str
+    source: Source
+
+
+class _Position(NamedTuple):
+    """A position a text source's data reaches in the composed model: its loc in the
+    data, its loc by each field's key, as the items and paths have it (CFG-13), the
+    pattern of pydantic's error locs at it, the length of its field's loc, its node,
+    its kind, its field and its value. ``mixed`` says the models of a union reach it by
+    different rules (CFG-23)."""
+
+    loc: tuple[int | str, ...]
+    keyed: tuple[int | str, ...]
+    pattern: tuple[Any, ...]
+    depth: int
+    node: object
+    kind: _RefKind
+    info: FieldInfo
+    value: Any
+    mixed: bool = False
+
+
+def _reach(
+    node: object,
+    data: Any,
+    loc: tuple[int | str, ...],
+    keyed: tuple[int | str, ...],
+    pattern: tuple[Any, ...],
+) -> Iterable[_Position]:
+    """Each position the mappings in ``data`` reach in a model, or in each model of a
+    union, at any depth."""
+    if not isinstance(data, Mapping):
+        return
+    for member in _members(node) or (node,):
+        model = typing.get_origin(member) or member
+        for name, info in model.model_fields.items():
+            for key in _accepts(model, name, info):
+                if key not in data:
+                    continue
+                field, at = (*loc, key), (*keyed, _key(model, name, info))
+                for below, inner, value in _positions(info.annotation, data[key]):
+                    here, there = (*field, *below), (*at, *below)
+                    kind = _ref_kind(inner)
+                    shown = (
+                        *pattern,
+                        key,
+                        *_tagged(info.annotation, below, last=kind is None),
+                    )
+                    if kind is None:
+                        yield from _reach(inner, value, here, there, shown)
+                    else:
+                        yield _Position(
+                            here, there, shown, len(field), inner, kind, info, value
+                        )
+
+
+# Where pydantic's error loc names a union's member, in a position's pattern.
+_TAG: Any = object()
+
+
+def _tagged(
+    annotation: object, below: tuple[int | str, ...], *, last: bool
+) -> tuple[Any, ...]:
+    """``below``, a loc under a field of ``annotation``, as a pattern of pydantic's
+    error locs: with ``_TAG`` after each union of several members it goes through, and
+    at its end when ``last`` and the node there is one."""
+    pattern: list[Any] = []
+    node = _strip(annotation)
+    for part in below:
+        members = _members(node)
+        if members is not None:
+            if len(members) > 1:
+                pattern.append(_TAG)
+            shape = "array" if isinstance(part, int) else "object"
+            node = next(
+                (
+                    _strip(m)
+                    for m in members
+                    if _container(typing.get_origin(_strip(m)) or _strip(m)) == shape
+                ),
+                Any,
+            )
+        pattern.append(part)
+        args = typing.get_args(node)
+        fixed = typing.get_origin(node) is tuple and args and args[-1] is not Ellipsis
+        if _container(typing.get_origin(node) or node) == "object":
+            node = _strip(args[1]) if len(args) == 2 else Any
+        elif fixed and isinstance(part, int):
+            node = _strip(args[part]) if part < len(args) else Any
+        else:
+            node = _strip(args[0]) if args else Any
+    members = _members(node)
+    if last and members is not None and len(members) > 1:
+        pattern.append(_TAG)
+    return tuple(pattern)
+
+
+def _under(loc: tuple[int | str, ...], pattern: tuple[Any, ...]) -> bool:
+    """Whether a pydantic error loc is at or below a position's pattern."""
+    return len(loc) >= len(pattern) and all(
+        p is _TAG or p == part for p, part in zip(pattern, loc, strict=False)
+    )
+
+
+def _model_positions(model: type[BaseModel], data: Any) -> Iterable[_Position]:
+    """Each position the mappings in ``data`` reach in ``model``'s fields, at any
+    depth, once. Where the models of a union reach one by rules that differ in its
+    kind or whether it follows, it is the first that follows, ``mixed``."""
+    found: dict[tuple[int | str, ...], list[_Position]] = {}
+    for position in _reach(model, data, (), (), ()):
+        found.setdefault(position.loc, []).append(position)
+    for each in found.values():
+        rules = {(p.kind, _follows(_setting(p.info), p.kind)) for p in each}
+        following = [p for p in each if _follows(_setting(p.info), p.kind)]
+        if len(rules) > 1 and following:
+            yield following[0]._replace(mixed=True)
+        else:
+            yield each[0]
+
+
+def _with(data: Any, loc: tuple[int | str, ...], value: Any) -> Any:
+    """``data`` with ``value`` at ``loc``, copying each mapping and list on the way."""
+    if not loc:
+        return value
+    head, rest = loc[0], loc[1:]
+    if isinstance(data, Mapping):
+        return {**data, head: _with(data[head], rest, value)}
+    items = list(data)
+    items[typing.cast(int, head)] = _with(items[typing.cast(int, head)], rest, value)
+    return items
+
+
+def _spot(model: type[BaseModel], layer: _Layer) -> _Layer:
+    """A text source's layer with each reference at a following position replaced by
+    a marker. On a position that holds only secrets, any scheme is one, to be refused
+    unless a connection answers it (CFG-25)."""
+    data: Any = layer.data
+    for at in _model_positions(model, layer.data):
+        if (
+            isinstance(at.value, str)
+            and _follows(_setting(at.info), at.kind)
+            and _is_reference(at.value, at.kind)
+        ):
+            data = _with(data, at.loc, _Marker(at.value, _source(at.loc, [layer])))
+    return layer._replace(data=data)
+
+
+def _ref_path(loc: tuple[int | str, ...]) -> str:
+    """A reference's path, to the index or key below its item (CFG-13)."""
+    return f"{loc[0]}{_below(loc[1:])}"
+
+
+def _secret_type(member: object, secret: type) -> bool:
+    stripped = _strip(member)
+    return isinstance(stripped, type) and issubclass(stripped, secret)
+
+
+def _secret_check(
+    node: object, metadata: Sequence[Any]
+) -> tuple[bool, Callable[[str], None]]:
+    """Whether a secret position holds bytes, and the check of the text each read
+    gives: its secret member's type, with ``metadata``, refusing as pydantic does but
+    never with the text (CFG-28)."""
+    # Each member as written, so its own Annotated metadata is kept.
+    members = _members(node) or (node,)
+    strs = [m for m in members if _secret_type(m, SecretStr)]
+    as_bytes = not strs
+    member = (
+        strs[0] if strs else next(m for m in members if _secret_type(m, SecretBytes))
+    )
+    annotation = Annotated[member, *metadata] if metadata else member
+    adapter = TypeAdapter(annotation)
+
+    def check(text: str) -> None:
+        try:
+            adapter.validate_python(text.encode() if as_bytes else text)
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_url=False)
+            raise ValueError(_message(errors[0])) from None
+
+    return as_bytes, check
+
+
+class _Resolved(NamedTuple):
+    """What resolving a load's markers gives: the data with values in their place,
+    each reference resolved, the error lines, the positions a value read once filled
+    with their path, reference and source, and the positions that failed, each by its
+    pattern of pydantic's error locs, and the positions a value read once filled by
+    their keys."""
+
+    data: dict[str, Any]
+    refs: tuple[_Ref, ...]
+    lines: list[str]
+    filled: dict[tuple[Any, ...], tuple[str, str, Source]]
+    failed: frozenset[tuple[Any, ...]]
+    read: frozenset[tuple[int | str, ...]]
+
+
+_NO_CONNECTION = "no connection answers this value's prefix; the prefixes are {}"
+_MIXED = "the members of its union don't agree whether it follows references"
+
+
+def _resolve(
+    composition: _Composition, data: dict[str, Any], resolver: Resolver
+) -> _Resolved:
+    """Read each marker the merge left (CFG-26, CFG-27). A secret that reads again
+    holds a ``_Referenced*``; any other position takes the text, to be validated as if
+    written there. A reference that fails is an error line, and its position holds
+    ``None``, whose own errors aren't reported."""
+    items = {item.loc: item.path for item in composition.items}
+    refs: list[_Ref] = []
+    lines: list[str] = []
+    filled: dict[tuple[Any, ...], tuple[str, str, Source]] = {}
+    failed: set[tuple[Any, ...]] = set()
+    read: set[tuple[int | str, ...]] = set()
+    for at in list(_model_positions(composition.model, data)):
+        if not isinstance(at.value, _Marker):
+            continue
+        loc, info = at.loc, at.info
+        path, (reference, source) = _ref_path(at.keyed), at.value
+        item = next(
+            items[at.keyed[:n]]
+            for n in range(len(at.keyed), 0, -1)
+            if at.keyed[:n] in items
+        )
+        value: Any = None
+        if at.mixed:
+            lines.append(f"  {path} ({source}): {_MIXED}")
+        elif resolver.prefix_of(reference) is None:
+            reason = _NO_CONNECTION.format(", ".join(resolver.prefixes))
+            lines.append(f"  {path} ({source}): {reason}")
+        elif at.kind in _REREAD_KINDS:
+            as_bytes, check = _secret_check(
+                at.node, info.metadata if at.depth == len(loc) else ()
+            )
+            held = Held(
+                reference, path, item, source, resolver.reader(reference), check
+            )
+            try:
+                held.read()
+            except ConfigError as exc:
+                # One that may be missing holds its reference, to read later (CFG-28).
+                if not (held.missing and _setting(info) == "optional"):
+                    lines.append(f"  {exc}")
+                    held = None
+            if held is not None:
+                value = (_ReferencedBytes if as_bytes else _ReferencedStr)(held)
+                refs.append(_Ref(path, item, reference, held))
+        else:
+            try:
+                value = resolver.reader(reference)()
+            except _ReadFailed as exc:
+                lines.append(f"  {path} ({source}): {exc.args[0]}")
+            else:
+                filled[at.pattern] = (path, reference, source)
+                read.add(at.keyed)
+                refs.append(_Ref(path, item, reference, None))
+        if value is None:
+            failed.add(at.pattern)
+        data = _with(data, loc, value)
+    return _Resolved(
+        data, tuple(refs), lines, filled, frozenset(failed), frozenset(read)
+    )
+
+
+def _held_positions(
+    instance: BaseModel, loc: tuple[int | str, ...] = ()
+) -> Iterable[tuple[tuple[int | str, ...], object, FieldInfo, Any]]:
+    """Each position a validated model holds, at any depth: its loc, its node, its
+    field and its value."""
+    cls = type(instance)
+    for name, info in cls.model_fields.items():
+        field = (*loc, _key(cls, name, info))
+        value = getattr(instance, name, None)
+        for below, node, held in _positions(info.annotation, value, field):
+            if _ref_kind(node) is not None:
+                yield below, node, info, held
+            elif isinstance(held, BaseModel):
+                yield from _held_positions(held, below)
+
+
+_IN_CODE = (
+    "a value given in code can't be a reference; write it in the config file, an env "
+    "var or a flag"
+)
+
+
+def _references_in_code(
+    loaded: Config, layers: Sequence[_Layer], resolved: _Resolved | None
+) -> list[str]:
+    """A line for each value given in code, made by a ``default_factory`` or held by a
+    hook's section that is a reference (CFG-24). The text sources' references are
+    resolved by now, and what one read is the value, never a reference again."""
+    read = frozenset() if resolved is None else resolved.read
+    lines: list[str] = []
+    for loc, node, info, value in _held_positions(loaded):
+        kind = typing.cast(_RefKind, _ref_kind(node))
+        if loc in read or not _follows(_setting(info), kind):
+            continue
+        text = _text(value)
+        if text is not None and _is_reference(text, kind):
+            lines.append(f"  {_ref_path(loc)} ({_source(loc, layers)}): {_IN_CODE}")
+    return lines
+
+
 def _validate(
-    composition: _Composition, data: Mapping[str, Any], layers: Sequence[_Layer]
+    composition: _Composition,
+    data: Mapping[str, Any],
+    layers: Sequence[_Layer],
+    resolved: _Resolved | None = None,
 ) -> tuple[Config | None, list[str]]:
-    """The composed model validated from ``data``, or the error line of each failure."""
+    """The composed model validated from ``data``, or the error line of each failure.
+
+    An error at a position a reference filled names the reference's path and the
+    reference (CFG-28); one at a position whose reference failed was already said.
+    """
     try:
         return composition.model.model_validate(data), []
     except ValidationError as exc:
-        return None, [
-            f"  {_path(error['loc'], composition.model)} "
-            f"({_source(error['loc'], layers)}): "
+        errors = exc.errors(include_input=False, include_url=False)
+    lines: list[str] = []
+    for error in errors:
+        loc = tuple(error["loc"])
+        if resolved is not None:
+            if any(_under(loc, at) for at in resolved.failed):
+                continue
+            at = next((at for at in resolved.filled if _under(loc, at)), None)
+            if at is not None:
+                path, reference, source = resolved.filled[at]
+                lines.append(f"  {path} ({source}): {reference}: {_message(error)}")
+                continue
+        lines.append(
+            f"  {_path(loc, composition.model)} ({_source(loc, layers)}): "
             f"{_message(error)}"
-            for error in exc.errors(include_input=False, include_url=False)
-        ]
+        )
+    return None, lines
 
 
 def _load(
@@ -1936,6 +2555,7 @@ def _load(
         )
         lines += env_errors + _removed_env(read, environ) + arg_errors
         layers += [layer for layer in (env, arg) if layer.names]
+        layers = [_spot(composition.model, layer) for layer in layers]
 
     layers, shape_errors = _check_shapes(items, layers)
     lines += shape_errors
@@ -1943,8 +2563,14 @@ def _load(
     for layer in layers:
         data = _merge(data, layer.data)
     data = _over_defaults(composition.model, data)
+    resolved: _Resolved | None = None
+    if values is None:
+        assert environ is not None
+        resolved = _resolve(composition, data, Resolver(environ, Path.cwd()))
+        data = resolved.data
+        lines += resolved.lines
     # Built outside an ``except``, so no original error is on a chain.
-    loaded, errors = _validate(composition, data, layers)
+    loaded, errors = _validate(composition, data, layers, resolved)
     lines += errors
     if not lines and hooks:
         assert loaded is not None
@@ -1953,7 +2579,12 @@ def _load(
             layers.append(
                 _Layer("hook", validated, tuple(((key,), None) for key in validated))
             )
-            loaded, lines = _validate(composition, {**data, **validated}, layers)
+            loaded, lines = _validate(
+                composition, {**data, **validated}, layers, resolved
+            )
+    if not lines:
+        assert loaded is not None
+        lines = _references_in_code(loaded, layers, resolved)
     if lines:
         raise ConfigError("the config did not load:\n" + "\n".join(lines))
     assert loaded is not None
@@ -1973,6 +2604,7 @@ def _load(
         record,
         _boot_line(leaves, loaded, record),
         lambda: _schema_of(composition, hooked),
+        _references(() if resolved is None else resolved.refs),
     )
 
 
@@ -2011,6 +2643,12 @@ class LoadedConfig:
     def sources(self) -> Mapping[str, Source]:
         """Where each value came from, by dotted path. Read-only."""
         return self._loaded.sources
+
+    @property
+    def references(self) -> Mapping[str, str]:
+        """Each reference as written, by its path below its item, in item order:
+        read-only, and empty when the config holds none (CFG-29)."""
+        return self._loaded.references.record
 
 
 def load_config(
@@ -2115,9 +2753,10 @@ class _Schema(GenerateJsonSchema):
 
     Pydantic marks ``SecretStr`` and ``SecretBytes`` as ``writeOnly``, but not
     ``Secret[T]``, so the mark is written from each model's fields rather than read from
-    pydantic's output. ``_scrub`` then drops every marked property's default and
-    examples. The properties of each class in ``unread`` lose their ``env`` and
-    ``arg``, which a hooked section's items don't read.
+    pydantic's output. ``references`` is written the same way, on each field with a
+    position that follows them (CFG-15). ``_scrub`` then drops every marked property's
+    default and examples. The properties of each class in ``unread`` lose their
+    ``env`` and ``arg``, which a hooked section's items don't read.
     """
 
     unread: typing.ClassVar[frozenset[type]] = frozenset()
@@ -2132,6 +2771,13 @@ class _Schema(GenerateJsonSchema):
             prop = properties.get(_schema_key(name, cls.model_fields[name]))
             if isinstance(prop, dict):
                 prop["sensitive"] = True
+        for name, info in cls.model_fields.items():
+            prop = properties.get(_schema_key(name, info))
+            if isinstance(prop, dict):
+                prop.pop("references", None)
+                follows = _field_follows(info)
+                if follows:
+                    prop["references"] = follows
         if cls in self.unread:
             for prop in properties.values():
                 if isinstance(prop, dict):

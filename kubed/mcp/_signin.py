@@ -25,6 +25,7 @@ from starlette.websockets import WebSocket
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 
 from ._carry import SIGNED_IN, _Carry
+from ._config import ConfigError
 from .auth import Principal
 from .container import SERVING
 from .inject import _locate
@@ -75,7 +76,12 @@ class _TokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> _Signed | None:
         if not token.isascii():
             return None
-        expected = self._token.get_secret_value().encode()
+        try:
+            expected = self._token.get_secret_value().encode()
+        except ConfigError:
+            # A token behind a reference that fails lets nobody in on it, and
+            # MultiAuth goes on to OIDC (AUTH-5, CFG-28).
+            return None
         if not hmac.compare_digest(token.encode(), expected):
             return None
         return _Signed(

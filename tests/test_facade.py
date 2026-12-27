@@ -243,11 +243,12 @@ print(json.dumps({{
 """
 
 
-# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the six modules of kubed.mcp's eager imports.
+# What importing kubed.mcp, or kubed.mcp.redis alone, loads: the seven modules of kubed.mcp's eager imports.
 LIGHT = {
     "loaded": [
         "kubed.mcp._builtins",
         "kubed.mcp._config",
+        "kubed.mcp._references",
         "kubed.mcp.components",
         "kubed.mcp.logs",
         "kubed.mcp.redis",
@@ -402,7 +403,8 @@ def test_a_submodule_still_imports_from_the_package() -> None:
     [
         ("kubed.mcp.telemetry", set(), {"_config"}),
         ("kubed.mcp.logs", set(), {"_config"}),
-        ("kubed.mcp._config", {"yaml"}, {"components"}),
+        ("kubed.mcp._config", {"yaml"}, {"components", "_references"}),
+        ("kubed.mcp._references", set(), set()),
         (
             "kubed.mcp._builtins",
             set(),

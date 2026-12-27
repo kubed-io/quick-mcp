@@ -19,6 +19,16 @@ from kubed.mcp.auth import Principal, TokenAuth, principal
 NONE: dict[str, str] = {}
 TOKEN = {"Authorization": "Bearer s3cret"}
 WRONG = {"Authorization": "Bearer nope"}
+INITIALIZE = {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "t", "version": "1"},
+    },
+}
 
 
 def _server(environ: dict[str, str]) -> QuickMCP:
@@ -92,3 +102,39 @@ async def test_on_stdio_nothing_is_checked() -> None:  # AUTH-5
     )
     async with Client(transport) as client:
         assert (await client.call_tool("whoami", {})).data == "anonymous"
+
+
+async def test_a_rotated_token_file_is_followed(tmp_path) -> None:  # AUTH-5, CFG-27
+    token = tmp_path / "t"
+    token.write_text("one\n")
+    mcp = _server({"AUTH_TOKEN": f"file://{token}"})
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+
+        async def codes(*bearers: str) -> list[int]:
+            got = []
+            for bearer in bearers:
+                headers = {"Authorization": f"Bearer {bearer}"}
+                got.append((await http.get("/thing", headers=headers)).status_code)
+                call = await http.post(
+                    "/mcp",
+                    headers={
+                        **headers,
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json=INITIALIZE,
+                )
+                got.append(call.status_code)
+            return got
+
+        assert await codes("one") == [200, 200]
+        token.write_text("two\n")
+        assert await codes("two", "one") == [200, 200, 401, 401]
+        token.write_text(" \n")
+        assert await codes("two", "one") == [401] * 4
+        token.write_text("two\n")
+        if os.geteuid() != 0:  # root reads a file of mode 000
+            token.chmod(0)
+            assert await codes("two") == [401] * 2
+            token.chmod(0o600)
+        token.unlink()
+        assert await codes("two", "one") == [401] * 4

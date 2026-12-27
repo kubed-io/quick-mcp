@@ -41,6 +41,14 @@ class Ready(BaseModel):
     components: dict[str, Readiness]
 
 
+class HealthConfig(BaseModel):
+    """The config's connections, and the references whose last read failed, counted
+    by the item that holds each (HLT-11)."""
+
+    connections: list[str]
+    failed: dict[str, int]
+
+
 class ComponentFailed(BaseModel):
     """What ``/health`` reports for a component whose ``health()`` failed."""
 
@@ -71,7 +79,8 @@ def _keys(
 
 
 def _health_model(keyed: Mapping[str, type[BaseModel] | None]) -> type[BaseModel]:
-    """The ``/health`` answer: a ``components`` model with an optional field per key."""
+    """The ``/health`` answer: a ``components`` model with an optional field per key,
+    and the optional ``config`` (HLT-11)."""
     # A key is only ever an alias: as a field name it could be private or shadow a
     # model attribute. A failed component reports ``ComponentFailed``, not its model.
     fields: dict[str, Any] = {
@@ -92,6 +101,7 @@ def _health_model(keyed: Mapping[str, type[BaseModel] | None]) -> type[BaseModel
         name=(str, ...),
         version=(str, ...),
         components=(components, Field(...)),
+        config=(HealthConfig | None, Field(None)),
     )
 
 
@@ -131,12 +141,16 @@ class _Health:
             if reported is None:
                 continue
             components[key] = reported
-        return {
+        answer = {
             "status": "ok",
             "name": mcp.server.name,
             "version": self._version,
             "components": components,
         }
+        config = mcp._references.health()
+        if config is not None:
+            answer["config"] = config
+        return answer
 
     async def readiness(self) -> tuple[int, dict[str, Any]]:
         """The ``/ready`` code and body: each ``ready()`` run at once, cached."""

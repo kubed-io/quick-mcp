@@ -76,6 +76,14 @@ def test_check_prints_the_boot_line(capsys):
     assert capsys.readouterr().out == "config: server.port=9000 (arg --port)\n"
 
 
+def test_check_prints_the_references_line(capsys):  # CLI-4, CFG-29
+    assert cli(["check"], {"REDIS_PASSWORD": "env://P", "P": "pw"}) == 0
+    assert capsys.readouterr().out == (
+        "config: redis.password=*** (env REDIS_PASSWORD)\n"
+        "references: redis.password=env://P\n"
+    )
+
+
 def test_an_unknown_command_exits_2(capsys):
     assert cli(["shcema"]) == 2
     assert (

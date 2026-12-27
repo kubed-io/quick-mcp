@@ -51,6 +51,7 @@ class TelemetrySettings(Config):
         doc="Pyroscope server address; setting it turns profiles on.",
         env="TELEMETRY_PROFILES",
         arg="--telemetry-profiles",
+        references=False,  # TEL-2: its value is itself a URL
     )
     profile_cpu: bool = Field(
         True,
