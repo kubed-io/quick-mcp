@@ -295,6 +295,10 @@ def _raise(url: str) -> str:
     raise RuntimeError("MARK")
 
 
+def _no_env(url: str) -> str | None:
+    return "env is closed" if url.startswith("env://") else None
+
+
 @pytest.mark.parametrize(
     "url, answer, rule, reason",
     [
@@ -307,6 +311,7 @@ def _raise(url: str) -> str:
         ),
         ("op://v", "text", _refuse, "refused: outside the workspace"),
         ("op://v", "text", _raise, "the rule raised RuntimeError"),
+        ("ENV://A", None, _no_env, "refused: env is closed"),
         ("op://v", LookupError("MARK"), None, "nothing found"),
         (
             "op://v",

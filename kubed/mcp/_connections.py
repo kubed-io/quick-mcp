@@ -133,19 +133,22 @@ class Connections:
         """The text at ``url``, through the connection it belongs to (CON-8).
 
         ``rule`` runs first, on every call: a reason it gives refuses the read, and
-        ``None`` lets it go on; ``rule=None`` sets no limit. ``env://`` and ``file://``
-        read as the load did. A read that fails raises a ``ConfigError`` naming the
+        ``None`` lets it go on; ``rule=None`` sets no limit. The rule, and the read,
+        take the URL in CON-2's matched form. ``env://`` and ``file://`` read as the
+        load did. A read that fails raises a ``ConfigError`` naming the
         URL, masked, and why, never with a value or an exception's text.
         """
+        # The rule sees the URL as CON-2 matches it, so no case slips past it (CON-8).
+        form = _form(url)
         try:
             if rule is not None:
                 try:
-                    refused = rule(url)
+                    refused = rule(form)
                 except Exception as exc:  # noqa: BLE001 - named by its type alone
                     raise _ReadFailed(f"the rule raised {type(exc).__name__}") from None
                 if refused is not None:
                     raise _ReadFailed(f"refused: {refused}")
-            return self._read(url)
+            return self._read(form)
         except _ReadFailed as failed:
             reason = failed.args[0]
         raise ConfigError(f"{_userinfo_masked(url)}: {reason}")
