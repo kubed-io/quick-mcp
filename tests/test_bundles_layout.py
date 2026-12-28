@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from bundle_server import fetch, kit_server, members
 from fastmcp import Client
-from plugin_server import agent_md, skill, write
+from plugin_server import agent_md, listed, skill, write
 
 from kubed.mcp import QuickMCP
 
@@ -64,6 +65,51 @@ async def test_a_renamed_agent_ships_under_its_own_name(tmp_path):
     assert mcp.plugins[1].agents == ("review@beta",)
     shipped = members(await fetch(mcp, "/plugins/t/beta.zip"))["agents/review.md"]
     assert shipped.decode() == agent_md("review")
+
+
+@pytest.mark.parametrize(
+    ("agents", "laid_out"),
+    [
+        (
+            {"./x/solo.md": "one", "./y/solo.md": "two"},
+            {"agents/solo.md": "one", "agents/solo-2.md": "two"},
+        ),
+        (
+            {"./agents/solo.md": "one", "./y/solo.md": "two"},
+            {"agents/solo.md": "one", "agents/solo-2.md": "two"},
+        ),
+        # The plugin's own files keep their paths, wherever the manifest lists them.
+        (
+            {
+                "./x/solo.md": "one",
+                "./y/solo.md": "two",
+                "./agents/solo.md": "three",
+                "./agents/solo-2.md": "four",
+            },
+            {
+                "agents/solo.md": "three",
+                "agents/solo-2.md": "four",
+                "agents/solo-3.md": "one",
+                "agents/solo-4.md": "two",
+            },
+        ),
+    ],
+    ids=["two-strangers", "own-first", "own-listed-last"],
+)
+async def test_agents_under_one_file_name_all_ship(tmp_path, agents, laid_out):
+    manifest = json.dumps({"name": "kit", "agents": list(agents)})
+    files = {".claude-plugin/plugin.json": manifest}
+    files |= {path[2:]: agent_md(name) for path, name in agents.items()}
+    mcp = kit_server(tmp_path, files)
+
+    first = await fetch(mcp, "/plugins/kit/kit.zip")
+    second = await fetch(mcp, "/plugins/kit/kit.zip")
+
+    shipped = {p: b.decode() for p, b in members(first).items() if "agents/" in p}
+    assert shipped == {path: agent_md(name) for path, name in laid_out.items()}
+    assert first.content == second.content
+    _, served, _ = await listed(mcp)
+    assert served == sorted(f"kit_{name}" for name in agents.values())
 
 
 async def test_nothing_unserved_is_shipped(tmp_path):
