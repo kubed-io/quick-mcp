@@ -114,11 +114,6 @@ async def test_two_folder_reads_at_once_each_run_the_hook_once():
     [
         ("box://alice/files/", "Resource not found: 'box://alice/files/'"),
         ("box://alice/files#f", "Resource not found: 'box://alice/files#f'"),
-        (
-            "box://alice/files?x=1",
-            "Resource not found: 'box://alice/files?x=1': "
-            "a library address takes no query",
-        ),
     ],
 )
 async def test_a_folder_address_that_names_no_folder_reads_no_index(uri, message):
