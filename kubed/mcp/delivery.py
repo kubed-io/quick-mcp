@@ -123,8 +123,14 @@ class _Partial:
 
 # kubed-mcp's known clients, by the resolved client's short name (DLV-15).
 _KNOWN_CLIENTS: Mapping[str, _Partial] = MappingProxyType(
-    {"vscode": _Partial(resources="off")}
+    {
+        "vscode": _Partial(resources="off"),
+        "claude-ai": _Partial(resources="off"),
+        "gemini-web": _Partial(resources="off"),
+    }
 )
+# The known clients that show their model no instructions (DLV-15, DLV-26).
+_HIDES_INSTRUCTIONS: frozenset[str] = frozenset({"gemini-web"})
 
 
 def _header_prefix(value: str | None) -> str | None:

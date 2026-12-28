@@ -96,6 +96,18 @@ def _written(fn: Instructions | None, resolved: Any) -> str | None:
     return prefixed(text, resolved.prefix)
 
 
+def _instructions_for(
+    fn: Instructions | None, built: str | None, resolved: Resolved
+) -> str | None:
+    """The instructions a tool description carries for a client that shows none
+    (DLV-26): ``fn``'s for ``resolved`` where DLV-11 gives them, else ``built``, and
+    None when they are none, empty or blank."""
+    text = _written(fn, resolved)
+    if text is None:
+        text = built
+    return text if text and text.strip() else None
+
+
 def _describe(result: Any, fn: Instructions | None, resolved: Resolved) -> None:
     """Writes the echo into ``result``'s ``_meta``, beside what is there, and ``fn``'s
     instructions over the built ones (DLV-11, DLV-12). ``result`` is a typed result, or
