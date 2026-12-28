@@ -11,6 +11,7 @@ import pytest
 from fastmcp import Client
 from gateway_server import kit, over_http
 from mcp.shared.exceptions import MCPError
+from mcp_types import Implementation
 from plugin_server import DEMO, ENTRY, copy
 
 from kubed.mcp import Context, QuickMCP, ResourceContent, ResourceResult
@@ -386,6 +387,209 @@ async def test_under_a_prefix_rows_are_prefixed_and_reads_take_it(tmp_path):
     assert "skill://kb/lib/guide/SKILL.md" in row["description"]
     assert read.text == direct[0].text == before[0].text
     assert "skill://kb/lib/guide/references/a.md" in read.text
+
+
+# ---- the server's words (DLV-25) ---------------------------------------------------
+
+LIST = "List every resource this server has, as resources/list does for this request."
+READ = "Read one resource by its URI, as resources/read does."
+
+
+async def described(mcp: QuickMCP, **asked) -> dict[str, str]:
+    """The description of each resource tool ``tools/list`` gives."""
+    async with over_http(mcp, **asked) as client:
+        return {
+            t.name: t.description for t in await client.list_tools() if t.name in TOOLS
+        }
+
+
+def delivery_errors(caplog) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == "kubed.mcp.delivery" and r.levelno == logging.ERROR
+    ]
+
+
+async def test_with_resources_off_the_servers_words_are_listed(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(
+        list_resources="What is here.", read_resource="Read it."
+    )
+    async with over_http(mcp, headers=OFF) as client:
+        tools = {t.name: t for t in await client.list_tools()}
+    assert tools["list_resources"].description == "What is here."
+    assert tools["read_resource"].description == "Read it."
+    assert tools["read_resource"].title == "Read a resource"
+    assert tools["read_resource"].annotations.read_only_hint is True
+    assert list(tools["read_resource"].input_schema["properties"]) == ["uri"]
+
+
+async def test_with_resources_on_neither_tool_is_listed(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(
+        list_resources="What is here.", read_resource="Read it."
+    )
+    async with over_http(mcp) as client:
+        names = {tool.name for tool in await client.list_tools()}
+        read = only(await call(client, "read_resource", uri="state://own"))
+    assert not names & set(TOOLS)
+    assert read.text == "own"
+
+
+async def test_a_shown_tool_carries_the_words(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(read_resource="Read it.")
+    got = await described(mcp, headers={"X-MCP-Show": "read_resource"})
+    assert got == {"read_resource": "Read it."}
+
+
+async def test_words_are_per_request(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(
+        read_resource=lambda d: f"For {d.client.name}." if d.client.name else None
+    )
+    named = await described(mcp, headers={**OFF, "X-MCP-Client": "codex"})
+    unnamed = await described(mcp, headers=OFF)
+    assert named["read_resource"] == "For codex."
+    assert unnamed["read_resource"] == READ
+
+
+async def test_words_set_before_the_first_plugin_show(tmp_path):
+    mcp = QuickMCP("t")
+    mcp.describe_resource_tools(read_resource="Read it.")
+    mcp.add_plugin(copy(tmp_path))
+    assert (await described(mcp, headers=OFF))["read_resource"] == "Read it."
+
+
+async def test_under_a_prefix_the_words_are_written_once(tmp_path):
+    mcp = kit(tmp_path)
+    mcp.describe_resource_tools(
+        read_resource="Start at skill://lib/guide/SKILL.md, or skill://sf/lib/guide/SKILL.md."
+    )
+    got = await described(mcp, header="sf+", headers=OFF)
+    assert got["read_resource"] == (
+        "Start at skill://sf/lib/guide/SKILL.md, or skill://sf/lib/guide/SKILL.md."
+    )
+
+
+@pytest.mark.parametrize(
+    "words",
+    [None, "", lambda d: None, lambda d: ""],
+    ids=["none", "empty", "fn-none", "fn-empty"],
+)
+async def test_no_words_keep_kubed_mcps(tmp_path, words, caplog):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(list_resources=words, read_resource=words)
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.delivery"):
+        got = await described(mcp, headers=OFF)
+    assert got == {"list_resources": LIST, "read_resource": READ}
+    assert delivery_errors(caplog) == []
+
+
+@pytest.mark.parametrize("fn", [lambda d: 1 / 0, lambda d: 3], ids=["raises", "int"])
+async def test_failing_words_keep_kubed_mcps_and_log(tmp_path, fn, caplog):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(read_resource=fn)
+    with caplog.at_level(logging.ERROR, logger="kubed.mcp.delivery"):
+        got = await described(mcp, headers=OFF)
+    assert got == {"list_resources": LIST, "read_resource": READ}
+    records = delivery_errors(caplog)
+    assert records
+    assert all("read_resource" in r.getMessage() for r in records)
+    assert all(r.getMessage().endswith("kubed-mcp's words stay") for r in records)
+
+
+async def test_a_value_of_another_type_is_refused(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(read_resource="Kept.")
+    with pytest.raises(ValueError, match=r"^read_resource .* not int$"):
+        mcp.describe_resource_tools(read_resource=3)
+    with pytest.raises(ValueError, match=r"^list_resources .* not bytes$"):
+        mcp.describe_resource_tools(list_resources=b"bytes", read_resource="Lost.")
+    assert (await described(mcp, headers=OFF))["read_resource"] == "Kept."
+
+
+async def test_a_second_call_replaces_the_first(tmp_path):
+    mcp = make(tmp_path)
+    mcp.describe_resource_tools(
+        list_resources="What is here.", read_resource="Read it."
+    )
+    mcp.describe_resource_tools(read_resource="Read this.")
+    got = await described(mcp, headers=OFF)
+    assert got == {"list_resources": LIST, "read_resource": "Read this."}
+
+
+# ---- the instructions for a client that shows none (DLV-26) -----------------------
+
+WEB = {"X-MCP-Client": "gemini-web"}
+
+
+def served(tmp_path, instructions=None) -> QuickMCP:
+    mcp = QuickMCP("t", instructions=instructions)
+    mcp.add_plugin(copy(tmp_path))
+    return mcp
+
+
+async def test_gemini_web_gets_the_instructions_whole(tmp_path):
+    text = "Read the notes first. " + "x" * 20_000 + " The end."
+    got = await described(served(tmp_path, text), headers=WEB)
+    assert got == {"list_resources": LIST, "read_resource": f"{READ}\n\n{text}"}
+
+
+async def test_gemini_web_by_its_clientinfo(tmp_path):
+    got = await described(
+        served(tmp_path, "Read the notes first."),
+        mode="legacy",
+        client_info=Implementation(name="Gemini", version="1"),
+    )
+    assert got["read_resource"] == f"{READ}\n\nRead the notes first."
+
+
+async def test_the_instructions_fn_answers_for_the_request(tmp_path):
+    mcp = served(tmp_path, "Built.")
+    mcp.instructions(lambda d: f"via {d.via}, skills {d.skills}")
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nvia mcp, skills None"
+    mcp.instructions(lambda d: None)
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nBuilt."
+
+
+@pytest.mark.parametrize("client", ["claude-ai", "vscode"])
+async def test_other_clients_keep_kubed_mcps_words(tmp_path, client):
+    got = await described(served(tmp_path, "Built."), headers={"X-MCP-Client": client})
+    assert got == {"list_resources": LIST, "read_resource": READ}
+
+
+async def test_the_servers_words_win(tmp_path):
+    mcp = served(tmp_path, "Built.")
+    mcp.describe_resource_tools(read_resource="Mine.")
+    assert (await described(mcp, headers=WEB))["read_resource"] == "Mine."
+    mcp.describe_resource_tools(read_resource=lambda d: None)
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nBuilt."
+
+
+@pytest.mark.parametrize("built", [None, "", "  \n"], ids=["none", "empty", "blank"])
+async def test_no_instructions_add_nothing(tmp_path, built):
+    got = await described(served(tmp_path, built), headers=WEB)
+    assert got["read_resource"] == READ
+    mcp = served(tmp_path / "fn")
+    mcp.instructions(lambda d: "")
+    assert (await described(mcp, headers=WEB))["read_resource"] == READ
+
+
+async def test_under_a_prefix_the_instructions_are_written_once(tmp_path):
+    want = f"{READ}\n\nSee skill://sf/lib/guide/SKILL.md."
+    mcp = kit(tmp_path / "fn")
+    mcp.instructions(lambda d: "See skill://lib/guide/SKILL.md.")
+    got = await described(mcp, header="sf+", headers=WEB)
+    assert got["read_resource"] == want
+    mcp = kit(tmp_path / "built")
+    mcp.server.instructions = "See skill://lib/guide/SKILL.md."
+    got = await described(mcp, header="sf+", headers=WEB)
+    assert got["read_resource"] == want
 
 
 # ---- one request, one set (#18) ----------------------------------------------------
