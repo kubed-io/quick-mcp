@@ -66,7 +66,7 @@ def _header(header: str, names: list[str], hinted: bool) -> str | None:
     edited = header[:start] + written + header[cut:]
     try:
         return edited if yaml.safe_load(edited) == said else None
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):  # a header that holds itself
         return None
 
 

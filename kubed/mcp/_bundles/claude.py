@@ -90,8 +90,11 @@ class Claude:
         extras = placed(contents.extra, plugin, laid)
         for path, extra in extras.items():
             data = extra.data
-            # The model reads it by its path, where Claude Code fills no variable.
-            relative = _from(posixpath.dirname(path))
+            if path.startswith(("commands/", "agents/")):
+                relative = _from_root  # Claude Code loads it as a command or an agent.
+            else:
+                # The model reads it by its path, where Claude Code fills no variable.
+                relative = _from(posixpath.dirname(path))
             laid[path] = (data, relative if isinstance(data, str) else None)
         linked = links(contents, _skill_path, extras)
         found: dict[str, bytes] = {}

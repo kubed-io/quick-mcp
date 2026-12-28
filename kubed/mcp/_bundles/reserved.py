@@ -35,7 +35,7 @@ _OFFICIAL = frozenset(
     }
 )
 
-# Without regard to case.
+# Without regard to case, and the prefix with ``.`` as ``-``.
 _INTERNAL = frozenset(
     {"inline", "builtin", "skills-dir", "synced", "claude-plugin-test"}
 )
@@ -70,7 +70,7 @@ def reserved(name: str) -> bool:
     return (
         lower.rstrip(".").replace(".", "-") in _OFFICIAL
         or lower in _INTERNAL
-        or lower.startswith(_INTERNAL_PREFIX)
+        or lower.replace(".", "-").startswith(_INTERNAL_PREFIX)
         or name in _PROPERTIES
         or _PASSES_AS_OFFICIAL.search(name) is not None
     )

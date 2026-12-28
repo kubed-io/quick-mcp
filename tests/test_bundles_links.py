@@ -144,6 +144,12 @@ EXPECTED = {
     "guide.md": "Read skills/a/SKILL.md#part and lib/x.md.\n",
     "docs/deep/guide.md": "Read ../../skills/a/SKILL.md#part and ../../lib/x.md.\n",
     "skills/a/guide.md": "Read SKILL.md#part and ../../lib/x.md.\n",
+    # Claude Code loads these as a command and an agent, and fills the variable.
+    **dict.fromkeys(
+        ("commands/extra.md", "agents/extra.md"),
+        "Read ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md#part"
+        " and ${CLAUDE_PLUGIN_ROOT}/lib/x.md.\n",
+    ),
 }
 
 
@@ -176,7 +182,7 @@ def guided(tmp_path):
     return mcp
 
 
-async def test_an_extra_files_own_links_are_from_its_folder(tmp_path):
+async def test_an_extra_files_own_links_are_written_for_its_place(tmp_path):
     mcp = guided(tmp_path)
     first = await fetch(mcp, "/plugins/kit/kit.zip")
     second = await fetch(mcp, "/plugins/kit/kit.zip")

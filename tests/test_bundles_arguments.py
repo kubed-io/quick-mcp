@@ -160,6 +160,13 @@ async def test_arguments_that_cannot_be_replaced_keep_the_file(tmp_path, header)
     assert await shipped(tmp_path, text) == text
 
 
+async def test_a_header_that_holds_itself_keeps_the_file(tmp_path):
+    # Read twice, it cannot be compared with itself to check the edit.
+    text = "---\nx: &x [*x]\narguments:\n- name: a\n---\n{{ a }}\n"
+
+    assert await shipped(tmp_path, text) == text
+
+
 async def test_a_command_only_the_servers_reader_reads_is_as_written(tmp_path):
     text = "---\ndescription: Go.\narguments: target\n---\nGo $target.\n"
     root = write(

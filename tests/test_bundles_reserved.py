@@ -43,6 +43,7 @@ def marketplace(library: str) -> str:
         "claude-plugins-v2",
         "Anthropic-Official",
         "claudeai-kit",
+        "claudeai.x",
         "toString",
     ],
 )
