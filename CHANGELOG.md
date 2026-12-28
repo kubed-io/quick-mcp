@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-28
+
 ### Fixed
 
 - Two plugins with a prompt of the same name are both served: the later one's is
