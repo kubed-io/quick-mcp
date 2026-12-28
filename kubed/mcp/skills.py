@@ -30,6 +30,7 @@ import logging
 import os
 import posixpath
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
@@ -58,6 +59,7 @@ from fastmcp.skills.provider import (
 from fastmcp.skills.skill import _validate_limits
 from fastmcp.utilities.versions import VersionSpec
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams
+from opentelemetry.trace import get_current_span
 from pydantic import Field, ValidationError
 
 from mcp.shared.exceptions import MCPError
@@ -510,6 +512,21 @@ class _Miss(MCPError, FastMCPError):
         self.log_level = logging.DEBUG
 
 
+@dataclasses.dataclass
+class _Asked:
+    """The read the call metrics ask about, and the index ReadTheIndex read for it
+    (TEL-21). It is written only for ``uri`` on ``server``: a resource function's read
+    of another server's folder shares the context, at the same address too. Mutable, so
+    a chain run in a new task reaches it."""
+
+    server: FastMCP
+    uri: str
+    index: str | None = None
+
+
+_ASKED: ContextVar[_Asked | None] = ContextVar("_ASKED", default=None)
+
+
 class ReadTheIndex(Middleware):
     """Read a folder's own URI as its ``_index.md`` (SKL-18).
 
@@ -529,6 +546,14 @@ class ReadTheIndex(Middleware):
                 raise
             index = f"{uri}/{INDEX_MD}"
             message = context.message.model_copy(update={"uri": index})
+            asked = _ASKED.get()
+            if (
+                asked is not None
+                and asked.uri == uri
+                and context.fastmcp_context.fastmcp is asked.server
+            ):
+                asked.index = index
+            span = get_current_span()
             try:
                 return await call_next(context.copy(message=message))
             except NotFoundError:
@@ -537,6 +562,11 @@ class ReadTheIndex(Middleware):
                 if exc.data != {"uri": index}:
                     raise
                 raise _Miss(uri, exc.reason) from None
+            finally:
+                # The index's read writes its own address on the request's span.
+                attributes = getattr(span, "attributes", None) or {}
+                if attributes.get("mcp.resource.uri") == index:
+                    span.set_attribute("mcp.resource.uri", uri)
 
 
 def _read_the_index(server: FastMCP) -> None:

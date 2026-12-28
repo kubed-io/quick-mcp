@@ -26,7 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
 - `mcp.serve_bundles()` serves each plugin as a zip that Claude Code installs locally.
+
+### Fixed
+
+- Reading a folder's own address no longer adds a metrics series per skill: it is labelled as its
+  `_index.md` is, and its span keeps the address you sent.
 
 ## [0.19.0] - 2026-12-28
 

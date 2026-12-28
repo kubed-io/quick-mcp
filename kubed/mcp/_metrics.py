@@ -38,6 +38,7 @@ from fastmcp.server.middleware.usage import UsageMiddleware
 from fastmcp.utilities.versions import VersionSpec
 
 from .gateway import _TakeThePrefix
+from .skills import _ASKED, _Asked
 
 if TYPE_CHECKING:
     from .plugins import Plugins, _ReadLabels
@@ -209,7 +210,8 @@ class _ReadObserver(Middleware):
     A file the plugin layer serves is labelled by its pattern, library and plugin, read
     or failed. Otherwise the label is the ``uri_template`` of the template the URI
     matches; a read that succeeds without one is labelled by its URI, and one that fails
-    without one is not labelled. A cancellation goes through unlabelled.
+    without one is not labelled. A folder's own read is labelled as the read of the
+    index ``ReadTheIndex`` read for it. A cancellation goes through unlabelled.
     """
 
     def __init__(self, server: FastMCP, plugins: Plugins) -> None:
@@ -220,13 +222,16 @@ class _ReadObserver(Middleware):
         matched = _MATCHED.get()
         if matched is None:
             return await call_next(context)
-        uri = str(context.message.uri)
+        asked = _Asked(self._server, str(context.message.uri))
+        token = _ASKED.set(asked)
         try:
             result = await call_next(context)
         except Exception:
-            await self._label(matched, context, uri, failed=True)
+            await self._label(matched, context, asked.index or asked.uri, failed=True)
             raise
-        await self._label(matched, context, uri, failed=False)
+        finally:
+            _ASKED.reset(token)
+        await self._label(matched, context, asked.index or asked.uri, failed=False)
         return result
 
     async def _label(
