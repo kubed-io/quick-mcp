@@ -6,10 +6,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .. import skills
 from ..plugins import Plugins
 
 if TYPE_CHECKING:
-    from .. import skills
     from ..plugins import Plugin, _Material, _Pin
 
 
@@ -26,6 +26,13 @@ class Contents:
     rules: tuple[_Material, ...]
     prefix: str | None
     schemes: tuple[str, ...]
+
+
+def shipped(skill: skills.Skill) -> dict[str, bytes]:
+    """The files of ``skill`` an archive holds: those MCP serves, so no hidden path,
+    index or manifest."""
+    unserved = skills._unserved(skill.files)
+    return {path: data for path, data in skill.files.items() if path not in unserved}
 
 
 class ArchiveFailed(Exception):
