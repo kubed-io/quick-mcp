@@ -18,7 +18,7 @@ _LONE_PERCENT = re.compile(rb"%(?![0-9A-Fa-f]{2})")
 _PATH = "!$&'()*+,;=:@/"
 # Each is matched whole: a header that says more than this could name another place.
 _SCHEME = re.compile(r"[Hh][Tt][Tt][Pp][Ss]?")
-_HOST = re.compile(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?")
+_HOST = re.compile(r"(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?")
 _PREFIX = re.compile(r"|/|(?:/(?:[A-Za-z0-9._~!$&'()*+;=:@-]|%[0-9A-Fa-f]{2})+)+/?")
 
 
@@ -72,7 +72,8 @@ def _host(request: Request) -> str:
     name, value = "X-Forwarded-Host", _first(request, "x-forwarded-host")
     if value is None:
         name, value = "Host", _first(request, "host") or ""
-    if not _HOST.fullmatch(value):
+    found = _HOST.fullmatch(value)
+    if found is None or int(found[1] or 0) > 65535:
         raise BadAddress(f"{name} is not a host")
     return value
 
@@ -86,7 +87,10 @@ def _front(request: Request) -> str:
     mount = quote(root.removeprefix(server), safe=_PATH)
     sent = _first(request, "x-forwarded-prefix")
     if not sent:
-        return quote(server.rstrip("/"), safe=_PATH) + mount
+        # It is as the server was given it, and without a leading "/" it would
+        # join onto the host.
+        own = server.strip("/")
+        return (f"/{quote(own, safe=_PATH)}" if own else "") + mount
     # A client that reads "%2E" as "." would climb out of the prefix too.
     if not _PREFIX.fullmatch(sent) or any(
         unquote(segment) in (".", "..") for segment in sent.split("/")

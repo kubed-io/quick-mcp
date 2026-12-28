@@ -27,6 +27,7 @@ BAD_HOSTS = [
     "a b",
     ":443",
     "a.example.com:x",
+    "a.example.com:65536",
 ]
 BAD_PREFIXES = [
     "kb",
@@ -71,6 +72,10 @@ def url_of(response: httpx.Response) -> str:
         (
             {"X-Forwarded-Host": "[2001:db8::1]:8443"},
             "http://[2001:db8::1]:8443/plugins/kit/kit.zip",
+        ),
+        (
+            {"Host": "kb.example.com:65535"},
+            "http://kb.example.com:65535/plugins/kit/kit.zip",
         ),
         ({"X-Forwarded-Prefix": "/"}, "http://127.0.0.1/plugins/kit/kit.zip"),
         ({"X-Forwarded-Prefix": ""}, "http://127.0.0.1/plugins/kit/kit.zip"),
@@ -139,6 +144,28 @@ async def test_the_archive_route_reads_no_address(tmp_path):
     assert found.status_code == 200
 
 
+async def test_the_first_of_two_header_lines_counts(tmp_path):
+    mcp = kit_server(tmp_path, FILES)
+    lines = [("X-Forwarded-Prefix", "/kb"), ("X-Forwarded-Prefix", "/inner")]
+
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        found = await http.get(MARKETPLACE, headers=lines)
+
+    assert url_of(found) == f"http://127.0.0.1/kb{ZIP}"
+
+
+def rooted(app, root):
+    """``app`` as a server started with the root path ``root`` calls it: the root
+    path in the scope, and in front of the path, as written."""
+
+    async def served(scope, receive, send):
+        path = root + scope["path"]
+        scope = {**scope, "root_path": root, "path": path, "raw_path": path.encode()}
+        await app(scope, receive, send)
+
+    return served
+
+
 @pytest.mark.parametrize(
     ("server_root", "mount", "headers", "front"),
     [
@@ -147,6 +174,15 @@ async def test_the_archive_route_reads_no_address(tmp_path):
         ("", "/api", {"X-Forwarded-Prefix": "/api"}, "/api/api"),
         ("", "/a b", {}, "/a%20b"),
         ("/kb", "", {}, "/kb"),
+        ("/k b", "", {}, "/k%20b"),
+        ("kb", "", {}, "/kb"),
+        ("kb/", "", {}, "/kb"),
+        ("/kb/", "", {}, "/kb"),
+        ("/", "", {}, ""),
+        ("kb", "/api", {}, "/kb/api"),
+        ("kb/", "/api", {}, "/kb/api"),
+        ("/kb/", "/api", {}, "/kb/api"),
+        ("/", "/api", {}, "/api"),
         ("/kb", "", {"X-Forwarded-Prefix": "/kb"}, "/kb"),
         ("/kb", "", {"X-Forwarded-Prefix": "/edge/kb"}, "/edge/kb"),
         ("/kb", "", {"X-Forwarded-Prefix": "/"}, ""),
@@ -159,13 +195,12 @@ async def test_the_address_holds_where_the_app_is_served(
 ):
     inner = kit_server(tmp_path, FILES).server.http_app()
     app = Starlette(routes=[Mount(mount, app=inner)]) if mount else inner
-    # As a server started with a root path sends it: in the path and in root_path.
-    transport = httpx.ASGITransport(app=app, root_path=server_root)
+    transport = httpx.ASGITransport(app=rooted(app, server_root))
 
     async with (
         inner.router.lifespan_context(inner),
         httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as http,
     ):
-        found = await http.get(server_root + mount + MARKETPLACE, headers=headers)
+        found = await http.get(mount + MARKETPLACE, headers=headers)
 
     assert url_of(found) == f"http://127.0.0.1{front}{ZIP}"
