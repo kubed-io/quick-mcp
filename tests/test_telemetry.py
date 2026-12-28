@@ -2765,6 +2765,59 @@ async def test_a_read_of_another_servers_folder_leaves_the_label(
     assert labelled(duration_points(metered, name)) == [((label, None, None), 1)]
 
 
+@pytest.mark.parametrize(
+    ("declared", "label"),
+    [
+        ("skill://lib/guide", "skill://lib/guide"),
+        ("skill://{library}/{name}", "skill://{library}/{name}"),
+    ],
+)
+async def test_a_relay_to_another_servers_folder_keeps_its_label(
+    metered, tmp_path, declared, label
+) -> None:
+    other = QuickMCP("relayed-to")
+    other.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+    name = f"relay-{declared}"
+    mcp = QuickMCP(name, config={"telemetry": TelemetrySettings(otel=True)})
+
+    async def relay(library: str = "lib", name: str = "guide") -> str:
+        (content,) = (
+            await other.server.read_resource(f"skill://{library}/{name}")
+        ).contents
+        return str(content.content)
+
+    async def static() -> str:
+        return await relay()
+
+    mcp.resource(declared)(relay if "{" in declared else static)
+    async with Client(mcp.server) as client:
+        await client.read_resource("skill://lib/guide")
+    assert labelled(duration_points(metered, name)) == [((label, None, None), 1)]
+
+
+@pytest.mark.parametrize("joined", ["mounted", "proxied"])
+async def test_a_folders_read_of_a_joined_server_is_labelled_as_its_index_is(
+    metered, joined
+) -> None:
+    from fastmcp.server import create_proxy
+
+    child = FastMCP("child")
+
+    @child.resource("data://{box}/_index.md")
+    def index(box: str) -> str:
+        return box
+
+    name = f"folder-{joined}"
+    mcp = QuickMCP(name, config={"telemetry": TelemetrySettings(otel=True)})
+    mcp.server.mount(child if joined == "mounted" else create_proxy(child))
+    mcp.add_middleware(ReadTheIndex())
+    async with Client(mcp.server) as client:
+        await client.read_resource("data://one")
+    assert labelled(duration_points(metered, name)) == [
+        (("data://{box}/_index.md", None, None), 1)
+    ]
+
+
 async def test_a_folders_read_run_in_a_new_task_keeps_its_label(
     metered, tmp_path
 ) -> None:

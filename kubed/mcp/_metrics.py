@@ -222,7 +222,7 @@ class _ReadObserver(Middleware):
         matched = _MATCHED.get()
         if matched is None:
             return await call_next(context)
-        asked = _Asked(str(context.message.uri))
+        asked = _Asked(self._server, str(context.message.uri))
         token = _ASKED.set(asked)
         try:
             result = await call_next(context)

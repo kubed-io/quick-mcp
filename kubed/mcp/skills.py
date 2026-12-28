@@ -515,10 +515,11 @@ class _Miss(MCPError, FastMCPError):
 @dataclasses.dataclass
 class _Asked:
     """The read the call metrics ask about, and the index ReadTheIndex read for it
-    (TEL-21). It is written only for ``uri``: a resource function's read of another
-    server's folder shares the context. Mutable, so a chain run in a new task reaches
-    it."""
+    (TEL-21). It is written only for ``uri`` on ``server``: a resource function's read
+    of another server's folder shares the context, at the same address too. Mutable, so
+    a chain run in a new task reaches it."""
 
+    server: FastMCP
     uri: str
     index: str | None = None
 
@@ -546,7 +547,11 @@ class ReadTheIndex(Middleware):
             index = f"{uri}/{INDEX_MD}"
             message = context.message.model_copy(update={"uri": index})
             asked = _ASKED.get()
-            if asked is not None and asked.uri == uri:
+            if (
+                asked is not None
+                and asked.uri == uri
+                and context.fastmcp_context.fastmcp is asked.server
+            ):
                 asked.index = index
             span = get_current_span()
             try:
