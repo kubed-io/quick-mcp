@@ -416,16 +416,6 @@ async def test_a_clash_is_refused_and_serves_nothing(tmp_path):
     assert prompts == ["kit_greet"]
 
 
-def test_a_prompt_clash_is_refused(tmp_path):
-    clash = write(
-        tmp_path / "clash",
-        {"commands/greet.md": "---\ndescription: Again.\n---\nAgain.\n"},
-    )
-    mcp = served((DEMO, None))
-    with pytest.raises(PluginError, match="prompt greet is already served"):
-        mcp.add_plugin(clash)
-
-
 async def test_another_namespace_does_not_clash():
     mcp = served((DEMO, None), (DEMO, "kit"))
     assert await skill_uris(mcp) == ["skill://kit/demo-guide/SKILL.md", ENTRY]
@@ -757,14 +747,6 @@ async def test_the_first_in_path_order_wins_a_joined_name(tmp_path, caplog):
         f"prompt db_migrate is already served by {base / 'commands/db/migrate.md'}; "
         f"{base / 'commands/db_migrate.md'} is skipped"
     ) in caplog.text
-
-
-async def test_a_clash_across_plugins_is_still_refused(tmp_path):
-    first = write(tmp_path / "one", {"commands/db/migrate.md": command_md()})
-    second = write(tmp_path / "two", {"commands/db_migrate.md": command_md()})
-    mcp = served((first, None))
-    with pytest.raises(PluginError, match="prompt db_migrate is already served"):
-        mcp.add_plugin(second)
 
 
 def manifest(root: Path, data: dict) -> Path:

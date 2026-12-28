@@ -1,6 +1,6 @@
 """Readers and names: how a plugin's commands are read (PLUG-62), its prompts and agents
-named (PLUG-63), and a clashing agent renamed when its plugin enters a set (PLUG-64,
-PLUG-65, PLUG-74)."""
+named (PLUG-63), and a clashing agent or prompt renamed when its plugin enters a set
+(PLUG-64, PLUG-65, PLUG-74, PLUG-88)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,22 @@ from fastmcp import Client
 from fastmcp.prompts import Message, Prompt, PromptResult
 from gateway_server import KIT_TREE, over_http
 from mcp_types import ImageContent
-from plugin_server import DEMO, ENTRY, agent_md, command_md, listed, served, write
+from plugin_server import (
+    DEMO,
+    ENTRY,
+    agent_md,
+    command_md,
+    listed,
+    served,
+    skill,
+    write,
+)
 from skill_server import request
 
 from kubed.mcp import QuickMCP
 from kubed.mcp.agents import META_KEY, parse_agent, served_as
-from kubed.mcp.plugins import AgentFile, PluginError
+from kubed.mcp.plugins import AgentFile, PluginError, View
+from kubed.mcp.prompts import META_KEY as PROMPT_KEY
 from kubed.mcp.prompts import read_command
 from kubed.mcp.protocol import MCPError
 
@@ -36,11 +46,11 @@ async def test_the_prefix_is_the_namespaces_first_segment():
 def test_plugins_under_one_first_segment_clash_on_a_prompt(tmp_path):
     loki = write(tmp_path / "loki", {"commands/greet.md": command_md()})
     k6 = write(tmp_path / "k6", {"commands/greet.md": command_md()})
-    mcp = served((loki, "grafana/loki"))
-    with pytest.raises(
-        PluginError, match="prompt grafana_greet is already served by plugin loki"
-    ):
-        mcp.add_plugin(k6, namespace="grafana/k6")
+    mcp = served((loki, "grafana/loki"), (k6, "grafana/k6"))
+    assert [p.prompts for p in mcp.plugins] == [
+        ("grafana_greet",),
+        ("grafana_greet@k6",),
+    ]
 
 
 async def test_a_namespace_below_the_servers_name_is_prefixed():
@@ -536,6 +546,221 @@ def test_served_as_leaves_the_agent_given_untouched():
     assert renamed.detail["_meta"]["io.example/x"] == {"a": 1}
     assert (json.dumps(agent.card), json.dumps(agent.detail)) == (card, detail)
     assert served_as(agent, "review", {}) is agent
+
+
+# ---- prompts renamed on set entry (PLUG-88) ----------------------------------------
+
+
+def reviewers(tmp_path, *names):
+    """A plugin of each name under the server's name, each with commands/review.md, its
+    text naming it, and a skill, an agent and a command of its own."""
+    return [
+        (
+            write(
+                tmp_path / name,
+                {
+                    ".claude-plugin/plugin.json": json.dumps({"name": name}),
+                    "commands/review.md": "---\ndescription: Review.\narguments:\n"
+                    f"  - name: what\n---\n{name} reviews {{{{ what }}}}.\n",
+                    f"commands/{name}.md": command_md(),
+                    f"skills/{name}/SKILL.md": skill(name),
+                    f"agents/{name}.md": agent_md(name),
+                },
+            ),
+            None,
+        )
+        for name in names
+    ]
+
+
+async def rendered(client, name):
+    result = await client.get_prompt(name, {"what": "it"})
+    return result.messages[0].content.text.strip()
+
+
+async def test_a_second_plugins_prompt_is_served_renamed(tmp_path, caplog):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta"))
+    assert await listed(mcp) == (
+        ["alpha", "beta", "review", "review@beta"],
+        ["alpha", "beta"],
+        ["skill://t/alpha/SKILL.md", "skill://t/beta/SKILL.md"],
+    )
+    assert mcp.plugins[1].prompts == ("beta", "review@beta")
+    assert mcp.plugins[1].skipped == ()
+    async with Client(mcp.server) as client:
+        assert await rendered(client, "review") == "alpha reviews it."
+        assert await rendered(client, "review@beta") == "beta reviews it."
+    warned = [m for m in caplog.messages if "serves it as" in m]
+    assert warned == [
+        "prompt review is already served by plugin alpha, so plugin beta serves it as "
+        "review@beta"
+    ]
+
+
+async def test_a_renamed_prompts_name_and_address_agree(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta"))
+    uri = "prompt://t/review@beta.md"
+    async with Client(mcp.server) as client:
+        (row,) = [p for p in await client.list_prompts() if p.name == "review@beta"]
+        meta = row.meta[PROMPT_KEY]
+        assert (meta["name"], meta["uri"]) == ("review@beta", uri)
+        assert meta["uriTemplate"] == f"{uri}{{?arguments}}"
+        assert "beta reviews" in (await client.read_resource(uri))[0].text
+        first = (await client.read_resource("prompt://t/review.md"))[0].text
+        assert "alpha reviews" in first
+        filled = await client.read_resource(f'{uri}?arguments={{"what":"it"}}')
+        assert filled[0].text.strip() == "beta reviews it."
+        index = json.loads(
+            (await client.read_resource("prompt://t/_index.json"))[0].text
+        )
+    (entry,) = [r for r in index if r["name"] == "review@beta"]
+    assert entry["uri"] == uri and entry["_meta"][PROMPT_KEY] == meta
+
+
+async def test_three_plugins_with_one_prompt_name_all_serve_it(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta", "gamma"))
+    assert [p.prompts[-1] for p in mcp.plugins] == [
+        "review",
+        "review@beta",
+        "review@gamma",
+    ]
+    async with Client(mcp.server) as client:
+        assert await rendered(client, "review@gamma") == "gamma reviews it."
+
+
+async def test_a_prefixed_prompt_is_renamed_under_its_own_namespace(tmp_path):
+    (one, _), (two, _) = reviewers(tmp_path, "kit", "draw")
+    mcp = served((one, "kit"), (two, "kit/draw"))
+    assert mcp.plugins[1].prompts == ("kit_draw", "kit_review@draw")
+    async with Client(mcp.server) as client:
+        text = await client.read_resource("prompt://kit/draw/kit_review@draw.md")
+    assert "draw reviews" in text[0].text
+
+
+def test_a_taken_new_name_skips_just_that_prompt(tmp_path, caplog):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta"))
+    again = write(
+        tmp_path / "again",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "beta"}),
+            "commands/review.md": command_md(),
+            "commands/other.md": command_md(),
+        },
+    )
+    third = mcp.add_plugin(again)
+    assert third.prompts == ("other",)
+    reason = "prompt review@beta is already served by plugin beta"
+    assert third.skipped == (("commands/review.md", reason),)
+    mcp.add_plugin(write(tmp_path / "late", {"commands/x.md": command_md()}))
+    said = f"plugin beta: prompt commands/review.md is skipped: {reason}"
+    assert caplog.messages.count(said) == 1
+
+
+def test_a_prompt_rename_needs_a_usable_plugin_name(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha"))
+    late = mcp.add_plugin(
+        write(
+            tmp_path / "my plugin",
+            {"commands/review.md": command_md(), "commands/x.md": command_md()},
+        )
+    )
+    assert late.prompts == ("x",)
+    reason = "prompt name 'review@my plugin' is not a usable name"
+    assert late.skipped == (("commands/review.md", reason),)
+
+
+async def test_a_kept_plugin_gets_its_plain_prompt_back(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta"))
+    staging = mcp.plugin_set()
+    kept = staging.keep(mcp.plugins[1])
+    mcp.serve(staging)
+    assert kept.prompts == ("beta", "review")
+    async with Client(mcp.server) as client:
+        assert await rendered(client, "review") == "beta reviews it."
+        text = await client.read_resource("prompt://t/review.md")
+        assert "beta reviews" in text[0].text
+        with pytest.raises(MCPError):
+            await client.get_prompt("review@beta", {})
+        with pytest.raises(MCPError):
+            await client.read_resource("prompt://t/review@beta.md")
+
+
+async def test_a_reload_keeps_each_prompts_name(tmp_path, caplog):
+    roots = reviewers(tmp_path, "alpha", "beta")
+    mcp = served(*roots)
+    beta = mcp.plugins[1]
+    # alpha read again and beta kept: the order decides, so nothing moves.
+    staging = mcp.plugin_set()
+    staging.add(roots[0][0])
+    assert staging.keep(beta) is beta
+    mcp.serve(staging)
+    assert (await listed(mcp))[0] == ["alpha", "beta", "review", "review@beta"]
+    assert len([m for m in caplog.messages if "serves it as" in m]) == 1
+    # beta first: it takes the plain name, and alpha read again is the one renamed.
+    turned = mcp.plugin_set()
+    assert turned.keep(beta).prompts == ("beta", "review")
+    assert turned.add(roots[0][0]).prompts == ("alpha", "review@alpha")
+    mcp.serve(turned)
+    async with Client(mcp.server) as client:
+        assert await rendered(client, "review@alpha") == "alpha reviews it."
+
+
+async def test_a_rewritten_build_serves_the_renamed_prompt(tmp_path):
+    mcp = QuickMCP("t")
+    names = []
+
+    @mcp.command_reader
+    def reader(text, path, name, plugin):
+        names.append(name)
+        return read_command(text, path, name, plugin)
+
+    for root, _ in reviewers(tmp_path, "alpha", "beta"):
+        mcp.add_plugin(root)
+    sites = []
+
+    def rewrite(site, text):
+        sites.append((site.kind, site.path, site.uri))
+        return text.replace("reviews", "checks")
+
+    mcp.add_rewriter(rewrite)
+    async with Client(mcp.server) as client:
+        assert await rendered(client, "review@beta") == "beta checks it."
+        (row,) = [p for p in await client.list_prompts() if p.name == "review@beta"]
+    assert row.meta[PROMPT_KEY]["name"] == "review@beta"
+    assert "review@beta" not in names  # a reader is given the name as read
+    assert ("command", "commands/review.md", "prompt://t/review@beta.md") in sites
+
+
+async def test_a_renamed_prompts_index_site_is_its_files_folder(tmp_path):
+    one = write(tmp_path / "one", {"commands/sub/x.md": command_md()})
+    two = write(tmp_path / "two", {"commands/sub/x.md": command_md()})
+    mcp = served((one, "a"), (two, "a/b"))
+    sites = {}
+    mcp.add_rewriter(lambda site, text: sites.setdefault(site.uri, site.path) and text)
+    assert (await listed(mcp))[0] == ["a_sub_x", "a_sub_x@two"]
+    assert sites["prompt://a/b/_index.md"] == "commands"
+
+
+async def test_a_view_of_the_later_plugin_alone_keeps_its_new_name(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha", "beta"))
+    mcp.plugin_view(lambda: View("beta", lambda plugin: plugin.name == "beta"))
+    assert (await listed(mcp))[0] == ["beta", "review@beta"]
+
+
+def test_a_skill_still_refuses_a_plugin_whose_prompt_is_renamed(tmp_path):
+    (alpha, _), (beta, _) = reviewers(tmp_path, "alpha", "beta")
+    write(beta, {"skills/alpha/SKILL.md": skill("alpha")})
+    mcp = served((alpha, None))
+    with pytest.raises(PluginError, match=r"skill://t/alpha/SKILL\.md is already"):
+        mcp.add_plugin(beta)
+    assert (mcp.generation, len(mcp.plugins)) == (1, 1)
+
+
+async def test_plugins_without_a_prompt_clash_serve_the_objects_as_read(tmp_path):
+    mcp = served(*reviewers(tmp_path, "alpha"))
+    read = mcp._plugins.current[0]
+    assert read.plugin is read.read
+    assert read.prompts is read.read_prompts
 
 
 # ---- agent_meta (PLUG-73) ----------------------------------------------------------
