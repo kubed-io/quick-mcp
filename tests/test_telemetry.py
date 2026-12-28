@@ -2700,7 +2700,9 @@ async def test_an_index_and_a_manifest_read_are_labelled_by_the_layer(
 # A folder's own address, and the index ReadTheIndex reads in its place (SKL-18).
 FOLDERS = {
     "skill://lib/guide": "skill://{library}/{path}/_index.md",
+    "skill://lib/guide/references": "skill://{library}/{path}/_index.md",
     "prompt://lib": "prompt://{library}/{path}/_index.md",
+    "agent://lib": "agent://{library}/{path}/_index.md",
 }
 
 
@@ -2708,12 +2710,78 @@ FOLDERS = {
 async def test_a_folders_own_read_is_labelled_as_its_index_is(
     metered, tmp_path, folder
 ) -> None:
-    name = f"folder-{folder.split(':')[0]}"
+    name = f"folder-{folder}"
     async with Client(kit_reads(name, tmp_path).server) as client:
         await client.read_resource(folder)
         await client.read_resource(f"{folder}/_index.md")
     assert labelled(duration_points(metered, name)) == [
         ((FOLDERS[folder], "lib", "kit"), 2)
+    ]
+
+
+async def test_a_folders_read_behind_a_prefix_is_labelled_as_its_index_is(
+    metered, tmp_path
+) -> None:
+    mcp = QuickMCP(
+        "folder-prefixed",
+        header_prefix="Kb",
+        config={"telemetry": TelemetrySettings(otel=True)},
+    )
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+    async with over_http(mcp, headers={"Kb-Resource-Prefix": "kb+"}) as client:
+        await client.read_resource("kb+skill://lib/guide")
+        await client.read_resource("kb+skill://lib/guide/_index.md")
+    assert labelled(duration_points(metered, "folder-prefixed")) == [
+        (("skill://{library}/{path}/_index.md", "lib", "kit"), 2)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("uri", "label"),
+    [("data://about", "data://about"), ("item://guide", "item://{id}")],
+)
+async def test_a_read_of_another_servers_folder_leaves_the_label(
+    metered, tmp_path, uri, label
+) -> None:
+    other = QuickMCP("other")
+    other.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+    name = f"outer-{uri}"
+    mcp = QuickMCP(name, config={"telemetry": TelemetrySettings(otel=True)})
+
+    async def relayed() -> str:
+        await other.server.read_resource("skill://lib/guide")
+        return "read"
+
+    @mcp.resource("data://about")
+    async def about() -> str:
+        return await relayed()
+
+    @mcp.resource("item://{id}")
+    async def item(id: str) -> str:
+        return await relayed()
+
+    async with Client(mcp.server) as client:
+        await client.read_resource(uri)
+    assert labelled(duration_points(metered, name)) == [((label, None, None), 1)]
+
+
+async def test_a_folders_read_run_in_a_new_task_keeps_its_label(
+    metered, tmp_path
+) -> None:
+    from fastmcp.server.middleware import Middleware
+
+    class InATask(Middleware):
+        async def on_read_resource(self, context, call_next):
+            return await asyncio.create_task(call_next(context))
+
+    mcp = QuickMCP("folder-task", config={"telemetry": TelemetrySettings(otel=True)})
+    # Before the plugin, which adds ReadTheIndex, so the new task is outside it.
+    mcp.add_middleware(InATask())
+    mcp.add_plugin(write(tmp_path / "kit", KIT_TREE), namespace="lib")
+    async with Client(mcp.server) as client:
+        await client.read_resource("skill://lib/guide")
+    assert labelled(duration_points(metered, "folder-task")) == [
+        (("skill://{library}/{path}/_index.md", "lib", "kit"), 1)
     ]
 
 
@@ -2765,7 +2833,7 @@ async def test_no_point_carries_a_served_uri(metered, tmp_path) -> None:
         for p in duration_points(metered, "no-uri")
         if p.attributes["mcp.method.name"] == "resources/read"
     ]
-    assert len(points) == 5
+    assert len(points) == 6
     for point in points:
         for value in point.attributes.values():
             assert not str(value).startswith(

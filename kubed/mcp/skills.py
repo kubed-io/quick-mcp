@@ -512,9 +512,18 @@ class _Miss(MCPError, FastMCPError):
         self.log_level = logging.DEBUG
 
 
-# The address ReadTheIndex reads in a folder's place: the call metrics label the
-# folder's read by it (TEL-21).
-_INDEX_READ: ContextVar[str | None] = ContextVar("_INDEX_READ", default=None)
+@dataclasses.dataclass
+class _Asked:
+    """The read the call metrics ask about, and the index ReadTheIndex read for it
+    (TEL-21). It is written only for ``uri``: a resource function's read of another
+    server's folder shares the context. Mutable, so a chain run in a new task reaches
+    it."""
+
+    uri: str
+    index: str | None = None
+
+
+_ASKED: ContextVar[_Asked | None] = ContextVar("_ASKED", default=None)
 
 
 class ReadTheIndex(Middleware):
@@ -536,7 +545,9 @@ class ReadTheIndex(Middleware):
                 raise
             index = f"{uri}/{INDEX_MD}"
             message = context.message.model_copy(update={"uri": index})
-            _INDEX_READ.set(index)
+            asked = _ASKED.get()
+            if asked is not None and asked.uri == uri:
+                asked.index = index
             span = get_current_span()
             try:
                 return await call_next(context.copy(message=message))
