@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `mcp.serve_bundles()` serves each plugin as a zip that Claude Code installs locally.
+- Each library is a Claude Code marketplace, served by `mcp.serve_bundles()`, to add by URL and install from.
 
 ### Fixed
 
