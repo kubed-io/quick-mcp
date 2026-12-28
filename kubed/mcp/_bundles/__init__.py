@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse, Response
 
+from .. import _signin
 from ..openapi import Error, _declare
 from ..plugins import _pinned_around
 from . import forms
+from .opened import knowing_nobody
 from .routes import routes
 from .zipped import zipped
 
@@ -21,24 +24,28 @@ if TYPE_CHECKING:
 def serve(mcp: QuickMCP, path: str, public: bool) -> None:
     """Serves ``GET <path>/<library>/<plugin>.zip`` on ``mcp`` (BND-2)."""
 
-    async def bundle_archive(request: Request) -> Response:
+    async def bundle_archive(sent: Request) -> Response:
         """One plugin's archive, as the request is served it."""
-        library = request.path_params["library"]
-        name = request.path_params["plugin"]
-
-        async def answer() -> Response:
-            # The view, the delivery settings and the prefix read this request, and
-            # one set is read throughout (BND-2).
-            pin = await mcp._plugins.pinned()
-            plugin = routes(pin.build).plugins.get((library, name))
-            if plugin is None:
-                return _not_found()
-            return Response(
-                zipped(forms.pick(request).members(plugin)),
-                media_type="application/zip",
+        library = sent.path_params["library"]
+        name = sent.path_params["plugin"]
+        # Read on each request, so a sign-in added after serve_bundles counts (BND-17).
+        opened = public and _signin.record(mcp._container) is not None
+        with knowing_nobody(sent) if opened else nullcontext(sent) as request:
+            return await _pinned_around(
+                mcp._plugins, lambda: answer(request, library, name)
             )
 
-        return await _pinned_around(mcp._plugins, answer)
+    async def answer(request: Request, library: str, name: str) -> Response:
+        # The view, the delivery settings and the prefix read this request, and
+        # one set is read throughout (BND-2).
+        pin = await mcp._plugins.pinned()
+        plugin = routes(pin.build).plugins.get((library, name))
+        if plugin is None:
+            return _not_found()
+        return Response(
+            zipped(forms.pick(request).members(plugin)),
+            media_type="application/zip",
+        )
 
     _declare(
         mcp,
