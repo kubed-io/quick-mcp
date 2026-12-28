@@ -23,6 +23,11 @@ def _skill_path(name: str, file: str) -> str:
     return f"skills/{name}/{file}"
 
 
+def _from(folder: str) -> Callable[[str], str]:
+    """A path written relative to ``folder``, "" being the plugin's root."""
+    return functools.partial(posixpath.relpath, start=folder or ".")
+
+
 def _from_root(path: str) -> str:
     return f"${{CLAUDE_PLUGIN_ROOT}}/{path}"
 
@@ -61,7 +66,7 @@ class Claude:
         }
         for name, (_, skill) in contents.skills.items():
             # Relative to the skill's folder, whichever of its files the link is in.
-            relative = functools.partial(posixpath.relpath, start=f"skills/{name}")
+            relative = _from(f"skills/{name}")
             for file, data in shipped(skill).items():
                 text = text_of(file, data)
                 # A binary file goes in as served (BND-9).
@@ -85,7 +90,9 @@ class Claude:
         extras = placed(contents.extra, plugin, laid)
         for path, extra in extras.items():
             data = extra.data
-            laid[path] = (data, _from_root if isinstance(data, str) else None)
+            # The model reads it by its path, where Claude Code fills no variable.
+            relative = _from(posixpath.dirname(path))
+            laid[path] = (data, relative if isinstance(data, str) else None)
         linked = links(contents, _skill_path, extras)
         found: dict[str, bytes] = {}
         for path, (data, written) in laid.items():

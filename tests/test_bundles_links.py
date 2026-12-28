@@ -136,7 +136,15 @@ async def test_a_command_or_agent_links_an_extra_file_from_the_root(tmp_path):
         assert shipped[path].endswith(b"Read ${CLAUDE_PLUGIN_ROOT}/lib/x.md\n")
 
 
-SAID = f"Read skill://kit/a/SKILL.md and {NOTE}\n"
+SAID = f"Read skill://kit/a/SKILL.md#part and {NOTE}.\n"
+
+
+# Each place an extra file is put, and what its two links are from there.
+EXPECTED = {
+    "guide.md": "Read skills/a/SKILL.md#part and lib/x.md.\n",
+    "docs/deep/guide.md": "Read ../../skills/a/SKILL.md#part and ../../lib/x.md.\n",
+    "skills/a/guide.md": "Read SKILL.md#part and ../../lib/x.md.\n",
+}
 
 
 class Guides(Library):
@@ -155,11 +163,12 @@ class Guides(Library):
 
 
 def guided(tmp_path):
-    """A server whose extra files are ``Guides``' two and the note they name."""
+    """A server whose extra files are ``Guides``' text at three depths, its binary
+    file, and the note they name."""
     mcp = extra_server(
         tmp_path,
         {"skills/a/SKILL.md": skill("a") + f"See {NOTE}\n"},
-        ("lib/guide.md", "guides://guides/text"),
+        *((path, "guides://guides/text") for path in EXPECTED),
         ("lib/guide.bin", "guides://guides/binary"),
         X,
     )
@@ -167,14 +176,17 @@ def guided(tmp_path):
     return mcp
 
 
-async def test_an_extra_files_own_links_are_from_the_root(tmp_path):
-    shipped = await shipped_by(guided(tmp_path))
+async def test_an_extra_files_own_links_are_from_its_folder(tmp_path):
+    mcp = guided(tmp_path)
+    first = await fetch(mcp, "/plugins/kit/kit.zip")
+    second = await fetch(mcp, "/plugins/kit/kit.zip")
 
-    assert shipped["lib/guide.md"] == (
-        b"Read ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md and "
-        b"${CLAUDE_PLUGIN_ROOT}/lib/x.md\n"
-    )
+    shipped = members(first)
+
+    for path, text in EXPECTED.items():
+        assert shipped[path].decode() == text
     assert shipped["lib/guide.bin"] == SAID.encode()
+    assert second.content == first.content
 
 
 async def test_an_extra_files_gateway_form_is_translated(tmp_path):
