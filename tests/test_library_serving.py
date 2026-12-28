@@ -272,14 +272,13 @@ class Sessions(Library):
         return [Entry(f"{name}/downloads/{name}.txt")]
 
 
-async def test_a_collections_own_address_is_a_folder_miss():
+async def test_a_collections_own_address_reads_as_its_index():
     async with Client(served(Tasks()).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("tasks://tasks")
-    assert caught.value.error.message == (
-        "Resource not found: 'tasks://tasks'. tasks://tasks is a folder: "
-        "read tasks://tasks/_index.md to list it."
-    )
+        (folder,) = await client.read_resource("tasks://tasks")
+        (index,) = await client.read_resource("tasks://tasks/_index.md")
+    assert str(folder.uri) == "tasks://tasks"
+    assert folder.text == index.text
+    assert folder.text.startswith("tasks://tasks/a")
 
 
 async def test_entries_is_the_hooks_list_and_is_not_cached():

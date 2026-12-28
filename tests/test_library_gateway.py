@@ -208,20 +208,22 @@ async def test_a_prefixed_library_address_elsewhere_is_a_miss_as_sent(header, se
     assert mail.calls == []
 
 
-async def test_a_prefixed_folder_names_its_index_as_sent():
+async def test_a_prefixed_folder_reads_as_its_index_as_sent():
     sent = "kb+mail://inbox"
-    hint = (
-        f"Resource not found: {sent!r}. {sent} is a folder: read {sent}/_index.md "
-        "to list it."
-    )
     _, mcp = mailed()
     async with over_http(mcp, header="kb+") as client:
-        with pytest.raises(MCPError) as caught:
-            await request(client, "resources/read", uri=sent)
-        with pytest.raises(ToolError) as tool:
-            await client.call_tool("read_resource", {"uri": sent})
-    assert caught.value.error.message == hint
-    assert str(tool.value) == hint
+        folder = await request(client, "resources/read", uri=sent)
+        index = await request(client, "resources/read", uri=f"{sent}/_index.md")
+        tool = await client.call_tool("read_resource", {"uri": sent})
+    (content,) = folder["contents"]
+    text = index["contents"][0]["text"]
+    assert {k: content[k] for k in ("uri", "mimeType")} == {
+        "uri": sent,
+        "mimeType": "text/markdown",
+    }
+    assert content["text"] == text
+    assert text.startswith(f"{sent}/")
+    assert tool.content[0].text == text
 
 
 async def test_the_read_resource_tool_takes_the_prefix():
@@ -811,12 +813,10 @@ async def test_the_read_resource_tools_miss_writes_its_reason():
     )
 
 
-async def test_the_read_resource_tools_folder_hint_is_written_when_sent_plain():
+async def test_the_read_resource_tools_folder_read_is_written_when_sent_plain():
     _, mcp = mailed()
     async with over_http(mcp, header="kb+") as client:
-        with pytest.raises(ToolError) as tool:
-            await client.call_tool("read_resource", {"uri": "mail://inbox"})
-    assert str(tool.value) == (
-        "Resource not found: 'kb+mail://inbox'. kb+mail://inbox is a folder: read "
-        "kb+mail://inbox/_index.md to list it."
-    )
+        tool = await client.call_tool("read_resource", {"uri": "mail://inbox"})
+        index = await request(client, "resources/read", uri="kb+mail://inbox/_index.md")
+    assert tool.content[0].text == index["contents"][0]["text"]
+    assert tool.content[0].text.startswith("kb+mail://inbox/")

@@ -300,8 +300,9 @@ async def test_the_shelves_are_a_folder(served):
             "notes://shelves/ns/beta: second\n"
             "notes://shelves/{group}/{name}: A shelf's sheet.\n"
         )
-        with pytest.raises(MCPError, match=r"notes://shelves/_index\.md"):
-            await client.read_resource("notes://shelves")
+        assert await read(client, "notes://shelves") == await read(
+            client, "notes://shelves/_index.md"
+        )
         page = await read_directory(client, uri="notes://shelves")
         assert [r["uri"] for r in page["resources"]] == [
             "notes://shelves/ns/alpha",
@@ -330,8 +331,7 @@ async def test_the_queue_is_a_folder_without_its_cursor(served):
             (f"notes://queue/{a}", a, "hello"),
             (f"notes://queue/{b}", b, "again"),
         ]
-        with pytest.raises(MCPError, match=r"notes://queue/_index\.md"):
-            await client.read_resource("notes://queue")
+        assert await read(client, "notes://queue") == index
         page = await read_directory(client, uri="notes://queue")
         assert [(r["uri"], r["name"], r["description"]) for r in page["resources"]] == [
             (f"notes://queue/{a}", a, "hello"),

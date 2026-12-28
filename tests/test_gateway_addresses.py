@@ -29,7 +29,6 @@ from kubed.mcp.gateway import (
     unprefixed,
 )
 from kubed.mcp.protocol import MCPError, Middleware
-from kubed.mcp.skills import FolderNotFound
 
 pytestmark = pytest.mark.unit
 
@@ -359,45 +358,45 @@ async def test_what_resolves_to_nothing_fails_as_a_missing_one_does(
     assert (got.code, got.message, got.data) == _named(nope.value.error, missing, sent)
 
 
-async def test_the_folder_hint_names_the_uri_as_sent(tmp_path):
+# The kit's references folder as its index reads under kb+ (GW-10).
+REFERENCES_INDEX = "skill://kb/lib/guide/references/a.md: A\n"
+
+
+async def test_a_folder_reads_as_its_index_as_sent(tmp_path):
     sent = "kb+skill://lib/guide/references"
     async with over_http(kit(tmp_path), header="kb+") as client:
-        with pytest.raises(MCPError) as caught:
-            await request(client, "resources/read", uri=sent)
-    error = caught.value.error
-    assert error.message == (
-        f"Resource not found: {sent!r}. {sent} is a folder: read {sent}/_index.md to list it."
-    )
-    assert error.data == {"uri": sent}
+        folder = await request(client, "resources/read", uri=sent)
+        index = await request(client, "resources/read", uri=f"{sent}/_index.md")
+    (content,) = folder["contents"]
+    assert content["uri"] == sent
+    assert content["mimeType"] == "text/markdown"
+    assert content["text"] == index["contents"][0]["text"] == REFERENCES_INDEX
 
 
 async def test_a_tool_reading_inside_a_prefixed_request_is_told_the_address_it_sent(
     tmp_path,
 ):
-    """A server-side read misses with FastMCP's ``NotFoundError`` and a folder with
-    ``FolderNotFound``; each names the address the tool passed, not the stripped one."""
+    """A server-side read misses with FastMCP's ``NotFoundError``, naming the address
+    the tool passed, not the stripped one; a folder reads as its index, prefixed."""
     mcp = kit(tmp_path)
 
     @mcp.tool
     async def read(uri: str, ctx: Context) -> str:
         try:
-            await ctx.read_resource(uri)
-        except FolderNotFound as folder:
-            return f"folder: {folder.miss}"
+            result = await ctx.read_resource(uri)
         except NotFoundError as missing:
             return f"missing: {missing}"
-        return "read"
+        return f"read: {result.contents[0].content}"
 
     missing = "kb+skill://lib/nope/SKILL.md"
     folder = "kb+skill://lib/guide/references"
     async with over_http(mcp, header="kb+") as client:
         miss = (await client.call_tool("read", {"uri": missing})).data
-        hint = (await client.call_tool("read", {"uri": folder})).data
+        text = (await client.call_tool("read", {"uri": folder})).data
+        index = await request(client, "resources/read", uri=f"{folder}/_index.md")
     assert miss == f"missing: Unknown resource: {missing!r}"
-    assert hint == (
-        f"folder: no resource at {folder!r}. "
-        f"{folder} is a folder: read {folder}/_index.md to list it."
-    )
+    assert index["contents"][0]["text"] == REFERENCES_INDEX
+    assert text == f"read: {REFERENCES_INDEX}"
 
 
 def test_any_other_error_names_the_address_as_sent():

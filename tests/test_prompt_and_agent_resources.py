@@ -33,7 +33,7 @@ from kubed.mcp.prompts import META_KEY as PROMPT_KEY
 from kubed.mcp.protocol import MCPError
 from kubed.mcp.skills import (
     DIRECTORY_READ,
-    NameTheIndex,
+    ReadTheIndex,
     SkillsExtension,
     load_skill,
     serve,
@@ -566,14 +566,14 @@ async def test_an_address_is_percent_quoted(tmp_path):
     assert [r["uri"] for r in folder] == ["prompt://kit/caf%C3%A9/x.md"]
 
 
-async def test_a_folder_read_names_its_index(tmp_path):
+async def test_a_folder_read_returns_its_index(tmp_path):
     async with Client(flow(tmp_path).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompt://selenium-flow")
-    assert caught.value.error.message == (
-        "Resource not found: 'prompt://selenium-flow'. prompt://selenium-flow is a "
-        "folder: read prompt://selenium-flow/_index.md to list it."
-    )
+        (folder,) = await client.read_resource("prompt://selenium-flow")
+        index = await read_text(client, "prompt://selenium-flow/_index.md")
+    assert str(folder.uri) == "prompt://selenium-flow"
+    assert folder.mime_type == "text/markdown"
+    assert folder.text == index
+    assert index.startswith("prompt://selenium-flow/")
 
 
 async def test_a_plugin_the_view_leaves_out_has_no_files(tmp_path):
@@ -1010,17 +1010,12 @@ async def test_folders_answer_with_no_skill(tmp_path):
     async with Client(mcp.server, mode="legacy") as client:
         extensions = client.session.server_capabilities.extensions or {}
         top = await rows_of(client, "prompt://t")
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompt://t/db")
+        folder = await read_text(client, "prompt://t/db")
         index_md = await read_text(client, "prompt://t/db/_index.md")
     assert [(r["uri"], r["mimeType"]) for r in top] == [
         ("prompt://t/db", "inode/directory")
     ]
-    assert caught.value.error.message == (
-        "Resource not found: 'prompt://t/db'. prompt://t/db is a folder: "
-        "read prompt://t/db/_index.md to list it."
-    )
-    assert index_md == "prompt://t/db/migrate.md: Migrate.\n"
+    assert folder == index_md == "prompt://t/db/migrate.md: Migrate.\n"
     # Answered, never declared: no Skills extension without a skill (PLUG-20).
     assert SkillsExtension.identifier not in extensions
     assert extensions[AGENTS_ID] == {"listChanged": False}
@@ -1044,7 +1039,7 @@ async def test_a_skills_plugin_after_a_prompts_one(tmp_path, order):
     assert "skill://kit/demo-guide/SKILL.md" in [r["uri"] for r in guide]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
     assert extensions[AGENTS_ID] == {"listChanged": False}
-    assert sum(isinstance(m, NameTheIndex) for m in mcp.server.middleware) == 1
+    assert sum(isinstance(m, ReadTheIndex) for m in mcp.server.middleware) == 1
     assert holders(mcp.server) == [FIRST[order]]
 
 
@@ -1064,7 +1059,7 @@ async def test_a_servers_own_skills_beside_its_plugins(tmp_path, order):
     assert f"{SKILL_ROOT}/SKILL.md" in [r["uri"] for r in own]
     assert [r["uri"] for r in prompts] == ["prompt://t/db"]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
-    assert sum(isinstance(m, NameTheIndex) for m in mcp.server.middleware) == 1
+    assert sum(isinstance(m, ReadTheIndex) for m in mcp.server.middleware) == 1
     assert holders(mcp.server) == [FIRST[order]]
 
 
