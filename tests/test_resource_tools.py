@@ -11,6 +11,7 @@ import pytest
 from fastmcp import Client
 from gateway_server import kit, over_http
 from mcp.shared.exceptions import MCPError
+from mcp_types import Implementation
 from plugin_server import DEMO, ENTRY, copy
 
 from kubed.mcp import Context, QuickMCP, ResourceContent, ResourceResult
@@ -517,6 +518,78 @@ async def test_a_second_call_replaces_the_first(tmp_path):
     mcp.describe_resource_tools(read_resource="Read this.")
     got = await described(mcp, headers=OFF)
     assert got == {"list_resources": LIST, "read_resource": "Read this."}
+
+
+# ---- the instructions for a client that shows none (DLV-26) -----------------------
+
+WEB = {"X-MCP-Client": "gemini-web"}
+
+
+def served(tmp_path, instructions=None) -> QuickMCP:
+    mcp = QuickMCP("t", instructions=instructions)
+    mcp.add_plugin(copy(tmp_path))
+    return mcp
+
+
+async def test_gemini_web_gets_the_instructions_whole(tmp_path):
+    text = "Read the notes first. " + "x" * 20_000 + " The end."
+    got = await described(served(tmp_path, text), headers=WEB)
+    assert got == {"list_resources": LIST, "read_resource": f"{READ}\n\n{text}"}
+
+
+async def test_gemini_web_by_its_clientinfo(tmp_path):
+    got = await described(
+        served(tmp_path, "Read the notes first."),
+        mode="legacy",
+        client_info=Implementation(name="Gemini", version="1"),
+    )
+    assert got["read_resource"] == f"{READ}\n\nRead the notes first."
+
+
+async def test_the_instructions_fn_answers_for_the_request(tmp_path):
+    mcp = served(tmp_path, "Built.")
+    mcp.instructions(lambda d: f"via {d.via}, skills {d.skills}")
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nvia mcp, skills None"
+    mcp.instructions(lambda d: None)
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nBuilt."
+
+
+@pytest.mark.parametrize("client", ["claude-ai", "vscode"])
+async def test_other_clients_keep_kubed_mcps_words(tmp_path, client):
+    got = await described(served(tmp_path, "Built."), headers={"X-MCP-Client": client})
+    assert got == {"list_resources": LIST, "read_resource": READ}
+
+
+async def test_the_servers_words_win(tmp_path):
+    mcp = served(tmp_path, "Built.")
+    mcp.describe_resource_tools(read_resource="Mine.")
+    assert (await described(mcp, headers=WEB))["read_resource"] == "Mine."
+    mcp.describe_resource_tools(read_resource=lambda d: None)
+    got = await described(mcp, headers=WEB)
+    assert got["read_resource"] == f"{READ}\n\nBuilt."
+
+
+@pytest.mark.parametrize("built", [None, "", "  \n"], ids=["none", "empty", "blank"])
+async def test_no_instructions_add_nothing(tmp_path, built):
+    got = await described(served(tmp_path, built), headers=WEB)
+    assert got["read_resource"] == READ
+    mcp = served(tmp_path / "fn")
+    mcp.instructions(lambda d: "")
+    assert (await described(mcp, headers=WEB))["read_resource"] == READ
+
+
+async def test_under_a_prefix_the_instructions_are_written_once(tmp_path):
+    want = f"{READ}\n\nSee skill://sf/lib/guide/SKILL.md."
+    mcp = kit(tmp_path / "fn")
+    mcp.instructions(lambda d: "See skill://lib/guide/SKILL.md.")
+    got = await described(mcp, header="sf+", headers=WEB)
+    assert got["read_resource"] == want
+    mcp = kit(tmp_path / "built")
+    mcp.server.instructions = "See skill://lib/guide/SKILL.md."
+    got = await described(mcp, header="sf+", headers=WEB)
+    assert got["read_resource"] == want
 
 
 # ---- one request, one set (#18) ----------------------------------------------------

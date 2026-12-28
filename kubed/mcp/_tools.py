@@ -4,7 +4,8 @@ them, as tools (DLV-6).
 A server with a plugin serves both, over every resource it has. With
 ``X-MCP-Resources: off`` they are in ``tools/list``; with ``on`` they are left out of
 it, and stay callable by name. What each says it is for is kubed-mcp's words, or the
-server's own (DLV-25).
+server's own (DLV-25), and for a client that shows its model no instructions,
+``read_resource``'s carries them (DLV-26).
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from mcp.shared.exceptions import MCPError
 
 from . import skills
 from ._media import media_type
-from .delivery import BinaryPointer, Resolved, _resolved
+from .delivery import _HIDES_INSTRUCTIONS, BinaryPointer, Resolved, _resolved
 from .gateway import prefixed
 from .request import get_context
 
@@ -78,10 +79,12 @@ class _ResourceTools(Provider):
         self,
         pointer: Callable[[], BinaryPointer | None],
         words: Callable[[], _Words],
+        instructions: Callable[[Resolved], str | None],
     ) -> None:
         super().__init__()
         self._pointer = pointer
         self._words = words
+        self._instructions = instructions
         self._tools = {
             tool.name: tool
             for tool in (
@@ -121,8 +124,15 @@ class _ResourceTools(Provider):
     def _described(self, tool: Tool) -> Tool:
         """``tool`` as given out for the current request: a copy whenever the server's
         words change its description, so the registered tool is never written on
-        (DLV-25)."""
+        (DLV-25). Where ``read_resource`` keeps kubed-mcp's words, a client that shows
+        its model no instructions finds them after a blank line (DLV-26)."""
         words = _spoken(tool.name, getattr(self._words(), tool.name))
+        if words is None and tool.name == "read_resource":
+            resolved = _resolved()
+            if resolved.client.name in _HIDES_INSTRUCTIONS:
+                instructions = self._instructions(resolved)
+                if instructions is not None:
+                    words = f"{tool.description}\n\n{instructions}"
         if words is None or words == tool.description:
             return tool
         return tool.model_copy(update={"description": words})

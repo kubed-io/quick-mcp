@@ -42,7 +42,7 @@ from ._builtins import (
 )
 from ._config import Config, ConfigError, LoadedConfig, Source, _Top, load_config
 from ._connections import Connection, Connections
-from ._handshake import _Describe
+from ._handshake import _Describe, _instructions_for
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
 from ._show import _Show
@@ -561,6 +561,11 @@ class QuickMCP:
         # request's; appended, as no other middleware needs to see it first.
         self._instructions: Instructions | None = None
         self.add_middleware(_Describe(lambda: self._instructions, self._plugins))
+        self._plugins.set_instructions(
+            lambda resolved: _instructions_for(
+                self._instructions, self.server.instructions, resolved
+            )
+        )
         # Installed libraries import here, so a broken one stops construction with the
         # config still unclaimed.
         self._libraries.load_installed()
@@ -1013,7 +1018,9 @@ class QuickMCP:
         decorator (DLV-11). A second call replaces the first.
 
         ``fn(delivery)`` is called once per ``initialize`` and once per
-        ``server/discover``, with a ``kubed.mcp.delivery.Resolved``: what the request
+        ``server/discover``, and wherever ``read_resource``'s description carries the
+        instructions for a client that shows its model none (DLV-26), with a
+        ``kubed.mcp.delivery.Resolved``: what the request
         resolved, its ``resources``, ``listed``, ``via``, gateway ``prefix`` and the
         ``extensions`` the client declares. Its string is the result's
         ``instructions``, written with the prefix as served text is. None, a raise or

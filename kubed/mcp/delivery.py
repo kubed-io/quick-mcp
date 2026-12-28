@@ -129,6 +129,8 @@ _KNOWN_CLIENTS: Mapping[str, _Partial] = MappingProxyType(
         "gemini-web": _Partial(resources="off"),
     }
 )
+# The known clients that show their model no instructions (DLV-15, DLV-26).
+_HIDES_INSTRUCTIONS: frozenset[str] = frozenset({"gemini-web"})
 
 
 def _header_prefix(value: str | None) -> str | None:

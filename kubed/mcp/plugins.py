@@ -93,7 +93,7 @@ from .agents import (
 )
 from .agents import _strings as _names
 from .agents import usable_name as _usable
-from .delivery import BinaryPointer, SkillCount, _resolved
+from .delivery import BinaryPointer, Resolved, SkillCount, _resolved
 from .entrypoints import Group
 from .prompts import _survives_json, index_meta, read_command
 from .protocol import AdvertiseLegacyExtensions
@@ -2267,6 +2267,7 @@ class Plugins:
         self._tools: _ResourceTools | None = None
         self._pointer: BinaryPointer | None = None
         self._words = _Words()
+        self._instructions: Callable[[Resolved], str | None] = lambda resolved: None
         self._state = _State(0, ())
         self._view: Callable[[], View | Awaitable[View]] | None = None
         self._rewriters: tuple[Rewriter, ...] = ()
@@ -2374,7 +2375,11 @@ class Plugins:
         either name (``_check_first``, ``Libraries.add``)."""
         if self._tools is not None:
             return
-        self._tools = _ResourceTools(lambda: self._pointer, lambda: self._words)
+        self._tools = _ResourceTools(
+            lambda: self._pointer,
+            lambda: self._words,
+            lambda resolved: self._instructions(resolved),
+        )
         self._server.add_provider(self._tools)
         self._server.add_middleware(gateway._WriteThePrefix(self._server))
 
@@ -2416,6 +2421,11 @@ class Plugins:
         """Makes ``words`` what the resource tools say they are for (DLV-25), in place
         of any earlier ones."""
         self._words = words
+
+    def set_instructions(self, fn: Callable[[Resolved], str | None]) -> None:
+        """Makes ``fn`` what ``read_resource`` asks for the server's instructions for a
+        client that shows its model none (DLV-26), in place of any earlier one."""
+        self._instructions = fn
 
     def set_view(self, fn: Callable[[], View | Awaitable[View]]) -> None:
         """Makes ``fn`` the view, called once per request and awaited when it returns
