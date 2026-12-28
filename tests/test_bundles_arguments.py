@@ -83,7 +83,7 @@ async def test_the_authors_hint_and_keys_stay(tmp_path):
     )
 
     assert await shipped(tmp_path, text) == (
-        '---\nargument-hint: <where>\narguments: ["a"]\n'
+        '---\nargument-hint: <where>\narguments: ["a"]\n# about a\n'
         "disable-model-invocation: true\n---\n$ARGUMENTS\n"
     )
 
@@ -94,6 +94,34 @@ async def test_the_lines_around_the_arguments_stay(tmp_path):
     assert await shipped(tmp_path, text) == (
         '---\n  arguments: ["a"]\n  argument-hint: "[a]"\n\n  model: inherit\n---\n\n'
         "$ARGUMENTS\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("entry", "follows"),
+    [
+        ("", "\n# invocation settings\n"),
+        ("", "  # indented, after the last item\n\n"),
+        ("  description:\n", "# after an empty value\n"),
+        ("  description: |\n    # text of the value\n", "# after a block value\n"),
+    ],
+    ids=["blank-and-comment", "indented-comment", "empty-value", "block-value"],
+)
+async def test_what_follows_the_list_stays(tmp_path, entry, follows):
+    # A comment is part of no YAML node, so the list ends at its last value.
+    text = f"---\narguments:\n- name: a\n{entry}{follows}model: inherit\n---\n{{{{ a }}}}\n"
+
+    assert await shipped(tmp_path, text) == (
+        f'---\narguments: ["a"]\nargument-hint: "[a]"\n{follows}model: inherit\n---\n'
+        "$ARGUMENTS\n"
+    )
+
+
+async def test_a_comment_between_items_goes_with_the_list(tmp_path):
+    text = "---\narguments:\n- name: a\n  # about b\n- name: b\n---\n{{ a }}\n"
+
+    assert await shipped(tmp_path, text) == (
+        '---\narguments: ["a", "b"]\nargument-hint: "[a] [b]"\n---\n$a\n'
     )
 
 
@@ -120,10 +148,13 @@ async def test_a_command_with_no_argument_is_as_written(tmp_path):
     [
         "x-list: &l\n- name: a\narguments: *l",
         "<<: {arguments: [{name: a}]}",
+        "? arguments\n: - name: a",
+        "arguments: &x\n- name: a\ny: *x",
+        "arguments:\n- &x\n  name: a\ny: *x",
     ],
-    ids=["alias", "merge-key"],
+    ids=["alias", "merge-key", "complex-key", "anchor", "item-anchor"],
 )
-async def test_arguments_written_elsewhere_keep_the_file(tmp_path, header):
+async def test_arguments_that_cannot_be_replaced_keep_the_file(tmp_path, header):
     text = f"---\n{header}\n---\n{{{{ a }}}}\n"
 
     assert await shipped(tmp_path, text) == text

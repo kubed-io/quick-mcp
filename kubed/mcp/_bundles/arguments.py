@@ -35,26 +35,39 @@ def _header(header: str, names: list[str], hinted: bool) -> str | None:
     """``header`` with its ``arguments`` as the list of ``names``, and with a hint when
     ``hinted``. Edited in place, so every other line stays as written (BND-12).
 
-    None when the value is not written after its key, an alias or a merge key, as
-    there is nothing there to replace."""
+    None when it cannot be done there: the value is not written after its key, an alias
+    or a merge key, or the edit would change what the header says."""
     root = yaml.compose(header)
     pairs = [(k, v) for k, v in root.value if k.value == "arguments"]
     if not pairs:
         return None
     key, value = pairs[-1]  # YAML reads the last of a repeated key
-    start, end = key.end_mark.index, value.end_mark.index
+    start = key.end_mark.index
     if value.start_mark.index < start:
         return None
     written = ": " + json.dumps(names, ensure_ascii=False)
+    said = {**yaml.safe_load(header), "arguments": names}
     if hinted:
-        hint = json.dumps(" ".join(f"[{name}]" for name in names), ensure_ascii=False)
+        said["argument-hint"] = " ".join(f"[{name}]" for name in names)
+        hint = json.dumps(said["argument-hint"], ensure_ascii=False)
         if root.flow_style:
             written += f', "argument-hint": {hint}'
         else:
             written += f"\n{' ' * key.start_mark.column}argument-hint: {hint}"
-    # A block list ends where the next key starts, so what parts the two is kept.
-    part = header[start:end]
-    return header[:start] + written + part[len(part.rstrip()) :] + header[end:]
+    # A block list's own end is past the comments after it, so the cut is at its last
+    # token: a comment is none.
+    last = max(
+        token.end_mark.index
+        for token in yaml.scan(header)
+        if start <= token.start_mark.index < value.end_mark.index
+        and token.end_mark.index > token.start_mark.index
+    )
+    cut = start + len(header[start:last].rstrip())
+    edited = header[:start] + written + header[cut:]
+    try:
+        return edited if yaml.safe_load(edited) == said else None
+    except yaml.YAMLError:
+        return None
 
 
 def _body(body: str, names: list[str]) -> str:
