@@ -147,6 +147,14 @@ async def test_a_marketplace_digests_the_extra_files(tmp_path):
         ".claude-plugin/plugin.json",
         ".claude-plugin/x.json",
         ".Claude-Plugin/plugin.json",
+        ".claude-plugin./plugin.json",
+        ".claude-plugin /plugin.json",
+        "skills/a/SKILL.md.",
+        "skills/a/SKILL.md ",
+        "lib./x.md",
+        pytest.param("lib/\ud800.md", id="lone-surrogate"),
+        pytest.param("a/" * 32768 + "x", id="over-65535-bytes"),
+        pytest.param("\u00e9" * 32768, id="over-65535-bytes-encoded"),
     ],
 )
 async def test_a_path_the_archive_may_not_hold_is_left_out(tmp_path, caplog, path):
@@ -199,18 +207,56 @@ async def test_the_first_of_two_extra_files_stays(tmp_path, caplog, second):
     )
 
 
+async def test_two_spellings_of_one_name_collide(tmp_path, caplog):
+    composed, decomposed = "lib/\u00e9.md", "lib/e\u0301.md"
+    mcp = extra_server(
+        tmp_path, (composed, "notes://notes/x"), (decomposed, "notes://notes/y")
+    )
+
+    found = members(await fetch(mcp, ZIP))
+
+    assert found == {**await plain(tmp_path), composed: b"note x"}
+    [logged] = warnings(caplog)
+    assert logged == (
+        f"bundles: extra file {decomposed!r} of plugin 'kit' is left out: "
+        f"{composed!r} is there already"
+    )
+
+
+def add_beta(mcp, tmp_path) -> None:
+    """A second plugin of the library ``kit``."""
+    root = write(
+        tmp_path / "beta",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "beta"}),
+            "skills/b/SKILL.md": skill("b"),
+        },
+    )
+    mcp.add_plugin(root, namespace="kit")
+
+
+def listed(response):
+    return [p["name"] for p in response.json()["plugins"]]
+
+
 @pytest.mark.parametrize(
-    "uri",
+    ("uri", "reason"),
     [
-        "notes://notes/none",
-        "notes://notes/boom",
-        "nope://x",
-        "skill://alpha/b/SKILL.md",
-        "data://two",
+        ("notes://notes/none", "nothing is there to read"),
+        ("notes://notes/boom", "reading it raised an error"),
+        ("nope://x", "nothing is there to read"),
+        ("skill://alpha/b/SKILL.md", "nothing is there to read"),
+        ("data://two", "it holds 2 contents, not one"),
     ],
 )
-async def test_an_address_that_does_not_read_is_left_out(tmp_path, caplog, uri):
-    mcp = extra_server(tmp_path, ("lib/bad.md", uri), X)
+async def test_an_address_that_does_not_read_fails_the_archive(
+    tmp_path, caplog, uri, reason
+):
+    def fn(plugin, view):
+        return [X, ("lib/bad.md", uri)] if plugin.name == "kit" else [X]
+
+    mcp = extra_server(tmp_path, extra_files=fn)
+    add_beta(mcp, tmp_path)
     other = write(
         tmp_path / "alpha",
         {
@@ -225,16 +271,72 @@ async def test_an_address_that_does_not_read_is_left_out(tmp_path, caplog, uri):
     def two() -> ResourceResult:
         return ResourceResult([ResourceContent("a"), ResourceContent("b")])
 
-    found = await fetch(mcp, ZIP)
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        failed = [await http.get(ZIP) for _ in range(2)]
+        marketplace = await http.get(MARKETPLACE)
+        beta = await http.get("/plugins/kit/beta.zip")
 
-    assert found.status_code == 200
-    held = members(found)
-    assert held["lib/x.md"] == b"note x" and "lib/bad.md" not in held
-    [logged] = warnings(caplog)
-    assert logged.startswith(
-        f"bundles: extra file 'lib/bad.md' of plugin 'kit' is left out: "
-        f"{uri} does not read: "
-    )
+    assert [(r.status_code, r.json()) for r in failed] == [(500, INTERNAL)] * 2
+    assert listed(marketplace) == ["beta"]
+    assert members(beta)["lib/x.md"] == b"note x"
+    assert errors(caplog) == [
+        "bundles: archive kit/kit.zip failed: extra file 'lib/bad.md' does not read: "
+        f"{uri}: {reason}"
+    ]
+
+
+async def test_a_read_that_fails_once_is_tried_again(tmp_path, caplog):
+    down = [True]
+
+    def fn(plugin, view):
+        return [("lib/x.md", "data://flaky")] if plugin.name == "kit" else []
+
+    mcp = extra_server(tmp_path, extra_files=fn)
+    add_beta(mcp, tmp_path)
+
+    @mcp.server.resource("data://flaky")
+    def flaky() -> str:
+        if down:
+            raise RuntimeError("the store is down")
+        return "back"
+
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        failed = [await http.get(ZIP) for _ in range(3)]
+        without = await http.get(MARKETPLACE)
+        beta = await http.get("/plugins/kit/beta.zip")
+        logged = errors(caplog)
+        down.clear()
+        again = await http.get(ZIP)
+        whole = await http.get(MARKETPLACE)
+
+    assert [r.status_code for r in failed] == [500] * 3
+    assert listed(without) == ["beta"] and beta.status_code == 200
+    assert len(logged) == 1 and "data://flaky" in logged[0]
+    assert again.status_code == 200
+    assert members(again)["lib/x.md"] == b"back"
+    assert listed(whole) == ["kit", "beta"]
+
+
+async def test_a_new_set_carries_a_changed_extra_file(tmp_path):
+    text = ["before"]
+    mcp = extra_server(tmp_path, ("lib/x.md", "data://changing"))
+
+    @mcp.server.resource("data://changing")
+    def changing() -> str:
+        return text[0]
+
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        first = await http.get(MARKETPLACE)
+        text[0] = "after"
+        staging = mcp.plugin_set()
+        staging.add(tmp_path / "kit", namespace="kit")
+        mcp.serve(staging)
+        second = await http.get(MARKETPLACE)
+        archive = await http.get(ZIP)
+
+    [before], [after] = first.json()["plugins"], second.json()["plugins"]
+    assert members(archive)["lib/x.md"] == b"after"
+    assert after["source"]["sha256"] == sha256(archive) != before["source"]["sha256"]
 
 
 @pytest.mark.parametrize(

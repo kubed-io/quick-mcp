@@ -40,7 +40,7 @@ class _Flight:
 
 def failed(build: _Build, library: str, plugin: str, error: Exception) -> None:
     """Logs that ``plugin``'s archive could not be built (BND-15). An ``ArchiveFailed``
-    is ``build``'s own and lasts as long as it does, so it is logged once for it."""
+    is logged once for ``build``, however often it is asked for again."""
     expected = isinstance(error, ArchiveFailed)
     if expected:
         mark = ("bundles", "failed", library, plugin, str(error))

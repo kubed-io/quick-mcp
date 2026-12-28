@@ -859,8 +859,11 @@ class QuickMCP:
 
         ``extra_files(plugin, view)`` names files to add to a plugin's archive, as
         ``(archive_path, served_uri)`` pairs: each holds what MCP serves the request at
-        ``served_uri``. A path or an address that will not do is left out with a
-        warning (BND-6).
+        ``served_uri``. It is a plain function, run on the event loop, so it must not
+        block, and it is called once per build and plugin, so the view's key decides
+        what it names and what that reads. A path an archive may not hold is left out
+        with a warning; an address that does not read, or a function that raises,
+        fails the plugin's archive (BND-6).
         """
         from . import _bundles  # imported where it is used, as auth and openapi do
 

@@ -4,10 +4,16 @@ are read for a request, then placed among whatever members a form lays out."""
 from __future__ import annotations
 
 import logging
+import re
+import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from fastmcp.exceptions import NotFoundError
+
+from .. import skills
+from .contents import ArchiveFailed
 from .zipped import safe
 
 if TYPE_CHECKING:
@@ -20,6 +26,9 @@ log = logging.getLogger("kubed.mcp.bundles")
 # The manifest's folder, which is the form's to write.
 _RESERVED = ".claude-plugin"
 
+_SURROGATE = re.compile("[\\ud800-\\udfff]")  # no UTF-8 writes one
+_LONGEST = 65535  # bytes, what a zip holds of a name
+
 
 @dataclass(frozen=True)
 class Extra:
@@ -29,6 +38,26 @@ class Extra:
     path: str
     uri: str
     data: str | bytes
+
+
+def _holds(path: str) -> bool:
+    """Whether an extra file may be at ``path``: stricter than ``safe``, since what it
+    refuses here costs one file and not the archive."""
+    parts = path.split("/")
+    return (
+        safe(path)
+        and parts[0].casefold() != _RESERVED
+        # Windows drops a trailing dot or space, so that the name is another's.
+        and all(part == part.rstrip(". ") for part in parts)
+        and _SURROGATE.search(path) is None
+        and len(path.encode()) <= _LONGEST
+    )
+
+
+def _fold(path: str) -> str:
+    """``path`` as a disk that ignores case and Unicode's normal forms tells names
+    apart."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def _left_out(path: str, plugin: Plugin, reason: str) -> None:
@@ -54,8 +83,9 @@ class Extras:
 
     async def read(self, plugin: Plugin, view: View) -> tuple[Extra, ...]:
         """The files ``fn`` names for ``plugin``, each read as the running request is
-        served it. What ``fn`` raises goes up, and so does a pair that is not two
-        strings; a path or an address that will not do costs only its file."""
+        served it. A path an archive may not hold costs its file alone. What ``fn``
+        raises goes up, as does a pair that is not two strings, and an address that
+        does not read is an ``ArchiveFailed``: no archive is kept without it."""
         found = []
         for pair in self._fn(plugin, view):
             if not (
@@ -65,17 +95,29 @@ class Extras:
             ):
                 raise TypeError(f"extra_files gave {pair!r}, not a pair of strings")
             path, uri = pair
-            if not safe(path) or path.split("/")[0].casefold() == _RESERVED:
+            if not _holds(path):
                 _left_out(path, plugin, "an archive may not hold that path")
                 continue
-            try:
-                result = await self._server.read_resource(uri)
-                [content] = result.contents
-            except Exception as exc:  # noqa: BLE001 - it costs this file alone
-                _left_out(path, plugin, f"{uri} does not read: {type(exc).__name__}")
-                continue
-            found.append(Extra(path, uri, content.content))
+            found.append(Extra(path, uri, await self._data(path, uri)))
         return tuple(found)
+
+    async def _data(self, path: str, uri: str) -> str | bytes:
+        """What MCP serves at ``uri``, the extra file at ``path``."""
+        try:
+            contents = (await self._server.read_resource(uri)).contents
+        except Exception as exc:
+            missing = isinstance(exc, (NotFoundError, skills._Miss))
+            reason = (
+                "nothing is there to read" if missing else "reading it raised an error"
+            )
+            raise _unread(path, uri, reason) from exc
+        if len(contents) != 1:
+            raise _unread(path, uri, f"it holds {len(contents)} contents, not one")
+        return contents[0].content
+
+
+def _unread(path: str, uri: str, reason: str) -> ArchiveFailed:
+    return ArchiveFailed(f"extra file {path!r} does not read: {uri}: {reason}")
 
 
 def _folders(path: str) -> Iterator[str]:
@@ -89,12 +131,12 @@ def placed(
 ) -> dict[str, Extra]:
     """By path, the ``extras`` that collide with no path in ``taken`` and none before
     them. Two paths collide when they are one, or one is a folder of the other,
-    without regard to case, since some disks have none."""
+    without regard to case or Unicode's normal form, since some disks have neither."""
     files: dict[str, str] = {}  # a file's folded path, to its path
     folders: dict[str, str] = {}  # a folder's folded path, to a file under it
 
     def take(path: str) -> None:
-        folded = path.casefold()
+        folded = _fold(path)
         files[folded] = path
         for folder in _folders(folded):
             folders.setdefault(folder, path)
@@ -103,7 +145,7 @@ def placed(
         take(path)
     found: dict[str, Extra] = {}
     for extra in extras:
-        folded = extra.path.casefold()
+        folded = _fold(extra.path)
         above = (files.get(folder) for folder in _folders(folded))
         other = (
             files.get(folded) or folders.get(folded) or next(filter(None, above), None)
