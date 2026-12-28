@@ -33,7 +33,7 @@ from kubed.mcp.prompts import META_KEY as PROMPT_KEY
 from kubed.mcp.protocol import MCPError
 from kubed.mcp.skills import (
     DIRECTORY_READ,
-    NameTheIndex,
+    ReadTheIndex,
     SkillsExtension,
     load_skill,
     serve,
@@ -1039,7 +1039,7 @@ async def test_a_skills_plugin_after_a_prompts_one(tmp_path, order):
     assert "skill://kit/demo-guide/SKILL.md" in [r["uri"] for r in guide]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
     assert extensions[AGENTS_ID] == {"listChanged": False}
-    assert sum(isinstance(m, NameTheIndex) for m in mcp.server.middleware) == 1
+    assert sum(isinstance(m, ReadTheIndex) for m in mcp.server.middleware) == 1
     assert holders(mcp.server) == [FIRST[order]]
 
 
@@ -1059,7 +1059,7 @@ async def test_a_servers_own_skills_beside_its_plugins(tmp_path, order):
     assert f"{SKILL_ROOT}/SKILL.md" in [r["uri"] for r in own]
     assert [r["uri"] for r in prompts] == ["prompt://t/db"]
     assert extensions[SkillsExtension.identifier] == {"directoryRead": True}
-    assert sum(isinstance(m, NameTheIndex) for m in mcp.server.middleware) == 1
+    assert sum(isinstance(m, ReadTheIndex) for m in mcp.server.middleware) == 1
     assert holders(mcp.server) == [FIRST[order]]
 
 

@@ -26,7 +26,7 @@ from kubed.mcp.resources import (
     item,
     special,
 )
-from kubed.mcp.skills import DIRECTORY_READ, NameTheIndex
+from kubed.mcp.skills import DIRECTORY_READ, ReadTheIndex
 
 pytestmark = pytest.mark.unit
 
@@ -496,13 +496,13 @@ async def test_the_extension_is_added_once_with_the_first_library():
     bare = QuickMCP("t")
     assert FOLDERS not in bare.server._extensions
     assert holders(bare.server) == []
-    assert count(bare.server, NameTheIndex) == 0
+    assert count(bare.server, ReadTheIndex) == 0
     assert count(bare.server, AdvertiseLegacyExtensions) == 0
     mcp = served(Box(), Other())
     server = mcp.server
     assert list(server._extensions).count(FOLDERS) == 1
     assert holders(server) == [FOLDERS]
-    assert count(server, NameTheIndex) == 1
+    assert count(server, ReadTheIndex) == 1
     declaring = [
         m
         for m in server.middleware
@@ -580,7 +580,7 @@ async def test_folders_answer_with_a_plugin_in_either_order(tmp_path, order):
         mcp.add_plugin(copy(tmp_path), namespace=None)
     server = mcp.server
     assert len(holders(server)) == 1
-    assert count(server, NameTheIndex) == 1
+    assert count(server, ReadTheIndex) == 1
     async with Client(server) as client:
         for uri in ("prompt://t", "box://inbox"):
             page = await read_directory(client, uri=uri)

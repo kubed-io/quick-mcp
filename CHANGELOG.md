@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Read a folder's own address to get its `_index.md`, and attach a listed folder in claude.ai.
+- **BREAKING:** `kubed.mcp.skills.NameTheIndex` is `ReadTheIndex`, and `FolderNotFound` is gone.
+
 ## [0.18.2] - 2026-12-27
 
 ### Changed

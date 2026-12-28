@@ -69,9 +69,8 @@ from .resources import NotFound
 
 __all__ = [
     "EntryOnlySkillProvider",
-    "FolderNotFound",
     "Folders",
-    "NameTheIndex",
+    "ReadTheIndex",
     "Skill",
     "SkillFileResource",
     "SkillsExtension",
@@ -511,24 +510,7 @@ class _Miss(MCPError, FastMCPError):
         self.log_level = logging.DEBUG
 
 
-class FolderNotFound(MCPError):
-    """A read of a folder URI: not found, as a missing URI is, naming the index.
-
-    ``hint`` is the sentence alone, and ``miss`` what a tool that reads resources says,
-    as it says a plain miss.
-    """
-
-    def __init__(self, uri: str):
-        self.hint = f"{uri} is a folder: read {uri}/{INDEX_MD} to list it."
-        self.miss = f"no resource at {uri!r}. {self.hint}"
-        super().__init__(
-            code=INVALID_PARAMS,
-            message=f"Resource not found: {uri!r}. {self.hint}",
-            data={"uri": uri},
-        )
-
-
-class NameTheIndex(Middleware):
+class ReadTheIndex(Middleware):
     """Read a folder's own URI as its ``_index.md`` (SKL-18).
 
     A provider answers None for a folder URI, as for any missing one, so on a miss
@@ -557,10 +539,10 @@ class NameTheIndex(Middleware):
                 raise _Miss(uri, exc.reason) from None
 
 
-def _name_the_index(server: FastMCP) -> None:
-    """Add ``NameTheIndex`` to ``server`` unless it has one (SKL-4, PLUG-68)."""
-    if not any(isinstance(m, NameTheIndex) for m in server.middleware):
-        server.add_middleware(NameTheIndex())
+def _read_the_index(server: FastMCP) -> None:
+    """Add ``ReadTheIndex`` to ``server`` unless it has one (SKL-4, PLUG-68)."""
+    if not any(isinstance(m, ReadTheIndex) for m in server.middleware):
+        server.add_middleware(ReadTheIndex())
 
 
 # ---- the provider ------------------------------------------------------------------
@@ -890,7 +872,7 @@ def serve(
     Each call adds one provider, ``skills`` itself when it is one; the provider brings
     ``SkillsExtension``, which FastMCP registers once. A call also adds the two
     middlewares a served skill needs: ``AdvertiseLegacyExtensions`` for the extension,
-    unless one on the server declares it already, and ``NameTheIndex``, unless the
+    unless one on the server declares it already, and ``ReadTheIndex``, unless the
     server has one. So a later call adds neither again.
     """
     provider = (
@@ -903,5 +885,5 @@ def serve(
         server.add_middleware(
             AdvertiseLegacyExtensions({SkillsExtension.identifier: dict(SETTINGS)})
         )
-    _name_the_index(server)
+    _read_the_index(server)
     return provider

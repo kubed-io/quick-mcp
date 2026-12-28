@@ -26,7 +26,6 @@ from fastmcp.tools import ToolResult
 
 from kubed.mcp.delivery import _INPUTS, _PREFIX, _resolved
 from kubed.mcp.request import get_context, get_http_request
-from kubed.mcp.skills import FolderNotFound
 from mcp.shared.exceptions import MCPError
 
 if TYPE_CHECKING:
@@ -297,8 +296,6 @@ def _plain(uri: str, prefix: str | None, schemes: tuple[str, ...] = SCHEMES) -> 
 
 def _as_sent(exc: Exception, passed: str, sent: str) -> Exception | None:
     """``exc``, raised for ``passed``, naming ``sent``; None to raise ``exc`` as is."""
-    if isinstance(exc, FolderNotFound):
-        return FolderNotFound(sent)
     if isinstance(exc, NotFoundError):
         return NotFoundError(str(exc).replace(passed, sent))
     if isinstance(exc, MCPError):
@@ -320,7 +317,7 @@ class _TakeThePrefix(Middleware):
     """Asks every provider for the plain address of what a client sent (GW-4).
 
     It sits inside ``_PinScope``, so the prefix it takes off is the one the pinned
-    build writes, and outside ``NameTheIndex`` and every provider, so none of them
+    build writes, and outside ``ReadTheIndex`` and every provider, so none of them
     sees a prefix. A miss names the address as sent. A message with nothing to take
     off goes on as it came. A client's ``resources/read`` was taken at the seam
     already (APP-19), so here it has nothing to take off: a nested read still has.

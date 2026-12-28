@@ -154,9 +154,8 @@ OWN = {
     "kubed.mcp.health": {"HealthComponent"},
     "kubed.mcp.skills": {
         "EntryOnlySkillProvider",
-        "FolderNotFound",
         "Folders",
-        "NameTheIndex",
+        "ReadTheIndex",
         "SkillsExtension",
         "load_skill",
         "serve",

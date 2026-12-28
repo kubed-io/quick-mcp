@@ -545,7 +545,7 @@ class QuickMCP:
         # Inside the resolution, outside everything that reads plugins.
         self.server.middleware.insert(2, _PinScope(self._plugins))
         # Inside the pin, so the prefix it takes off is the one the pinned build
-        # writes; outside NameTheIndex and every provider, so none sees a prefix.
+        # writes; outside ReadTheIndex and every provider, so none sees a prefix.
         self.server.middleware.insert(3, _TakeThePrefix())
         # Outside every middleware the server adds, so it adds back what any filter
         # took out of tools/list (DLV-22).
