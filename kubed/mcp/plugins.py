@@ -1409,6 +1409,11 @@ class _Build:
     rules: Mapping[str, Mapping[str, Any]] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    # What other areas make once for this build, by a key of theirs: dropped with the
+    # build, so what they keep is bounded as builds are (PLUG-55, BND-16).
+    kept: dict[Hashable, Any] = field(
+        default_factory=dict, init=False, compare=False, repr=False
+    )
 
 
 def _rule_entries(materials: Iterable[_Material]) -> Mapping[str, Mapping[str, Any]]:
