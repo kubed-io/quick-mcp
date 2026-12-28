@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
-import time
 from contextlib import asynccontextmanager
 
 import anyio
 import pytest
-from bundle_server import fetch, kit_server, members
+from bundle_server import counted, fetch, kit_server, members
 from fastmcp.utilities.tests import asgi_server
 from mcp.shared.exceptions import MCPError
 from plugin_server import command_md, skill, write
 
-from kubed.mcp._bundles import forms
 from kubed.mcp.plugins import View
 
 FILES = {"skills/s/SKILL.md": skill("s"), "commands/db/migrate.md": command_md()}
@@ -22,29 +20,9 @@ ZIP = "/plugins/kit/kit.zip"
 INTERNAL = {"error": "internal", "detail": None}
 
 
-class Counting:
-    """Claude Code's form, counting its calls, slow enough for a second request to
-    arrive during one, and raising while ``failing`` is set."""
-
-    def __init__(self, form):
-        self.name = form.name
-        self.form = form
-        self.calls = 0
-        self.failing = False
-
-    def members(self, contents):
-        self.calls += 1
-        time.sleep(0.2)
-        if self.failing:
-            raise RuntimeError("the form broke")
-        return self.form.members(contents)
-
-
 @pytest.fixture
 def counting(monkeypatch):
-    form = Counting(forms.FORMS[forms.CLAUDE])
-    monkeypatch.setitem(forms.FORMS, forms.CLAUDE, form)
-    return form
+    return counted(monkeypatch)
 
 
 @asynccontextmanager

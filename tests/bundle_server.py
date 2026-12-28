@@ -5,14 +5,44 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import time
 import zipfile
 from pathlib import Path
 
 import httpx2 as httpx
+import pytest
 from fastmcp.utilities.tests import asgi_server
 from plugin_server import write
 
 from kubed.mcp import QuickMCP
+from kubed.mcp._bundles import forms
+
+MARKETPLACE = "/plugins/kit/.claude-plugin/marketplace.json"
+
+
+class Counting:
+    """Claude Code's form, counting its calls, slow enough for a second request to
+    arrive during one, and raising while ``failing`` is set."""
+
+    def __init__(self, form):
+        self.name = form.name
+        self.form = form
+        self.calls = 0
+        self.failing = False
+
+    def members(self, contents):
+        self.calls += 1
+        time.sleep(0.2)
+        if self.failing:
+            raise RuntimeError("the form broke")
+        return self.form.members(contents)
+
+
+def counted(monkeypatch: pytest.MonkeyPatch) -> Counting:
+    """Puts a ``Counting`` in place of Claude Code's form, and returns it."""
+    form = Counting(forms.FORMS[forms.CLAUDE])
+    monkeypatch.setitem(forms.FORMS, forms.CLAUDE, form)
+    return form
 
 
 async def fetch(

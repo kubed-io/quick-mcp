@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -19,12 +20,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("kubed.mcp.bundles")
 
 
+@dataclass(frozen=True)
+class Archive:
+    """An archive's bytes and their SHA-256, as 64 lowercase hex digits."""
+
+    data: bytes
+    sha256: str
+
+
 @dataclass
 class _Flight:
     """One archive, being made or made: every request for it awaits ``done``."""
 
     done: anyio.Event
-    data: bytes | None = None
+    data: Archive | None = None
     error: Exception | None = None
 
 
@@ -46,9 +55,16 @@ def failed(build: _Build, library: str, plugin: str, error: Exception) -> None:
     )
 
 
-async def archive(build: _Build, form: Form, library: str, contents: Contents) -> bytes:
-    """The bytes of ``contents`` in ``form``, made once for ``build``. A failure is
-    raised to every request waiting for it, and not kept."""
+def _packed(form: Form, contents: Contents) -> Archive:
+    data = zipped(form.members(contents))
+    return Archive(data, hashlib.sha256(data).hexdigest())
+
+
+async def archive(
+    build: _Build, form: Form, library: str, contents: Contents
+) -> Archive:
+    """``contents`` in ``form``, made once for ``build``. A failure is raised to every
+    request waiting for it, and not kept."""
     key = ("bundles", form.name, library, contents.plugin.name)
     flight = build.kept.get(key)
     if flight is None:
@@ -57,7 +73,7 @@ async def archive(build: _Build, form: Form, library: str, contents: Contents) -
         flight = build.kept[key] = _Flight(anyio.Event())
         try:
             flight.data = await anyio.to_thread.run_sync(
-                lambda: zipped(form.members(contents))
+                lambda: _packed(form, contents)
             )
         except Exception as exc:  # noqa: BLE001 - every waiter is answered with it
             flight.error = exc

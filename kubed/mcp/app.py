@@ -838,19 +838,33 @@ class QuickMCP:
         """
         return self._plugins.add(address, namespace, manifest)
 
-    def serve_bundles(self, path: str = "/plugins", *, public: bool = False) -> None:
+    def serve_bundles(
+        self,
+        path: str = "/plugins",
+        *,
+        owner: Mapping[str, str] | None = None,
+        public: bool = False,
+    ) -> None:
         """Serves each plugin a request is served as an archive Claude Code installs,
-        at ``GET <path>/<library>/<plugin>.zip`` (BND-2).
+        at ``GET <path>/<library>/<plugin>.zip``, and each library of them as a
+        marketplace, at ``GET <path>/<library>/.claude-plugin/marketplace.json``
+        (BND-2).
 
+        ``owner`` is the ``owner`` of every marketplace, in place of
+        ``{"name": <the server's name>}``; one with no ``name`` is a ``ValueError``.
         ``path`` starts with ``/``, else it is a ``ValueError``; one trailing ``/`` is
-        dropped. The route is checked as any ``route`` is unless ``public`` is True
+        dropped. The routes are checked as any ``route`` is unless ``public`` is True
         (BND-17).
         """
         from . import _bundles  # imported where it is used, as auth and openapi do
 
         if not path.startswith("/"):
             raise ValueError(f"serve_bundles: path '{path}' does not start with '/'")
-        _bundles.serve(self, path.removesuffix("/"), public)
+        if owner is not None and not owner.get("name"):
+            # Claude Code refuses a marketplace without one, for everyone.
+            raise ValueError("serve_bundles: owner has no 'name'")
+        owner = None if owner is None else dict(owner)
+        _bundles.serve(self, path.removesuffix("/"), public, owner)
 
     def add_library(self, library: Library) -> Library:
         """Adds ``library``, an instance of a ``Library`` subclass, and returns it.

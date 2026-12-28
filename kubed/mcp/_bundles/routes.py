@@ -26,6 +26,10 @@ class Routes:
 
     plugins: Mapping[tuple[str, str], Plugin]
 
+    def of(self, library: str) -> tuple[Plugin, ...]:
+        """The plugins of ``library``, in the order served."""
+        return tuple(p for (name, _), p in self.plugins.items() if name == library)
+
 
 def usable(name: str) -> bool:
     """Whether ``name`` keeps Claude Code's name rule."""
