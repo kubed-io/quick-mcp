@@ -107,6 +107,7 @@ async def test_no_kept_archive_holds_the_bearer(tmp_path):
     signed = await fetch(mcp, "/plugins/kit/open.zip", BEARER)
 
     assert seen["rewriter"] == [(None, None)]
+    assert members(signed)["skills/o/SKILL.md"].endswith(b"\nseen: None None\n")
     assert not any(b"s3cret" in body for body in members(signed).values())
     assert (await fetch(mcp, "/plugins/kit/open.zip")).content == signed.content
 

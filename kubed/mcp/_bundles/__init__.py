@@ -11,6 +11,7 @@ from .. import _signin
 from ..openapi import Error, _declare
 from ..plugins import _pinned_around
 from . import forms
+from .contents import contents
 from .opened import knowing_nobody
 from .routes import routes
 from .zipped import zipped
@@ -43,7 +44,7 @@ def serve(mcp: QuickMCP, path: str, public: bool) -> None:
         if plugin is None:
             return _not_found()
         return Response(
-            zipped(forms.pick(request).members(plugin)),
+            zipped(forms.pick(request).members(contents(pin, plugin))),
             media_type="application/zip",
         )
 

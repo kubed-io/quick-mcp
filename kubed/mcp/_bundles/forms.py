@@ -9,7 +9,7 @@ from .claude import Claude
 if TYPE_CHECKING:
     from starlette.requests import Request
 
-    from ..plugins import Plugin
+    from .contents import Contents
 
 
 class Form(Protocol):
@@ -17,7 +17,7 @@ class Form(Protocol):
 
     name: str
 
-    def members(self, plugin: Plugin) -> dict[str, bytes]: ...
+    def members(self, contents: Contents) -> dict[str, bytes]: ...
 
 
 CLAUDE = Claude.name

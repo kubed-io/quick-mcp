@@ -1,0 +1,107 @@
+"""What an archive holds, laid out as Claude Code reads a plugin (BND-6, BND-12,
+BND-13)."""
+
+from __future__ import annotations
+
+import json
+
+from bundle_server import fetch, kit_server, members
+from fastmcp import Client
+from plugin_server import agent_md, skill, write
+
+from kubed.mcp import QuickMCP
+
+COMMAND = (
+    "---\ndescription: Migrate.\ndisable-model-invocation: true\nuser-invocable: false\n"
+    "arguments:\n- name: target\n  required: true\n---\nMigrate {{ target }}.\n"
+)
+LAID_OUT = {
+    ".claude-plugin/plugin.json": json.dumps(
+        {
+            "name": "kit",
+            "commands": ["./commands", "./extra/lone.md"],
+            "agents": ["./agents/ops/check.md", "./more/solo.md"],
+        }
+    ),
+    "skills/a/SKILL.md": skill("a"),
+    "skills/a/references/x.md": "# x\n",
+    "commands/db/migrate.md": COMMAND,
+    "commands/go.prompt.md": "---\ndescription: Go.\n---\nGo.\n",
+    "extra/lone.md": "---\ndescription: Lone.\n---\nAlone.\n",
+    "agents/ops/check.md": agent_md("check"),
+    "more/solo.md": agent_md("solo"),
+}
+
+
+async def test_skills_commands_and_agents_are_laid_out(tmp_path):
+    r = await fetch(kit_server(tmp_path, LAID_OUT), "/plugins/kit/kit.zip")
+
+    assert set(members(r)) == {
+        ".claude-plugin/plugin.json",
+        "skills/a/SKILL.md",
+        "skills/a/references/x.md",
+        "commands/db/migrate.md",
+        "commands/go.md",
+        "commands/lone.md",
+        "agents/ops/check.md",
+        "agents/solo.md",
+    }
+
+
+async def test_a_renamed_agent_ships_under_its_own_name(tmp_path):
+    mcp = QuickMCP("t", config={})
+    for name in ("alpha", "beta"):
+        root = write(
+            tmp_path / name,
+            {
+                ".claude-plugin/plugin.json": json.dumps({"name": name}),
+                "agents/review.md": agent_md("review"),
+            },
+        )
+        mcp.add_plugin(root)
+    mcp.serve_bundles()
+
+    assert mcp.plugins[1].agents == ("review@beta",)
+    shipped = members(await fetch(mcp, "/plugins/t/beta.zip"))["agents/review.md"]
+    assert shipped.decode() == agent_md("review")
+
+
+async def test_nothing_unserved_is_shipped(tmp_path):
+    files = {
+        "skills/a/SKILL.md": skill("a"),
+        "skills/a/.notes.md": "hidden\n",
+        "skills/a/references/x.md": "# x\n",
+        "rules/style.md": "---\ndescription: Style.\n---\nBe tidy.\n",
+        "commands/db/migrate.md": "---\ndescription: Migrate.\n---\nGo.\n",
+    }
+
+    shipped = members(await fetch(kit_server(tmp_path, files), "/plugins/kit/kit.zip"))
+
+    assert not [
+        path
+        for path in shipped
+        if path.startswith("rules/")
+        or path.endswith(("_index.md", "_index.json"))
+        or "/." in path
+    ]
+
+
+async def test_the_text_is_what_mcp_serves(tmp_path):
+    mcp = kit_server(tmp_path, LAID_OUT)
+    mcp.add_rewriter(lambda site, text: text + "\nrewritten\n")
+
+    shipped = members(await fetch(mcp, "/plugins/kit/kit.zip"))
+
+    served = {
+        "commands/db/migrate.md": "prompt://kit/db/migrate.md",
+        "commands/go.md": "prompt://kit/go.prompt.md",
+        "commands/lone.md": "prompt://kit/extra/lone.md",
+        "agents/ops/check.md": "agent://kit/ops/check.md",
+        "agents/solo.md": "agent://kit/more/solo.md",
+        "skills/a/SKILL.md": "skill://kit/a/SKILL.md",
+    }
+    async with Client(mcp.server) as client:
+        for path, uri in served.items():
+            [content] = await client.read_resource(uri)
+            assert shipped[path].decode() == content.text, path
+    assert shipped["commands/db/migrate.md"].decode() == COMMAND + "\nrewritten\n"
