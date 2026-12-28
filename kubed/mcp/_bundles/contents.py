@@ -40,9 +40,18 @@ class ArchiveFailed(Exception):
 
 
 def contents(pin: _Pin, plugin: Plugin) -> Contents:
-    """What ``pin`` serves of ``plugin``, one of its build's admitted plugins."""
+    """What ``pin`` serves of ``plugin``, one of its build's admitted plugins.
+
+    Raises ``ArchiveFailed`` when the build lacks a skill, prompt or agent the plugin
+    serves, as one a rewriter failed is left out (PLUG-59)."""
     build = pin.build
     [served] = [s for s in pin.state.current if s.plugin is plugin]
+    missing = [f"skill://{k}" for k in served.catalogue if k not in build.catalogue]
+    missing += [
+        f.path for f in (*served.prompts, *served.agents) if f.uri not in build.files
+    ]
+    if missing:
+        raise ArchiveFailed(f"not in the build: {', '.join(missing)}")
     by_scheme: dict[str, list[_Material]] = {"prompt": [], "agent": [], "rule": []}
     for material in build.files.values():
         if material.served is served:
@@ -53,7 +62,6 @@ def contents(pin: _Pin, plugin: Plugin) -> Contents:
         skills={
             key.rpartition("/")[2]: (key, build.catalogue[key])
             for key in served.catalogue
-            if key in build.catalogue
         },
         prompts=tuple(by_scheme["prompt"]),
         agents=tuple(by_scheme["agent"]),

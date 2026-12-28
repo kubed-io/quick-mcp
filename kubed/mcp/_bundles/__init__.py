@@ -7,14 +7,15 @@ from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse, Response
 
+from mcp.shared.exceptions import MCPError
+
 from .. import _signin
 from ..openapi import Error, _declare
 from ..plugins import _pinned_around
-from . import forms
+from . import forms, kept
 from .contents import contents
 from .opened import knowing_nobody
 from .routes import routes
-from .zipped import zipped
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -32,9 +33,12 @@ def serve(mcp: QuickMCP, path: str, public: bool) -> None:
         # Read on each request, so a sign-in added after serve_bundles counts (BND-17).
         opened = public and _signin.record(mcp._container) is not None
         with knowing_nobody(sent) if opened else nullcontext(sent) as request:
-            return await _pinned_around(
-                mcp._plugins, lambda: answer(request, library, name)
-            )
+            try:
+                return await _pinned_around(
+                    mcp._plugins, lambda: answer(request, library, name)
+                )
+            except MCPError:  # a failure to pin, logged as PLUG-53 says
+                return _internal()
 
     async def answer(request: Request, library: str, name: str) -> Response:
         # The view, the delivery settings and the prefix read this request, and
@@ -43,10 +47,16 @@ def serve(mcp: QuickMCP, path: str, public: bool) -> None:
         plugin = routes(pin.build).plugins.get((library, name))
         if plugin is None:
             return _not_found()
-        return Response(
-            zipped(forms.pick(request).members(contents(pin, plugin))),
-            media_type="application/zip",
-        )
+        try:
+            found = contents(pin, plugin)
+        except Exception as exc:  # noqa: BLE001 - the body says nothing of it (BND-15)
+            kept.failed(library, name, exc)
+            return _internal()
+        try:
+            data = await kept.archive(pin.build, forms.pick(request), library, found)
+        except Exception:  # noqa: BLE001 - logged once, where the archive was made
+            return _internal()
+        return Response(data, media_type="application/zip")
 
     _declare(
         mcp,
@@ -62,3 +72,7 @@ def serve(mcp: QuickMCP, path: str, public: bool) -> None:
 
 def _not_found() -> JSONResponse:
     return JSONResponse(Error(error="not_found").model_dump(), status_code=404)
+
+
+def _internal() -> JSONResponse:
+    return JSONResponse(Error(error="internal").model_dump(), status_code=500)
