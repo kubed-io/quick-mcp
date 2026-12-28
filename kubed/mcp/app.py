@@ -843,6 +843,7 @@ class QuickMCP:
         path: str = "/plugins",
         *,
         owner: Mapping[str, str] | None = None,
+        extra_files: Callable[[Plugin, View], Iterable[tuple[str, str]]] | None = None,
         public: bool = False,
     ) -> None:
         """Serves each plugin a request is served as an archive Claude Code installs,
@@ -855,6 +856,11 @@ class QuickMCP:
         ``path`` starts with ``/``, else it is a ``ValueError``; one trailing ``/`` is
         dropped. The routes are checked as any ``route`` is unless ``public`` is True
         (BND-17).
+
+        ``extra_files(plugin, view)`` names files to add to a plugin's archive, as
+        ``(archive_path, served_uri)`` pairs: each holds what MCP serves the request at
+        ``served_uri``. A path or an address that will not do is left out with a
+        warning (BND-6).
         """
         from . import _bundles  # imported where it is used, as auth and openapi do
 
@@ -864,7 +870,7 @@ class QuickMCP:
             # Claude Code refuses a marketplace without one, for everyone.
             raise ValueError("serve_bundles: owner has no 'name'")
         owner = None if owner is None else dict(owner)
-        _bundles.serve(self, path.removesuffix("/"), public, owner)
+        _bundles.serve(self, path.removesuffix("/"), public, owner, extra_files)
 
     def add_library(self, library: Library) -> Library:
         """Adds ``library``, an instance of a ``Library`` subclass, and returns it.

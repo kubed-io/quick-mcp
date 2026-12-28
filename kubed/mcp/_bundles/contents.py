@@ -11,13 +11,15 @@ from ..plugins import Plugins
 
 if TYPE_CHECKING:
     from ..plugins import Plugin, _Material, _Pin
+    from .extra import Extra
 
 
 @dataclass(frozen=True)
 class Contents:
     """One plugin as its pin serves it: its skills by name, each with its catalogue
     key, its commands, agents and rules as the build serves them, and the request's
-    gateway prefix with the schemes it writes."""
+    gateway prefix with the schemes it writes. ``extra`` is the server's own files for
+    it, as read."""
 
     plugin: Plugin
     skills: Mapping[str, tuple[str, skills.Skill]]
@@ -26,6 +28,7 @@ class Contents:
     rules: tuple[_Material, ...]
     prefix: str | None
     schemes: tuple[str, ...]
+    extra: tuple[Extra, ...] = ()
 
 
 def shipped(skill: skills.Skill) -> dict[str, bytes]:

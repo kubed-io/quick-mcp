@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
@@ -16,6 +16,7 @@ from ..openapi import Error, _declare
 from ..plugins import _pinned_around
 from . import address, forms, kept, marketplace
 from .contents import contents
+from .extra import Extras
 from .opened import knowing_nobody
 from .routes import routes
 
@@ -23,17 +24,22 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ..app import QuickMCP
-    from ..plugins import Plugin, _Pin
+    from ..plugins import Plugin, View, _Pin
 
 log = logging.getLogger("kubed.mcp.bundles")
 
 
 def serve(
-    mcp: QuickMCP, path: str, public: bool, owner: Mapping[str, str] | None
+    mcp: QuickMCP,
+    path: str,
+    public: bool,
+    owner: Mapping[str, str] | None,
+    extra_files: Callable[[Plugin, View], Iterable[tuple[str, str]]] | None,
 ) -> None:
     """Serves ``GET <path>/<library>/<plugin>.zip`` and
     ``GET <path>/<library>/.claude-plugin/marketplace.json`` on ``mcp`` (BND-2)."""
     owner = {"name": mcp.server.name} if owner is None else owner
+    extras = None if extra_files is None else Extras(mcp.server, extra_files)
 
     async def pinned_for(
         sent: Request, answer: Callable[[Request], Awaitable[Response]]
@@ -69,7 +75,7 @@ def serve(
             plugin = routes(found.build).plugins.get((library, name))
             if plugin is None:
                 return _not_found()
-            archive = await _made(found, request, library, plugin)
+            archive = await _made(found, request, library, plugin, extras)
             if archive is None:
                 return _internal()
             return Response(archive.data, media_type="application/zip")
@@ -92,7 +98,7 @@ def serve(
             entries = []
             # One after another: what is made is kept for a client that gave up.
             for plugin in bundles:
-                archive = await _made(found, request, library, plugin)
+                archive = await _made(found, request, library, plugin, extras)
                 if archive is None:
                     continue
                 url = at.archive(library, plugin.name)
@@ -131,7 +137,11 @@ def serve(
 
 
 async def _made(
-    pin: _Pin, request: Request, library: str, plugin: Plugin
+    pin: _Pin,
+    request: Request,
+    library: str,
+    plugin: Plugin,
+    extras: Extras | None,
 ) -> kept.Archive | None:
     """``plugin``'s archive, kept with ``pin``'s build, or None when it failed, which
     is logged."""
@@ -141,7 +151,8 @@ async def _made(
         kept.failed(pin.build, library, plugin.name, exc)
         return None
     try:
-        return await kept.archive(pin.build, forms.pick(request), library, found)
+        form = forms.pick(request)
+        return await kept.archive(pin.build, form, library, found, pin.view, extras)
     except Exception:  # noqa: BLE001 - logged once, where the archive was made
         return None
 

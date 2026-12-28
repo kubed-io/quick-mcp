@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from .._media import text_of
 from . import arguments
 from .contents import shipped
+from .extra import placed
 from .links import links
 
 if TYPE_CHECKING:
@@ -76,4 +77,8 @@ class Claude:
             if not _in_agents(path):
                 path = _free(f"agents/{posixpath.basename(path)}", found)
             found[path] = linked.write(agent.text, _from_root).encode("utf-8")
+        # Last, so that none takes the path of one of the plugin's own files.
+        for path, extra in placed(contents.extra, plugin, found).items():
+            data = extra.data
+            found[path] = data.encode("utf-8") if isinstance(data, str) else data
         return found
