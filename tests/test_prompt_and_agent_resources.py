@@ -204,7 +204,9 @@ def test_an_agent_address_two_files_want_skips_the_later(tmp_path):
     )
 
 
-def test_a_later_plugins_address_refuses_it(tmp_path):
+def extra_a_twice(tmp_path):
+    """alpha with commands/extra/a.md, and beta listing ./extra/a.md: two prompt names,
+    kit_extra_a and kit_a, at one address under kit. beta has commands of its own too."""
     alpha = write(
         tmp_path / "alpha",
         {
@@ -215,44 +217,38 @@ def test_a_later_plugins_address_refuses_it(tmp_path):
     beta = write(
         tmp_path / "beta",
         {
-            ".claude-plugin/plugin.json": manifest("beta", commands=["./extra/a.md"]),
+            ".claude-plugin/plugin.json": manifest(
+                "beta", commands=["./extra/a.md", "./commands"]
+            ),
             "extra/a.md": command_md(),
+            "commands/w.md": command_md(),
         },
     )
+    return alpha, beta
+
+
+def test_a_later_plugins_prompt_address_skips_the_prompt(tmp_path, caplog):
+    alpha, beta = extra_a_twice(tmp_path)
     mcp = served((alpha, "kit"))
-    with pytest.raises(
-        PluginError,
-        match=r"prompt://kit/extra/a\.md is already served by plugin alpha",
-    ):
-        mcp.add_plugin(beta, namespace="kit")
-    assert [plugin.name for plugin in mcp.plugins] == ["alpha"]
+    with caplog.at_level(logging.WARNING):
+        plugin = mcp.add_plugin(beta, namespace="kit")
+    assert plugin.prompts == ("kit_w",)  # kit_a never claimed its name
+    reason = "prompt://kit/extra/a.md is already served by plugin alpha"
+    assert ("extra/a.md", reason) in plugin.skipped
+    assert (
+        caplog.messages.count(f"plugin beta: prompt extra/a.md is skipped: {reason}")
+        == 1
+    )
 
 
-def test_a_kept_plugins_address_refuses_it(tmp_path):
-    alpha = write(
-        tmp_path / "alpha",
-        {
-            ".claude-plugin/plugin.json": manifest("alpha"),
-            "commands/extra/a.md": command_md(),
-        },
-    )
-    beta = write(
-        tmp_path / "beta",
-        {
-            ".claude-plugin/plugin.json": manifest("beta", commands=["./extra/a.md"]),
-            "extra/a.md": command_md(),
-        },
-    )
+def test_a_kept_plugins_prompt_address_skips_the_prompt(tmp_path):
+    alpha, beta = extra_a_twice(tmp_path)
     mcp = QuickMCP("t")
     kept = mcp.add_plugin(beta, namespace="kit")
+    assert kept.prompts == ("kit_a", "kit_w")
     staging = mcp.plugin_set()
     staging.add(alpha, namespace="kit")
-    with pytest.raises(
-        PluginError,
-        match=r"^plugin .* is not served: "
-        r"prompt://kit/extra/a\.md is already served by plugin alpha$",
-    ):
-        staging.keep(kept)
+    assert staging.keep(kept).prompts == ("kit_w",)
 
 
 def test_a_later_plugins_agent_address_skips_the_agent(tmp_path, caplog):

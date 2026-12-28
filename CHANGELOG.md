@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Two plugins with a prompt of the same name are both served: the later one's is
+  `<name>@<plugin>`, as an agent's is, and no longer costs the whole plugin.
+
 ## [0.19.1] - 2026-12-28
 
 ### Fixed
