@@ -40,13 +40,15 @@ class _Row:
     guesses: tuple[str, ...] = ()
 
 
-# CLT-7. Go-http-client and node name a language's HTTP library, not a client: they
-# are guesses, and answer only at the user_agent step, when no clientInfo was read.
+# CLT-7. node and Google name a language's HTTP library and a company, not a client:
+# they are guesses, and answer only at the user_agent step, when no clientInfo was read.
 _BUILTIN_ROWS = (
     _Row("claude", ("claude-code",), ("claude-code",)),
-    _Row("antigravity", ("antigravity-client",), guesses=("go-http-client",)),
+    _Row("claude-ai", ("Anthropic/ClaudeAI",), ("claude-user",)),
+    _Row("antigravity", ("antigravity-client",), ("antigravity-client",)),
     _Row("codex", ("codex-mcp-client",), ("codex-mcp-client",)),
     _Row("gemini", ("gemini-cli-mcp-client",), guesses=("node",)),
+    _Row("gemini-web", ("Gemini",), guesses=("google",)),
     _Row("vscode", ("Visual Studio Code",)),
     _Row("cursor", ("cursor-vscode",)),
 )

@@ -992,7 +992,7 @@ class QuickMCP:
         ``client_info`` are prefixes of the ``clientInfo`` name it sends, matched
         case-sensitively; ``user_agent`` are products of its ``User-Agent``, matched
         whole and case-insensitively. A row added here beats the built-in ones, the
-        ``Go-http-client`` and ``node`` guesses included, when it matches as long or
+        ``node`` and ``Google`` guesses included, when it matches as long or
         longer, and of two added rows the later wins a tie. A ``name`` that is not a
         token, or an entry that is not a non-empty string, is a ``ValueError`` and
         adds nothing.

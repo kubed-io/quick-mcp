@@ -49,7 +49,7 @@ def test_the_known_names(sent, short):
     assert (c.name, c.raw_name, c.version, c.source) == (short, sent, "3.4", "session")
 
 
-@pytest.mark.parametrize("sent", ["visual studio code", "Claude-Code"])
+@pytest.mark.parametrize("sent", ["visual studio code", "Claude-Code", "gemini"])
 def test_names_match_case_sensitively(sent):
     c = _Clients().resolve(None, info(sent), None)
     assert c.name is None and c.source == "none" and c.raw_name == sent
@@ -73,27 +73,58 @@ def test_the_user_agent_names_claude_and_codex():
     assert r(values(user_agent=long), None, None).user_agent == long[:256]
 
 
-def test_the_weak_rows_guess_antigravity_and_gemini_from_the_user_agent():
+WEB = [
+    ("claude-ai", "Anthropic/ClaudeAI", "Claude-User", None),
+    ("gemini-web", "Gemini", "Google", None),
+    ("antigravity", "antigravity-client", "antigravity-client/2.43.0", "2.43.0"),
+]
+
+
+@pytest.mark.parametrize(("short", "sent", "agent", "version"), WEB)
+def test_a_web_client_by_clientinfo_by_user_agent_and_by_name(
+    short, sent, agent, version
+):
+    r = _Clients().resolve
+    c = r(None, info(sent, "3.4"), None)
+    assert (c.name, c.source) == (short, "request")
+    c = r(values(user_agent=agent), None, None)
+    assert (c.name, c.source, c.version) == (short, "user_agent", version)
+    c = r(values(query={"client": "codex"}, user_agent=agent), info(sent), None)
+    assert (c.name, c.source) == ("codex", "explicit")
+    c = r(values(x_mcp_client="codex", user_agent=agent), info(sent), None)
+    assert (c.name, c.source) == ("codex", "explicit")
+
+
+def test_the_weak_rows_guess_gemini_and_gemini_web_from_the_user_agent():
     r = _Clients().resolve
     c = r(values(user_agent="Go-http-client/1.1"), None, None)
-    assert (c.name, c.source, c.version) == ("antigravity", "user_agent", "1.1")
+    assert (c.name, c.source) == (None, "none")
     assert r(values(user_agent="node"), None, None).name == "gemini"
+    c = r(values(user_agent="Google"), None, None)
+    assert (c.name, c.source, c.version) == ("gemini-web", "user_agent", None)
     # only when nothing earlier named the client
     assert r(values(user_agent="node"), info("claude-code"), None).source == "request"
     # and only when no clientInfo was read: a client's own unknown one is not overridden
-    c = r(values(user_agent="node"), info("claude-ai"), None)
-    assert (c.name, c.raw_name, c.source) == (None, "claude-ai", "none")
-    c = r(values(user_agent="Go-http-client/1.1"), None, info("mcp-inspector"))
+    c = r(values(user_agent="node"), info("my-agent"), None)
+    assert (c.name, c.raw_name, c.source) == (None, "my-agent", "none")
+    c = r(values(user_agent="Google"), info("my-agent"), None)
+    assert (c.name, c.raw_name, c.source) == (None, "my-agent", "none")
+    c = r(values(user_agent="node"), None, info("mcp-inspector"))
     assert (c.name, c.raw_name) == (None, "mcp-inspector")
     # a gateway's clientInfo is skipped, so the guess still answers behind one
     assert r(values(user_agent="node"), info("agentgateway"), None).name == "gemini"
+    c = r(values(user_agent="Google"), info("agentgateway"), None)
+    assert c.name == "gemini-web"
+    # a sure product is no guess: it answers beside an unknown clientInfo
+    c = r(values(user_agent="Claude-User"), info("my-agent"), None)
+    assert (c.name, c.raw_name, c.source) == ("claude-ai", "my-agent", "user_agent")
     # and they can be replaced
     clients = _Clients()
     clients.add("mine", user_agent=("node",))
     assert clients.resolve(values(user_agent="node"), None, None).name == "mine"
     # a row added for a user agent is no guess: it answers beside an unknown clientInfo
-    c = clients.resolve(values(user_agent="node"), info("claude-ai"), None)
-    assert (c.name, c.raw_name, c.source) == ("mine", "claude-ai", "user_agent")
+    c = clients.resolve(values(user_agent="node"), info("my-agent"), None)
+    assert (c.name, c.raw_name, c.source) == ("mine", "my-agent", "user_agent")
 
 
 def test_the_cascade_order():

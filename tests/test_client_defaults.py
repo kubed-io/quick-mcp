@@ -102,8 +102,11 @@ def test_no_client_info_gives_the_built_ins():
     assert server()._resolver.resolve(None).resources == "on"
 
 
+@pytest.mark.parametrize(
+    "who", [VSC, named("Anthropic/ClaudeAI"), named("Gemini")], ids=lambda i: i.name
+)
 @pytest.mark.parametrize("beats", ["header", "query", "delivery_default", "config"])
-async def test_a_servers_setting_beats_the_row(beats):
+async def test_a_servers_setting_beats_the_row(beats, who):
     mcp = server(config(resources="on") if beats == "config" else None)
     if beats == "delivery_default":
         mcp.delivery_default(lambda info: SimpleNamespace(resources="on"))
@@ -111,8 +114,28 @@ async def test_a_servers_setting_beats_the_row(beats):
         "header": {"headers": {"X-MCP-Resources": "on"}},
         "query": {"params": {"resources": "on"}},
     }.get(beats, {})
-    async with over_http(mcp, mode="legacy", client_info=VSC, **where) as client:
+    async with over_http(mcp, mode="legacy", client_info=who, **where) as client:
         assert (await seen(client))["resources"] == "on"
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"client_info": named("Anthropic/ClaudeAI")},
+        {"client_info": named("Gemini")},
+        {"headers": {"User-Agent": "Claude-User"}},
+        # the guess answers only when no client's clientInfo was read, and over HTTP
+        # FastMCP sends its own otherwise
+        {"headers": {"User-Agent": "Google"}, "client_info": named("agentgateway")},
+    ],
+    ids=["claude-ai", "gemini-web", "Claude-User", "Google"],
+)
+async def test_the_web_chats_get_resources_off(where):
+    mcp = server()
+    mcp.add_plugin(DEMO)
+    async with over_http(mcp, mode="legacy", **where) as client:
+        assert (await seen(client))["resources"] == "off"
+        assert "list_resources" in [t.name for t in await client.list_tools()]
 
 
 async def test_the_table_is_keyed_by_the_short_name(monkeypatch):

@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- claude.ai (`claude-ai`) and Gemini on the web (`gemini-web`) are known clients and get the
+  resource tools without asking, and Antigravity is known by its user agent too.
+
 ## [0.18.2] - 2026-12-27
 
 ### Changed

@@ -123,7 +123,11 @@ class _Partial:
 
 # kubed-mcp's known clients, by the resolved client's short name (DLV-15).
 _KNOWN_CLIENTS: Mapping[str, _Partial] = MappingProxyType(
-    {"vscode": _Partial(resources="off")}
+    {
+        "vscode": _Partial(resources="off"),
+        "claude-ai": _Partial(resources="off"),
+        "gemini-web": _Partial(resources="off"),
+    }
 )
 
 
