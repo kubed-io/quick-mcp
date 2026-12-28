@@ -566,14 +566,14 @@ async def test_an_address_is_percent_quoted(tmp_path):
     assert [r["uri"] for r in folder] == ["prompt://kit/caf%C3%A9/x.md"]
 
 
-async def test_a_folder_read_names_its_index(tmp_path):
+async def test_a_folder_read_returns_its_index(tmp_path):
     async with Client(flow(tmp_path).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompt://selenium-flow")
-    assert caught.value.error.message == (
-        "Resource not found: 'prompt://selenium-flow'. prompt://selenium-flow is a "
-        "folder: read prompt://selenium-flow/_index.md to list it."
-    )
+        (folder,) = await client.read_resource("prompt://selenium-flow")
+        index = await read_text(client, "prompt://selenium-flow/_index.md")
+    assert str(folder.uri) == "prompt://selenium-flow"
+    assert folder.mime_type == "text/markdown"
+    assert folder.text == index
+    assert index.startswith("prompt://selenium-flow/")
 
 
 async def test_a_plugin_the_view_leaves_out_has_no_files(tmp_path):
@@ -1010,17 +1010,12 @@ async def test_folders_answer_with_no_skill(tmp_path):
     async with Client(mcp.server, mode="legacy") as client:
         extensions = client.session.server_capabilities.extensions or {}
         top = await rows_of(client, "prompt://t")
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompt://t/db")
+        folder = await read_text(client, "prompt://t/db")
         index_md = await read_text(client, "prompt://t/db/_index.md")
     assert [(r["uri"], r["mimeType"]) for r in top] == [
         ("prompt://t/db", "inode/directory")
     ]
-    assert caught.value.error.message == (
-        "Resource not found: 'prompt://t/db'. prompt://t/db is a folder: "
-        "read prompt://t/db/_index.md to list it."
-    )
-    assert index_md == "prompt://t/db/migrate.md: Migrate.\n"
+    assert folder == index_md == "prompt://t/db/migrate.md: Migrate.\n"
     # Answered, never declared: no Skills extension without a skill (PLUG-20).
     assert SkillsExtension.identifier not in extensions
     assert extensions[AGENTS_ID] == {"listChanged": False}

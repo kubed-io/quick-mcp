@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -84,18 +85,50 @@ async def read(client: Client, uri: str) -> str:
     return (await client.read_resource(uri))[0].text
 
 
+FILES_INDEX = "box://alice/files/f1: A file.\nbox://alice/files/{path*}: A file.\n"
+
+
 async def test_a_collections_address_is_never_an_item():
     box = Box()
     async with Client(served(box).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("box://alice/files")
-        assert caught.value.error.code == -32602
-        assert caught.value.error.data == {"uri": "box://alice/files"}
-        # The folder miss asks the hook once, to name the index; no item is read.
+        assert await read(client, "box://alice/files") == FILES_INDEX
+        # The folder's read asks the hook once, for its index; no item is read.
         assert box.calls == [("files", "alice")]
         box.calls.clear()
         assert await read(client, "box://alice/other") == "alice other"
         assert await read(client, "box://alice/files/x/y") == "x/y"
+
+
+async def test_two_folder_reads_at_once_each_run_the_hook_once():
+    box = Box()
+    async with Client(served(box).server) as client:
+        texts = await asyncio.gather(
+            read(client, "box://alice/files"), read(client, "box://alice/files")
+        )
+    assert texts == [FILES_INDEX, FILES_INDEX]
+    assert box.calls == [("files", "alice"), ("files", "alice")]
+
+
+@pytest.mark.parametrize(
+    ("uri", "message"),
+    [
+        ("box://alice/files/", "Resource not found: 'box://alice/files/'"),
+        ("box://alice/files#f", "Resource not found: 'box://alice/files#f'"),
+        (
+            "box://alice/files?x=1",
+            "Resource not found: 'box://alice/files?x=1': "
+            "a library address takes no query",
+        ),
+    ],
+)
+async def test_a_folder_address_that_names_no_folder_reads_no_index(uri, message):
+    box = Box()
+    async with Client(served(box).server) as client:
+        with pytest.raises(MCPError) as caught:
+            await client.read_resource(uri)
+    error = caught.value.error
+    assert (error.code, error.message, error.data) == (-32602, message, {"uri": uri})
+    assert box.calls == []
 
 
 @pytest.mark.parametrize("name", ["_index.md", "_index.json", "_manifest"])
@@ -358,9 +391,11 @@ async def test_an_index_of_a_raising_hook_is_masked():
 # ---- directory read and the folder's miss, with or without a plugin (RES-8, SKL-14) ----
 
 FOLDERS = "io.kubed/resources"
-FOLDER_MISS = (
-    "Resource not found: 'box://inbox'. box://inbox is a folder: "
-    "read box://inbox/_index.md to list it."
+INBOX_INDEX = (
+    "box://inbox/a: first line\n"
+    "box://inbox/b: One message.\n"
+    "box://inbox/_count: How many.\n"
+    "box://inbox/{message_id}: One message.\n"
 )
 
 
@@ -404,18 +439,14 @@ async def test_a_library_only_server_answers_directory_read():
             assert caught.value.error.message == message
 
 
-async def test_a_folders_own_address_names_its_index():
+async def test_a_folders_own_address_reads_as_its_index():
     async with Client(served(Box()).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("box://inbox")
-        assert caught.value.error.code == -32602
-        assert caught.value.error.data == {"uri": "box://inbox"}
-        assert caught.value.error.message == FOLDER_MISS
-        result = await client.call_tool(
-            "read_resource", {"uri": "box://inbox"}, raise_on_error=False
-        )
-        assert result.is_error
-        assert result.content[0].text == FOLDER_MISS
+        (content,) = await client.read_resource("box://inbox")
+        result = await client.call_tool("read_resource", {"uri": "box://inbox"})
+    assert str(content.uri) == "box://inbox"
+    assert content.mime_type == "text/markdown"
+    assert content.text == INBOX_INDEX
+    assert result.content[0].text == INBOX_INDEX
 
 
 @pytest.mark.parametrize("listing", [None, NotFound()])
@@ -554,9 +585,7 @@ async def test_folders_answer_with_a_plugin_in_either_order(tmp_path, order):
         for uri in ("prompt://t", "box://inbox"):
             page = await read_directory(client, uri=uri)
             assert page["resources"]
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("box://inbox")
-        assert caught.value.error.message == FOLDER_MISS
+        assert await read(client, "box://inbox") == INBOX_INDEX
         with pytest.raises(MCPError) as caught:
             await read_directory(client, uri="box://nowhere")
         assert caught.value.error.message == "Directory not found"
@@ -566,9 +595,9 @@ async def test_folders_answer_with_a_plugin_in_either_order(tmp_path, order):
             if r.get("mimeType") == "inode/directory"
         ]
         for folder in folders[:1]:
-            with pytest.raises(MCPError) as caught:
-                await client.read_resource(folder)
-            assert f"read {folder}/_index.md to list it." in caught.value.error.message
+            assert await read(client, folder) == await read(
+                client, f"{folder}/_index.md"
+            )
 
 
 async def test_a_library_added_while_serving_warns_that_directory_read_is_unbound(
@@ -589,9 +618,7 @@ async def test_a_library_added_while_serving_warns_that_directory_read_is_unboun
         with pytest.raises(MCPError) as caught:
             await read_directory(client, uri="box://inbox")
         assert caught.value.error.code == -32601
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("box://inbox")
-        assert caught.value.error.message == FOLDER_MISS
+        assert await read(client, "box://inbox") == INBOX_INDEX
     assert FOLDERS not in mcp.server._extensions
     assert holders(mcp.server) == []
 
@@ -607,9 +634,7 @@ async def test_a_library_added_while_serving_with_a_plugin_does_not_warn(
         assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
         page = await read_directory(client, uri="box://inbox")
         assert page["resources"]
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("box://inbox")
-        assert caught.value.error.message == FOLDER_MISS
+        assert await read(client, "box://inbox") == INBOX_INDEX
 
 
 # ---- an undescribed node and a malformed entry ----

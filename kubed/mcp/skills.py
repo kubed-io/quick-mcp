@@ -507,6 +507,7 @@ class _Miss(MCPError, FastMCPError):
             message=_because(f"Resource not found: {uri!r}", reason),
             data={"uri": uri},
         )
+        self.reason = reason
         self.log_level = logging.DEBUG
 
 
@@ -528,30 +529,32 @@ class FolderNotFound(MCPError):
 
 
 class NameTheIndex(Middleware):
-    """Turn the not-found of a folder read into one that names its ``_index.md``.
+    """Read a folder's own URI as its ``_index.md`` (SKL-18).
 
-    A provider answers None for a folder URI, as for any missing one, and FastMCP
-    reports a bare ``Resource not found``. The code and ``data`` stay what FastMCP
-    sends; only the message gains the hint. The folder is any the server's providers
-    know (``Folders``).
+    A provider answers None for a folder URI, as for any missing one, so on a miss
+    the rest of the chain reads ``<uri>/_index.md`` and its contents go out under the
+    URI as sent: the index a client's own read of it gets, the hook run once. A URI
+    that can name no folder (SKL-11, SKL-14) is the miss it was. When the index misses
+    too, the miss is the folder's, with a library's reason (RES-24).
     """
 
     async def on_read_resource(self, context: Any, call_next: Any) -> Any:
         try:
             return await call_next(context)
-        except NotFoundError:
+        except NotFoundError as miss:
             uri = str(context.message.uri)
-            server = context.fastmcp_context and context.fastmcp_context.fastmcp
-            if server is None:
+            if uri.endswith("/") or "?" in uri or "#" in uri or _is_index(uri):
                 raise
+            index = f"{uri}/{INDEX_MD}"
+            message = context.message.model_copy(update={"uri": index})
             try:
-                children = await _children(server.providers, uri)
-            except NotFound as exc:
-                # A library's folder that is not there: its reason is the miss's.
+                return await call_next(context.copy(message=message))
+            except NotFoundError:
+                raise miss from None
+            except _Miss as exc:
+                if exc.data != {"uri": index}:
+                    raise
                 raise _Miss(uri, exc.reason) from None
-            if children is None:
-                raise
-            raise FolderNotFound(uri) from None
 
 
 def _name_the_index(server: FastMCP) -> None:

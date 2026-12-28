@@ -8,7 +8,6 @@ import logging
 import mcp_types
 import pytest
 from fastmcp import Client
-from fastmcp.exceptions import ToolError
 from gateway_server import kit, over_http
 from mcp.shared.exceptions import MCPError
 
@@ -198,11 +197,12 @@ async def test_every_row_reads_as_its_kind():
     async with over_http(mcp, headers=OFF) as client:
         count = await client.call_tool("read_resource", {"uri": "mail://inbox/_count"})
         schema = await client.call_tool("read_resource", {"uri": "mail://schema"})
-        with pytest.raises(ToolError) as folder:
-            await client.call_tool("read_resource", {"uri": "mail://inbox"})
+        folder = await client.call_tool("read_resource", {"uri": "mail://inbox"})
+        index = await client.read_resource("mail://inbox/_index.md")
     assert count.content[0].text == "2"
     assert json.loads(schema.content[0].text) == {}
-    assert "mail://inbox/_index.md" in str(folder.value)
+    assert folder.content[0].text == index[0].text
+    assert folder.content[0].text.startswith("mail://inbox/")
 
 
 async def test_a_server_with_no_library_lists_as_before(tmp_path):
