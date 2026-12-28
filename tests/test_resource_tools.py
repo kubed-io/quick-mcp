@@ -293,7 +293,6 @@ def test_a_pointers_log_line_quotes_the_uri(pointer, caplog):
     "uri",
     [
         "skill://t/nope/SKILL.md",
-        "skill://t/demo-guide/references",
         "skill://t/demo-guide%2FSKILL.md",
         "files://nowhere",
     ],
@@ -347,12 +346,14 @@ async def test_a_failed_read_is_a_tool_error_with_the_reads_message(tmp_path):
     assert result.content[0].text == read.value.message
 
 
-async def test_a_folder_miss_names_its_index(tmp_path):
+async def test_a_folder_reads_as_its_index(tmp_path):
     folder = "skill://t/demo-guide/references"
     async with Client(make(tmp_path).server) as client:
-        result = await call(client, "read_resource", uri=folder)
-    assert result.is_error
-    assert f"read {folder}/_index.md" in result.content[0].text
+        content = only(await call(client, "read_resource", uri=folder))
+        index = await client.read_resource(f"{folder}/_index.md")
+    assert content.type == "text"
+    assert content.text == index[0].text
+    assert content.text.startswith(f"{folder}/")
 
 
 @pytest.mark.parametrize("uri", ["ui://app/x", "UI://app/x", "kb+ui://app/x"])

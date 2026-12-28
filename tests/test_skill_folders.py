@@ -13,6 +13,7 @@ import logging
 
 import pytest
 from fastmcp import Client
+from fastmcp.server.middleware import Middleware
 from mcp_types import INVALID_PARAMS
 from skill_server import (
     BOTH,
@@ -34,7 +35,6 @@ from kubed.mcp import Context, QuickMCP
 from kubed.mcp.protocol import MCPError
 from kubed.mcp.skills import (
     EntryOnlySkillProvider,
-    FolderNotFound,
     Skill,
     SkillsExtension,
     _index_of,
@@ -507,19 +507,24 @@ async def test_a_dotted_folder_pages_as_the_plain_one():  # Review Focus 4
     assert dotted == plain
 
 
-# ---- a folder serves no content -------------------------------------------------------
+# ---- a folder reads as its index (SKL-18) --------------------------------------------
+
+
+async def read_folder(client, folder: str) -> tuple:
+    """The content a read of ``folder`` gives, and the text of its ``_index.md``."""
+    (content,) = await client.read_resource(folder)
+    (index,) = await client.read_resource(f"{folder}/_index.md")
+    return content, index.text
 
 
 @pytest.mark.parametrize("folder", [ROOT, REFERENCES])
-async def test_reading_a_folder_names_its_index(folder):
+async def test_reading_a_folder_returns_its_index(folder):
     async with Client(demo().server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource(folder)
-    error = caught.value.error
-    assert error.code == INVALID_PARAMS
-    assert error.message.startswith(f"Resource not found: {folder!r}. ")
-    assert f"{folder}/_index.md" in error.message
-    assert error.data == {"uri": folder}
+        content, index = await read_folder(client, folder)
+    assert str(content.uri) == folder
+    assert content.mime_type == "text/markdown"
+    assert content.text == index
+    assert f"{folder}/" in index
 
 
 async def test_a_trailing_slash_is_a_plain_miss():
@@ -530,26 +535,40 @@ async def test_a_trailing_slash_is_a_plain_miss():
     assert "_index" not in caught.value.error.message
 
 
-async def test_a_server_side_read_raises_the_folder_miss():
-    """What a tool that reads resources for a client catches, to say ``miss``."""
+async def test_a_server_side_read_of_a_folder_returns_its_index():
+    """What a tool that reads resources for a client gets (DLV-6)."""
     mcp = demo()
 
     @mcp.tool
     async def read(uri: str, ctx: Context) -> str:
-        try:
-            await ctx.fastmcp.read_resource(uri)
-        except FolderNotFound as folder:
-            return folder.miss
-        return "read"
+        return (await ctx.fastmcp.read_resource(uri)).contents[0].content
 
     async with Client(mcp.server) as client:
         said = (await client.call_tool("read", {"uri": REFERENCES})).data
-        file = (await client.call_tool("read", {"uri": REFERENCE_URIS[0]})).data
-    assert said == (
-        f"no resource at {REFERENCES!r}. {REFERENCES} is a folder: "
-        f"read {REFERENCES}/_index.md to list it."
-    )
-    assert file == "read"
+        _, index = await read_folder(client, REFERENCES)
+    assert said == index
+
+
+class Seen(Middleware):
+    """Each URI a read reaches this middleware with."""
+
+    def __init__(self) -> None:
+        self.uris: list[str] = []
+
+    async def on_read_resource(self, context, call_next):
+        self.uris.append(str(context.message.uri))
+        return await call_next(context)
+
+
+async def test_a_middleware_after_the_index_reader_sees_both_reads():
+    mcp = demo()
+    outside, inside = Seen(), Seen()
+    mcp.server.middleware.insert(0, outside)
+    mcp.server.add_middleware(inside)
+    async with Client(mcp.server) as client:
+        await client.read_resource(REFERENCES)
+    assert outside.uris == [REFERENCES]
+    assert inside.uris == [REFERENCES, f"{REFERENCES}/_index.md"]
 
 
 # ---- catalogues -----------------------------------------------------------------------
@@ -566,8 +585,7 @@ async def test_a_nested_skill_has_its_own_folders():
         references = await read_json(client, f"{NESTED}/references/_index.json")
         with pytest.raises(MCPError) as library:
             await read_directory(client, uri="skill://lib")
-        with pytest.raises(MCPError) as folder:
-            await client.read_resource(f"{NESTED}/references")
+        folder, index = await read_folder(client, f"{NESTED}/references")
     assert [r["uri"] for r in root["resources"]] == [
         f"{NESTED}/SKILL.md",
         f"{NESTED}/references",
@@ -579,7 +597,14 @@ async def test_a_nested_skill_has_its_own_folders():
         (f"{NESTED}/references/NOTES.md", "File from demo-skill skill"),
     ]
     assert library.value.error.message == "Directory not found"
-    assert f"{NESTED}/references/_index.md" in folder.value.error.message
+    assert (
+        folder.text
+        == index
+        == (
+            f"{NESTED}/references/GUIDE.md: Guide\n"
+            f"{NESTED}/references/NOTES.md: File from demo-skill skill\n"
+        )
+    )
 
 
 async def test_each_provider_answers_its_own_folders():
@@ -595,13 +620,12 @@ async def test_each_provider_answers_its_own_folders():
     async with Client(mcp.server) as client:
         demo_root = await read_directory(client, uri=ROOT)
         other_x = await read_directory(client, uri="skill://other/x")
-        with pytest.raises(MCPError) as folder:
-            await client.read_resource("skill://other/x")
+        folder, index = await read_folder(client, "skill://other/x")
     assert demo_root["resources"][0]["uri"] == ENTRY_URI
     assert [(r["uri"], r["description"]) for r in other_x["resources"]] == [
         ("skill://other/x/y.md", "Y")
     ]
-    assert "skill://other/x/_index.md" in folder.value.error.message
+    assert folder.text == index == "skill://other/x/y.md: Y\n"
 
 
 class Switching(EntryOnlySkillProvider):
@@ -649,8 +673,7 @@ async def test_folders_and_indexes_follow_a_catalogue_loaded_per_request(
             read = await client.read_skill(f"{base}/SKILL.md")
             with pytest.raises(MCPError) as gone:
                 await client.read_resource(f"{base}/a/_index.json")
-            with pytest.raises(MCPError) as folder:
-                await client.read_resource(f"{base}/b")
+            folder, index = await read_folder(client, f"{base}/b")
     assert [r["uri"] for r in before] == [f"{base}/SKILL.md", f"{base}/a"]
     assert a == f"{base}/a/x.md: Ex\n"
     assert [r["uri"] for r in after["resources"]] == [f"{base}/SKILL.md", f"{base}/b"]
@@ -661,7 +684,11 @@ async def test_folders_and_indexes_follow_a_catalogue_loaded_per_request(
     assert f"{base}/b/_index.md" not in [r["uri"] for r in entry["resources"]]
     assert set(read.files) == {"SKILL.md", "b/y.md", "b/c/z.txt"}
     assert gone.value.error.message.startswith("Resource not found")
-    assert f"{base}/b/_index.md" in folder.value.error.message
+    assert (
+        folder.text
+        == index
+        == (f"{base}/b/c: A folder of the tmp-skill skill\n{base}/b/y.md: Why\n")
+    )
     # The catalogue loaded per request is trimmed without a warning every request.
     assert not records_of(
         "kubed.mcp.skills",
@@ -690,8 +717,7 @@ async def test_a_catalogue_is_loaded_once_per_request(call):
         elif call == "file":
             await client.read_resource("skill://tmp-skill/a/x.md")
         elif call == "folder":
-            with pytest.raises(MCPError):
-                await client.read_resource("skill://tmp-skill/a")
+            await client.read_resource("skill://tmp-skill/a")
         else:
             await request(client, "skills/list")
     assert provider.loads == 1

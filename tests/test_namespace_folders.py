@@ -8,7 +8,6 @@ import json
 import pytest
 from fastmcp import Client
 from gateway_server import over_http
-from mcp_types import INVALID_PARAMS
 from plugin_server import agent_md, command_md, served, skill, write
 from skill_server import read_directory, read_json, request
 
@@ -91,14 +90,17 @@ async def test_the_first_segment_is_a_folder(tmp_path, scheme, kind):
     )
 
 
-async def test_a_leading_part_read_names_its_index(tmp_path):
+async def test_a_leading_part_reads_as_its_index(tmp_path):
     async with Client(superpowers(tmp_path).server) as client:
-        with pytest.raises(MCPError) as caught:
-            await client.read_resource("prompt://superpowers")
-    assert caught.value.error.code == INVALID_PARAMS
-    assert caught.value.error.message == (
-        "Resource not found: 'prompt://superpowers'. prompt://superpowers is a "
-        "folder: read prompt://superpowers/_index.md to list it."
+        folder = await read_text(client, "prompt://superpowers")
+        index = await read_text(client, "prompt://superpowers/_index.md")
+    assert (
+        folder
+        == index
+        == (
+            "prompt://superpowers/ultrapowers: "
+            "A folder of prompts in superpowers/ultrapowers\n"
+        )
     )
 
 

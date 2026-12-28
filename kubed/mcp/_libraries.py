@@ -51,7 +51,7 @@ from .skills import (
     INODE_DIRECTORY,
     _index_of,
     _Miss,
-    _name_the_index,
+    _read_the_index,
     _served_children,
     _wire,
     _with_directory_read,
@@ -349,7 +349,7 @@ class Libraries:
             server.add_middleware(
                 AdvertiseLegacyExtensions({FOLDERS_ID: {"directoryRead": True}})
             )
-        _name_the_index(server)
+        _read_the_index(server)
 
     def listing(self) -> Listing:
         """The rows of every library, in the order added and then declared: each
