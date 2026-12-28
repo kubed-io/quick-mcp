@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
     from ..app import QuickMCP
 
+log = logging.getLogger("kubed.mcp.bundles")
+
 
 def serve(mcp: QuickMCP, path: str, public: bool) -> None:
     """Serves ``GET <path>/<library>/<plugin>.zip`` on ``mcp`` (BND-2)."""
@@ -37,20 +40,27 @@ def serve(mcp: QuickMCP, path: str, public: bool) -> None:
                 return await _pinned_around(
                     mcp._plugins, lambda: answer(request, library, name)
                 )
-            except MCPError:  # a failure to pin, logged as PLUG-53 says
+            except MCPError:  # a failure to pin, already logged
                 return _internal()
 
     async def answer(request: Request, library: str, name: str) -> Response:
         # The view, the delivery settings and the prefix read this request, and
         # one set is read throughout (BND-2).
-        pin = await mcp._plugins.pinned()
+        try:
+            pin = await mcp._plugins.pinned()
+        except MCPError as exc:
+            # PLUG-53 logs any other failure to pin, but leaves this one to the client
+            # it is sent to, and here nobody is sent it. The path's names are left
+            # out: they are whatever was asked for.
+            log.error("bundles: a request failed to pin: %s: %s", exc.code, exc)
+            raise
         plugin = routes(pin.build).plugins.get((library, name))
         if plugin is None:
             return _not_found()
         try:
             found = contents(pin, plugin)
         except Exception as exc:  # noqa: BLE001 - the body says nothing of it (BND-15)
-            kept.failed(library, name, exc)
+            kept.failed(pin.build, library, name, exc)
             return _internal()
         try:
             data = await kept.archive(pin.build, forms.pick(request), library, found)

@@ -80,6 +80,18 @@ async def test_a_route_is_checked_unless_opened(tmp_path):
     assert (await fetch(mcp, "/plugins/kit/secret.zip", BEARER)).status_code == 200
 
 
+async def test_head_is_checked_as_get_is(tmp_path):
+    mcp, _ = server(tmp_path)
+
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        known = await http.head("/plugins/kit/open.zip")
+        unknown = await http.head("/plugins/kit/nope.zip")
+        allowed = await http.head("/plugins/kit/open.zip", headers=BEARER)
+
+    assert known.status_code == unknown.status_code == 401
+    assert allowed.status_code == 200
+
+
 async def test_a_bearer_never_widens_an_opened_route(tmp_path):
     mcp, seen = server(tmp_path, public=True)
 

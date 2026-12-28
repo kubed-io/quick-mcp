@@ -28,9 +28,15 @@ class _Flight:
     error: Exception | None = None
 
 
-def failed(library: str, plugin: str, error: Exception) -> None:
-    """Logs that ``plugin``'s archive could not be built (BND-15)."""
+def failed(build: _Build, library: str, plugin: str, error: Exception) -> None:
+    """Logs that ``plugin``'s archive could not be built (BND-15). An ``ArchiveFailed``
+    is ``build``'s own and lasts as long as it does, so it is logged once for it."""
     expected = isinstance(error, ArchiveFailed)
+    if expected:
+        mark = ("bundles", "failed", library, plugin, str(error))
+        if mark in build.kept:
+            return
+        build.kept[mark] = True
     log.error(
         "bundles: archive %s/%s.zip failed: %s",
         library,
@@ -55,7 +61,7 @@ async def archive(build: _Build, form: Form, library: str, contents: Contents) -
             )
         except Exception as exc:  # noqa: BLE001 - every waiter is answered with it
             flight.error = exc
-            failed(library, contents.plugin.name, exc)
+            failed(build, library, contents.plugin.name, exc)
         finally:
             if flight.data is None:
                 del build.kept[key]

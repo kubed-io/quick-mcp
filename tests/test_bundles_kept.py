@@ -145,11 +145,44 @@ async def test_a_failed_item_fails_the_archive(tmp_path, caplog):
     assert "kit/kit.zip" in logged and "commands/db/migrate.md" in logged
 
 
-async def test_a_failed_view_names_nothing(tmp_path):
+async def test_a_rewriters_failure_lasts_as_long_as_its_build(tmp_path, caplog):
+    mcp = kit_server(tmp_path, FILES)
+    raised = []
+
+    def rewriter(site, text):
+        if not raised:
+            raised.append(site.path)
+            raise RuntimeError("not yet")
+        return text
+
+    def view():
+        return View("all", lambda plugin: True)
+
+    mcp.add_rewriter(rewriter)
+    mcp.plugin_view(view)
+    async with serving(mcp) as http:
+        failed = [await http.get(ZIP) for _ in range(3)]
+        logged = errors(caplog)
+        mcp.plugin_view(view)  # drops the memo, so the build that lacks the file
+        again = await http.get(ZIP)
+
+    assert [(r.status_code, r.json()) for r in failed] == [(500, INTERNAL)] * 3
+    assert len(logged) == 1
+    assert "kit/kit.zip" in logged[0] and raised == ["skills/s/SKILL.md"]
+    assert again.status_code == 200
+    assert "skills/s/SKILL.md" in members(again)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [MCPError(code=-32001, message="kit is hidden"), RuntimeError("kit is hidden")],
+    ids=["MCPError", "RuntimeError"],
+)
+async def test_a_failed_view_names_nothing_and_is_logged_once(tmp_path, caplog, error):
     mcp = kit_server(tmp_path, FILES)
 
     def view():
-        raise MCPError(code=-32001, message="kit is hidden")
+        raise error
 
     mcp.plugin_view(view)
     r = await fetch(mcp, ZIP)
@@ -157,6 +190,8 @@ async def test_a_failed_view_names_nothing(tmp_path):
     assert r.status_code == 500
     assert r.json() == INTERNAL
     assert "kit" not in r.text
+    [logged] = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert "kit is hidden" in logged
 
 
 async def test_one_name_in_two_libraries_is_two_archives(tmp_path):
