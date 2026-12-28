@@ -264,9 +264,9 @@ async def test_add_client_replaces_a_weak_user_agent_row():
     async with over_http(
         other,
         client_info=Implementation(name="agentgateway", version="1"),
-        headers={"User-Agent": "Go-http-client/1.1"},
+        headers={"User-Agent": "Google"},
     ) as client:
-        assert (await client.call_tool("who")).data["name"] == "antigravity"
+        assert (await client.call_tool("who")).data["name"] == "gemini-web"
 
 
 async def test_ignore_client_skips_a_proxy():

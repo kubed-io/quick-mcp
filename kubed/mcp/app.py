@@ -42,11 +42,12 @@ from ._builtins import (
 )
 from ._config import Config, ConfigError, LoadedConfig, Source, _Top, load_config
 from ._connections import Connection, Connections
-from ._handshake import _Describe
+from ._handshake import _Describe, _instructions_for
 from ._libraries import _LIBRARIES, Libraries
 from ._seam import _SEAM_CALL, _open_the_seam, _ReadScopes
 from ._show import _Show
 from ._shutdown import _listen_ender, _Stop, _stop_hook
+from ._tools import Words, _Words
 from .client import Client, current
 from .components import Component, _start_all, _stop_all, _what
 from .container import (
@@ -560,6 +561,11 @@ class QuickMCP:
         # request's; appended, as no other middleware needs to see it first.
         self._instructions: Instructions | None = None
         self.add_middleware(_Describe(lambda: self._instructions, self._plugins))
+        self._plugins.set_instructions(
+            lambda resolved: _instructions_for(
+                self._instructions, self.server.instructions, resolved
+            )
+        )
         # Installed libraries import here, so a broken one stops construction with the
         # config still unclaimed.
         self._libraries.load_installed()
@@ -992,7 +998,7 @@ class QuickMCP:
         ``client_info`` are prefixes of the ``clientInfo`` name it sends, matched
         case-sensitively; ``user_agent`` are products of its ``User-Agent``, matched
         whole and case-insensitively. A row added here beats the built-in ones, the
-        ``Go-http-client`` and ``node`` guesses included, when it matches as long or
+        ``node`` and ``Google`` guesses included, when it matches as long or
         longer, and of two added rows the later wins a tie. A ``name`` that is not a
         token, or an entry that is not a non-empty string, is a ``ValueError`` and
         adds nothing.
@@ -1012,7 +1018,9 @@ class QuickMCP:
         decorator (DLV-11). A second call replaces the first.
 
         ``fn(delivery)`` is called once per ``initialize`` and once per
-        ``server/discover``, with a ``kubed.mcp.delivery.Resolved``: what the request
+        ``server/discover``, and wherever ``read_resource``'s description carries the
+        instructions for a client that shows its model none (DLV-26), with a
+        ``kubed.mcp.delivery.Resolved``: what the request
         resolved, its ``resources``, ``listed``, ``via``, gateway ``prefix`` and the
         ``extensions`` the client declares. Its string is the result's
         ``instructions``, written with the prefix as served text is. None, a raise or
@@ -1021,6 +1029,33 @@ class QuickMCP:
         """
         self._instructions = fn
         return fn
+
+    def describe_resource_tools(
+        self, *, list_resources: Words = None, read_resource: Words = None
+    ) -> None:
+        """Sets what ``list_resources`` and ``read_resource`` say they are for in this
+        server (DLV-25). A second call replaces the first whole: an argument it leaves
+        out goes back to kubed-mcp's words.
+
+        Each argument is a string, or ``fn(delivery)``, given the request's
+        ``kubed.mcp.delivery.Resolved``, which returns a string or None. ``fn`` is
+        called each time the server gives the tool out: in a listing, and when a call
+        or a generated page finds it by name. None or an empty string, as the argument
+        or from ``fn``, keeps kubed-mcp's words for that request, and so does an ``fn``
+        that raises or returns anything but a string, logged at error. The words'
+        addresses are written with the request's gateway prefix. Any other value is a
+        ``ValueError``, and nothing changes.
+        """
+        for name, value in (
+            ("list_resources", list_resources),
+            ("read_resource", read_resource),
+        ):
+            if value is not None and not isinstance(value, str) and not callable(value):
+                raise ValueError(
+                    f"{name} must be a string, a function of the delivery or None, "
+                    f"not {type(value).__name__}"
+                )
+        self._plugins.set_tool_words(_Words(list_resources, read_resource))
 
     def add_connection(
         self, prefix: str, *, settings: Any, provider: str | None = None

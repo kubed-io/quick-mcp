@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- claude.ai (`claude-ai`) and Gemini on the web (`gemini-web`) are known clients and get the
+  resource tools without asking, and Antigravity is known by its user agent too.
+- `mcp.describe_resource_tools` says what `list_resources` and `read_resource` are for in your
+  server.
+- A client that shows its model no instructions, such as Gemini on the web, finds the server's
+  instructions in `read_resource`'s description.
+
 ### Changed
 
 - Read a folder's own address to get its `_index.md`, and attach a listed folder in claude.ai.
