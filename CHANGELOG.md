@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-28
+
 ### Added
 
 - claude.ai (`claude-ai`) and Gemini on the web (`gemini-web`) are known clients and get the
