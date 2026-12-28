@@ -94,7 +94,7 @@ def serve(
             for plugin in bundles:
                 archive = await _made(found, request, library, plugin)
                 if archive is None:
-                    return _internal()
+                    continue
                 url = at.archive(library, plugin.name)
                 entries.append(marketplace.entry(plugin, archive, url))
             # It holds addresses taken from the request, so no cache keeps it.
