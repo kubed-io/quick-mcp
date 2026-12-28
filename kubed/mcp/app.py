@@ -838,6 +838,20 @@ class QuickMCP:
         """
         return self._plugins.add(address, namespace, manifest)
 
+    def serve_bundles(self, path: str = "/plugins", *, public: bool = False) -> None:
+        """Serves each plugin a request is served as an archive Claude Code installs,
+        at ``GET <path>/<library>/<plugin>.zip`` (BND-2).
+
+        ``path`` starts with ``/``, else it is a ``ValueError``; one trailing ``/`` is
+        dropped. The route is checked as any ``route`` is unless ``public`` is True
+        (BND-17).
+        """
+        from . import _bundles  # imported where it is used, as auth and openapi do
+
+        if not path.startswith("/"):
+            raise ValueError(f"serve_bundles: path '{path}' does not start with '/'")
+        _bundles.serve(self, path.removesuffix("/"), public)
+
     def add_library(self, library: Library) -> Library:
         """Adds ``library``, an instance of a ``Library`` subclass, and returns it.
 
