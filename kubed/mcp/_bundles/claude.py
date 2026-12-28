@@ -10,6 +10,7 @@ from collections.abc import Container
 from typing import TYPE_CHECKING
 
 from .._media import text_of
+from . import arguments
 from .contents import shipped
 from .links import links
 
@@ -66,7 +67,7 @@ class Claude:
             # The folders and stem its name came from; x.prompt.md is x (PLUG-62).
             stem = file.stem.removesuffix(".prompt")
             found["/".join(("commands", *file.folders, stem)) + ".md"] = linked.write(
-                command.text, _from_root
+                arguments.local(command.text), _from_root
             ).encode("utf-8")
         # Those listed from elsewhere come last, so none takes the path of a file under
         # agents/. The sort is stable, so each group keeps the order it is served in.
