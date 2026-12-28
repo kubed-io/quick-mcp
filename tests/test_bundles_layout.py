@@ -139,7 +139,6 @@ async def test_the_text_is_what_mcp_serves(tmp_path):
     shipped = members(await fetch(mcp, "/plugins/kit/kit.zip"))
 
     served = {
-        "commands/db/migrate.md": "prompt://kit/db/migrate.md",
         "commands/go.md": "prompt://kit/go.prompt.md",
         "commands/lone.md": "prompt://kit/extra/lone.md",
         "agents/ops/check.md": "agent://kit/ops/check.md",
@@ -150,4 +149,9 @@ async def test_the_text_is_what_mcp_serves(tmp_path):
         for path, uri in served.items():
             [content] = await client.read_resource(uri)
             assert shipped[path].decode() == content.text, path
-    assert shipped["commands/db/migrate.md"].decode() == COMMAND + "\nrewritten\n"
+    # A command with an argument is written in Claude Code's form (BND-11).
+    assert shipped["commands/db/migrate.md"].decode() == (
+        "---\ndescription: Migrate.\ndisable-model-invocation: true\n"
+        'user-invocable: false\narguments: ["target"]\nargument-hint: "[target]"\n'
+        "---\nMigrate $ARGUMENTS.\n\nrewritten\n"
+    )

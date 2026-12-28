@@ -18,10 +18,14 @@ _MODE = 0o100644 << 16
 _UNSAFE = re.compile(r"[\\:\x00-\x1f\x7f-\x9f]")
 
 
+def safe(path: str) -> bool:
+    """Whether a member at ``path`` stays inside the folder an archive is unpacked in,
+    on any system. An empty segment is an absolute path's first."""
+    return not _UNSAFE.search(path) and {"", ".", ".."}.isdisjoint(path.split("/"))
+
+
 def _check(path: str) -> None:
-    """Refuses a member path that could be written outside the folder an archive is
-    unpacked in, on any system. An empty segment is an absolute path's first."""
-    if _UNSAFE.search(path) or not {"", ".", ".."}.isdisjoint(path.split("/")):
+    if not safe(path):
         raise ArchiveFailed(f"unsafe path in the archive: {path!r}")
 
 

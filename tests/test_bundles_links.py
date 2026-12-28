@@ -4,7 +4,10 @@ BND-10)."""
 from __future__ import annotations
 
 from bundle_server import fetch, kit_server, members
+from library_server import Notes
 from plugin_server import agent_md, skill, write
+
+from kubed.mcp.resources import Library, collection, item
 
 PREFIX = {"X-MCP-Resource-Prefix": "kb+"}
 # Every link here is to a file of the archive.
@@ -92,3 +95,150 @@ async def test_a_binary_file_goes_in_as_served(tmp_path):
     shipped = members(await fetch(mcp, "/plugins/kit/kit.zip"))
 
     assert shipped["skills/a/assets/logo.png"] == png
+
+
+NOTE = "notes://notes/x"
+X = ("lib/x.md", NOTE)
+
+
+def extra_server(tmp_path, files, *pairs):
+    """``kit_server`` of ``files`` with ``Notes``, adding ``pairs`` to the archive."""
+    mcp = kit_server(tmp_path, files, extra_files=lambda plugin, view: list(pairs))
+    mcp.add_library(Notes())
+    return mcp
+
+
+async def shipped_by(mcp, headers=None) -> dict[str, bytes]:
+    return members(await fetch(mcp, "/plugins/kit/kit.zip", headers))
+
+
+async def test_a_skill_links_an_extra_file(tmp_path):
+    files = {
+        "skills/a/SKILL.md": skill("a") + f"See {NOTE}\n",
+        "skills/a/references/x.md": f"See {NOTE}\n",
+    }
+
+    shipped = await shipped_by(extra_server(tmp_path, files, X))
+
+    for path in files:
+        assert shipped[path].decode().endswith("See ../../lib/x.md\n")
+
+
+async def test_a_command_or_agent_links_an_extra_file_from_the_root(tmp_path):
+    files = {
+        "commands/go.md": f"---\ndescription: Go.\n---\nRead {NOTE}\n",
+        "agents/check.md": agent_md("check") + f"Read {NOTE}\n",
+    }
+
+    shipped = await shipped_by(extra_server(tmp_path, files, X))
+
+    for path in files:
+        assert shipped[path].endswith(b"Read ${CLAUDE_PLUGIN_ROOT}/lib/x.md\n")
+
+
+SAID = f"Read skill://kit/a/SKILL.md#part and {NOTE}.\n"
+
+
+# Each place an extra file is put, and what its two links are from there.
+EXPECTED = {
+    "guide.md": "Read skills/a/SKILL.md#part and lib/x.md.\n",
+    "docs/deep/guide.md": "Read ../../skills/a/SKILL.md#part and ../../lib/x.md.\n",
+    "skills/a/guide.md": "Read SKILL.md#part and ../../lib/x.md.\n",
+    # Claude Code loads these as a command and an agent, and fills the variable.
+    **dict.fromkeys(
+        ("commands/extra.md", "agents/extra.md"),
+        "Read ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md#part"
+        " and ${CLAUDE_PLUGIN_ROOT}/lib/x.md.\n",
+    ),
+}
+
+
+class Guides(Library):
+    """A text and a binary file of the same words; a library's text takes the
+    gateway's prefix."""
+
+    scheme = "guides"
+
+    @collection("guides")
+    def guides(self, caller):
+        return []
+
+    @item("guides/{guide_id}")
+    def guide(self, caller, guide_id):
+        return SAID if guide_id == "text" else SAID.encode()
+
+
+def guided(tmp_path):
+    """A server whose extra files are ``Guides``' text at three depths, its binary
+    file, and the note they name."""
+    mcp = extra_server(
+        tmp_path,
+        {"skills/a/SKILL.md": skill("a") + f"See {NOTE}\n"},
+        *((path, "guides://guides/text") for path in EXPECTED),
+        ("lib/guide.bin", "guides://guides/binary"),
+        X,
+    )
+    mcp.add_library(Guides())
+    return mcp
+
+
+async def test_an_extra_files_own_links_are_written_for_its_place(tmp_path):
+    mcp = guided(tmp_path)
+    first = await fetch(mcp, "/plugins/kit/kit.zip")
+    second = await fetch(mcp, "/plugins/kit/kit.zip")
+
+    shipped = members(first)
+
+    for path, text in EXPECTED.items():
+        assert shipped[path].decode() == text
+    assert shipped["lib/guide.bin"] == SAID.encode()
+    assert second.content == first.content
+
+
+async def test_an_extra_files_gateway_form_is_translated(tmp_path):
+    plain = await shipped_by(guided(tmp_path / "plain"))
+    prefixed = await shipped_by(guided(tmp_path / "prefixed"), PREFIX)
+
+    assert prefixed == plain
+
+
+async def test_an_extra_file_left_out_is_not_linked(tmp_path):
+    gone = "notes://notes/none notes://notes/odd"
+    files = {"skills/a/SKILL.md": skill("a") + f"{NOTE} {gone} notes://notes/kept\n"}
+    mcp = extra_server(
+        tmp_path,
+        files,
+        ("skills/a/SKILL.md", NOTE),
+        ("lib/none.md", "notes://notes/none"),
+        ("../odd.md", "notes://notes/odd"),
+        ("lib/kept.md", "notes://notes/kept"),
+    )
+
+    shipped = await shipped_by(mcp)
+
+    assert (
+        shipped["skills/a/SKILL.md"]
+        .decode()
+        .endswith(f"{NOTE} {gone} ../../lib/kept.md\n")
+    )
+
+
+async def test_an_address_with_two_paths_links_the_first(tmp_path):
+    files = {
+        "skills/a/SKILL.md": skill("a") + f"See {NOTE}\n",
+        "commands/go.md": "---\ndescription: Go.\n---\nRead skill://kit/a/SKILL.md\n",
+    }
+    mcp = extra_server(
+        tmp_path,
+        files,
+        X,
+        ("lib/y.md", NOTE),
+        ("lib/a.md", "skill://kit/a/SKILL.md"),
+    )
+
+    shipped = await shipped_by(mcp)
+
+    assert shipped["skills/a/SKILL.md"].endswith(b"See ../../lib/x.md\n")
+    assert shipped["commands/go.md"].endswith(
+        b"Read ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md\n"
+    )

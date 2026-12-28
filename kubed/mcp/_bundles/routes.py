@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from .reserved import reserved
+
 if TYPE_CHECKING:
     from ..plugins import Plugin, _Build
 
@@ -25,6 +27,10 @@ class Routes:
     """The plugin each route serves, by ``(library, plugin name)``."""
 
     plugins: Mapping[tuple[str, str], Plugin]
+
+    def of(self, library: str) -> tuple[Plugin, ...]:
+        """The plugins of ``library``, in the order served."""
+        return tuple(p for (name, _), p in self.plugins.items() if name == library)
 
 
 def usable(name: str) -> bool:
@@ -52,6 +58,15 @@ def _resolve(admitted: tuple[Plugin, ...]) -> Routes:
                 log.warning(
                     "bundles: library '%s' is left out: its name breaks Claude Code's "
                     "name rule",
+                    library,
+                )
+            continue
+        if reserved(library):
+            if library not in refused:
+                refused.add(library)
+                log.warning(
+                    "bundles: library '%s' is left out: Claude Code reserves its name "
+                    "for a marketplace",
                     library,
                 )
             continue
