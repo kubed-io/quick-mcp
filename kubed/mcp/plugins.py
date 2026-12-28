@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any, NoReturn, Protocol, TypeVar, cast, runtime_checkable
+from typing import Any, NamedTuple, NoReturn, Protocol, TypeVar, cast, runtime_checkable
 from urllib.parse import quote, unquote, urlparse
 
 import anyio
@@ -241,10 +241,10 @@ class Plugin:
     """A plugin: its metadata, where it was read from, and what it serves.
 
     ``namespace`` is the one it is served under. ``skills`` are the ``skill://`` URIs of
-    the ``SKILL.md`` of each skill served, ``prompts`` the names served and ``agents``
-    the names served in its set (PLUG-64). ``skipped`` is each skill folder, command
-    file and agent file not served, as its path from the root and the reason, in the
-    order read, then the agents its set skips. ``agent_files`` is each agent served,
+    the ``SKILL.md`` of each skill served, ``prompts`` and ``agents`` the names served
+    in its set (PLUG-88, PLUG-64). ``skipped`` is each skill folder, command file and
+    agent file not served, as its path from the root and the reason, in the order read,
+    then the prompts and agents its set skips. ``agent_files`` is each agent served,
     with its file, in path order, and ``rules`` the ``rule://`` URI of each rule served
     in its set, in name order (RUL-12).
     """
@@ -618,9 +618,10 @@ class _File:
     address (PLUG-66) a rewriter is shown, ``data`` the raw bytes and ``text`` them as
     ``read_text`` gives them. ``stem`` and ``folders`` are what ``parse_agent`` names
     it by, and ``place`` the address's segments below the namespace: ``uri`` is
-    always ``_file_uri`` of them. ``read_name`` is an agent's name as parsed, which
-    its set may serve otherwise (PLUG-64), its address then following its served name;
-    ``meta`` the keys its set adds to an agent's ``_meta`` (PLUG-73).
+    always ``_file_uri`` of them. ``read_name`` is a prompt's or an agent's name as
+    read, which its set may serve otherwise (PLUG-88, PLUG-64), its address then
+    following its served name; ``meta`` the keys its set adds to an agent's ``_meta``
+    (PLUG-73).
     """
 
     path: str
@@ -642,8 +643,8 @@ def _decoded(data: bytes) -> str:
 
 def _file_uri(scheme: str, namespace: str, place: Iterable[str]) -> str:
     """The address of a command, agent or rule file (PLUG-66): its ``place`` under the
-    namespace, quoted as a skill's URI is with ``@`` kept too, so a renamed agent is
-    ``<name>@<plugin>.md`` as a client copies it."""
+    namespace, quoted as a skill's URI is with ``@`` kept too, so a renamed prompt or
+    agent is ``<name>@<plugin>.md`` as a client copies it."""
     return f"{scheme}://{quote('/'.join((namespace, *place)), safe='/@')}"
 
 
@@ -695,8 +696,8 @@ class _Served:
     ``skill_dirs`` maps a catalogue key to the skill's root-relative folder (``""``
     for the root). ``by_name`` and ``prefix`` are what its agents were parsed with,
     ``reader`` what its commands were read with, and what a build reads them with.
-    ``plugin`` and ``agents`` are as its set serves them (``_enter``); ``read`` and
-    ``read_agents`` as read, before any set.
+    ``plugin``, ``prompts``, ``agents`` and ``rules`` are as its set serves them
+    (``_enter``); ``read`` and each ``read_`` field as read, before any set.
     """
 
     plugin: Plugin
@@ -708,6 +709,7 @@ class _Served:
     prefix: str
     reader: CommandReader
     read: Plugin
+    read_prompts: tuple[_File, ...]
     read_agents: tuple[_File, ...]
     rules: tuple[_File, ...] = ()
     read_rules: tuple[_File, ...] = ()
@@ -1260,6 +1262,14 @@ def _addressed_prompt(prompt: Prompt, uri: str, text: str) -> Prompt:
     return prompt.model_copy(update={"meta": meta})
 
 
+def _served_prompt(prompt: Prompt, name: str, uri: str, text: str) -> Prompt:
+    """``prompt``, read from ``text``, as its set serves it: under ``name``, at ``uri``
+    (PLUG-88)."""
+    if prompt.name != name:
+        prompt = prompt.model_copy(update={"name": name})
+    return _addressed_prompt(prompt, uri, text)
+
+
 def _addressed_agent(agent: Agent, uri: str) -> Agent:
     """``agent`` as it is served at ``uri``: its card's ``_meta["io.kubed/agent"]`` is
     its address, and its definition's gains it (PLUG-85)."""
@@ -1330,13 +1340,14 @@ def _folders_at(
 
 
 def _read_place(material: _Material) -> tuple[str, ...]:
-    """The place ``material``'s file was read at: its own, unless it is an agent its
-    set renamed (PLUG-64), whose address is its served name's."""
-    file = material.file
-    if not isinstance(file.item, Agent) or file.item.name == file.read_name:
+    """The place ``material``'s file was read at: its own, unless it is a prompt or an
+    agent its set renamed (PLUG-88, PLUG-64), whose address is its served name's."""
+    file, served = material.file, material.served
+    if isinstance(file.item, Rule) or file.item.name == file.read_name:
         return file.place
-    read = next(f for f in material.served.read_agents if f.path == file.path)
-    return read.place
+    agent = isinstance(file.item, Agent)
+    read = served.read_agents if agent else served.read_prompts
+    return next(f for f in read if f.path == file.path).place
 
 
 def _folder_rows(materials: Iterable[_Material]) -> dict[str, tuple[dict, ...]]:
@@ -1626,72 +1637,116 @@ def _owned(served: _Served) -> dict[str, str]:
     }
 
 
+class _Named(NamedTuple):
+    """A prompt or an agent file as its set names it: its ``uri`` and ``place`` follow
+    ``name``, and ``clash`` is the plugin with its plain name when it is renamed."""
+
+    file: _File
+    name: str
+    clash: str | None
+
+
+def _decided(
+    kind: str,
+    said: str,
+    files: Iterable[_File],
+    owners: Mapping[str, str],
+    read: Plugin,
+    last: Plugin,
+    skipped: list[tuple[str, str]],
+) -> list[_Named]:
+    """``files``, prompts or agents as ``kind`` says, named against a set's ``owners``
+    (PLUG-88, PLUG-64), the ones it skips added to ``skipped``.
+
+    A file keeps its read name when the set has none of it, else is served as
+    ``<name>@<plugin>``, else is skipped, taken or not usable. Its address follows the
+    name decided, its file's for its read name and ``<name>@<plugin>.md`` for a rename,
+    and a file whose address the set or a file entered before it serves is skipped too,
+    claiming no name (PLUG-66).
+    """
+    named: list[_Named] = []
+    addresses: dict[str, str] = {}  # an entered file's URI -> its path
+    for file in files:
+        name = file.item.name
+        clash = owners.get(f"{kind}:{name}")
+        if clash is not None:
+            name = f"{name}@{read.name}"
+            reason = None
+            if not _usable(read.name):
+                reason = f"{kind} name {name!r} is not a usable name"
+            elif (held := owners.get(f"{kind}:{name}")) is not None:
+                reason = f"{kind} {name} is already served by plugin {held}"
+            if reason is not None:
+                _skip_file(read, last, skipped, said, file.path, reason)
+                continue
+            place = (f"{name}.md",)
+            file = replace(
+                file, uri=_file_uri(kind, read.namespace, place), place=place
+            )
+        # Its address, as its name gives it: another plugin's, or a file of this one
+        # entered before it, named as a clash within one plugin is (PLUG-18, PLUG-66).
+        if (holder := owners.get(file.uri)) is not None:
+            reason = f"{file.uri} is already served by plugin {holder}"
+            _skip_file(read, last, skipped, said, file.path, reason)
+            continue
+        if (first := addresses.get(file.uri)) is not None:
+            reason = f"{file.uri} is already served by {first}"
+            _skip_file(read, last, skipped, said, file.path, reason)
+            continue
+        addresses[file.uri] = file.path
+        named.append(_Named(file, name, clash))
+    return named
+
+
+def _warn_renamed(kind: str, each: _Named, read: Plugin, last: tuple[str, ...]) -> None:
+    """Warns that ``each`` is served renamed, unless ``last``, the names the plugin was
+    last served with, has it so."""
+    if each.clash is not None and each.name not in last:
+        log.warning(
+            f"{kind} %s is already served by plugin %s, so plugin %s serves it as %s",
+            each.file.read_name,
+            each.clash,
+            read.name,
+            each.name,
+        )
+
+
 def _enter(
     served: _Served, owners: Mapping[str, str], meta: AgentMeta | None
 ) -> _Served:
-    """``served`` as it enters a set whose ``owners`` are given (PLUG-64).
+    """``served`` as it enters a set whose ``owners`` are given (PLUG-64, PLUG-88).
 
-    Built from the plugin and agents as read, never as an earlier set served them, so
-    each entry is decided afresh, in two passes. Names first: an agent keeps its read
-    name when the set has none of it, else is served as ``<name>@<plugin>``, else is
-    skipped, taken or not usable. Its address follows the name decided, its file's for
-    its read name and ``<name>@<plugin>.md`` for a rename, and an agent whose address
-    the set or an agent entered before it serves is skipped too, claiming no name
-    (PLUG-66); that gives the plugin as it enters. Then ``meta``,
-    once per agent named, with that name and that plugin (PLUG-73): its keys are added
-    to the agent's ``_meta``, and a raise skips the agent, so it claims no name.
+    Built from the plugin and its files as read, never as an earlier set served them,
+    so each entry is decided afresh, in two passes. Names and addresses first
+    (``_decided``): that gives the plugin as it enters. Then ``meta``, once per agent
+    named, with that name and that plugin (PLUG-73): its keys are added to the agent's
+    ``_meta``, and a raise skips the agent, so it claims no name.
 
     A rename's or a skip's warning is logged only when the plugin as last served did
     not have it, so re-entering does not warn again, and a rename's only once the
-    agent is served so; a bad result of ``meta`` is warned of on each entry. With
+    file is served so; a bad result of ``meta`` is warned of on each entry. With
     nothing renamed, skipped or given keys this is the ``_Served`` read; with the
     outcome of the last entry, ``served`` itself, so a ``Plugin`` a server holds stays
     the one served.
     """
     read = served.read
     last = served.plugin
-    named: list[tuple[_File, AgentFile]] = []
-    clashes: dict[str, str] = {}  # a renamed agent's path -> the plain name's owner
-    addresses: dict[str, str] = {}  # an entered agent's URI -> its file's path
     skipped = list(read.skipped)
-    changed = False
-    for file in served.read_agents:
-        name = file.item.name
-        owner = owners.get(f"agent:{name}")
-        entry = AgentFile(name, file.path)
-        if owner is not None:
-            changed = True
-            renamed = f"{name}@{read.name}"
-            held = owners.get(f"agent:{renamed}")
-            if not _usable(read.name):
-                reason = f"agent name {renamed!r} is not a usable name"
-                _skip_agent(read, last, skipped, file.path, reason)
-                continue
-            if held is not None:
-                reason = f"agent {renamed} is already served by plugin {held}"
-                _skip_agent(read, last, skipped, file.path, reason)
-                continue
-            clashes[file.path] = owner
-            entry = AgentFile(renamed, file.path, renamed=True)
-            place = (f"{renamed}.md",)
-            uri = _file_uri("agent", read.namespace, place)
-            file = replace(file, uri=uri, place=place)
-        # Its address, as its name gives it: another plugin's, or a file of this one
-        # entered before it, named as a clash within one plugin is (PLUG-18, PLUG-66).
-        holder = owners.get(file.uri)
-        if holder is not None:
-            changed = True
-            reason = f"{file.uri} is already served by plugin {holder}"
-            _skip_agent(read, last, skipped, file.path, reason)
-            continue
-        first = addresses.get(file.uri)
-        if first is not None:
-            changed = True
-            reason = f"{file.uri} is already served by {first}"
-            _skip_agent(read, last, skipped, file.path, reason)
-            continue
-        addresses[file.uri] = file.path
-        named.append((file, entry))
+    asked = _decided(
+        "prompt", "prompt", served.read_prompts, owners, read, last, skipped
+    )
+    prompts: list[_File] = []
+    for each in asked:
+        file = each.file
+        if each.clash is not None:
+            _warn_renamed("prompt", each, read, last.prompts)
+            file = replace(
+                file, item=_served_prompt(file.item, each.name, file.uri, file.text)
+            )
+        prompts.append(file)
+    named = _decided(
+        "agent", "agent file", served.read_agents, owners, read, last, skipped
+    )
 
     # A rule's name, then its address: the first plugin in the set to serve either
     # keeps it, and the plugin is never refused for it (RUL-9).
@@ -1706,28 +1761,33 @@ def _enter(
         elif (holder := owners.get(file.uri)) is not None:
             reason = f"{file.uri} is already served by plugin {holder}"
         if holder is not None:
-            changed = True
-            _skip_rule(read, last, skipped, file.path, reason)
+            _skip_file(read, last, skipped, "rule", file.path, reason)
             continue
         rules.append(file)
     rule_uris = _by_name(rules)
+    prompt_names = tuple(file.item.name for file in prompts)
 
     entering = read
+    changed = len(skipped) > len(read.skipped) or any(
+        each.clash is not None for each in (*asked, *named)
+    )
     if changed:
         entering = replace(
             read,
-            agents=tuple(entry.name for _, entry in named),
-            agent_files=tuple(entry for _, entry in named),
+            prompts=prompt_names,
+            agents=tuple(each.name for each in named),
+            agent_files=tuple(_agent_file(each) for each in named),
             rules=rule_uris,
             skipped=tuple(skipped),
         )
     agents: list[_File] = []
     files: list[AgentFile] = []
-    for file, entry in named:
+    for each in named:
+        file, name, clash = each
         keys: Mapping[str, object] = file.meta
         if meta is not None:
             try:
-                keys = _agent_meta(meta, entry.name, entering)
+                keys = _agent_meta(meta, name, entering)
             except Exception as exc:  # noqa: BLE001 - a server's agent_meta fails one agent, never its plugin (PLUG-73)
                 reason = str(exc) or type(exc).__name__
                 failed = (file.path, f"agent_meta failed: {reason}")
@@ -1736,7 +1796,7 @@ def _enter(
                         "plugin %s: agent_meta failed on agent %s, so it is not "
                         "served: %s",
                         read.name,
-                        entry.name,
+                        name,
                         reason,
                     )
                 skipped.append(failed)
@@ -1744,20 +1804,13 @@ def _enter(
                 continue
         if keys:
             changed = True
-        if entry.renamed and entry.name not in last.agents:
-            log.warning(
-                "agent %s is already served by plugin %s, so plugin %s serves it as %s",
-                file.item.name,
-                clashes[file.path],
-                read.name,
-                entry.name,
-            )
-        if entry.renamed or keys:
+        _warn_renamed("agent", each, read, last.agents)
+        if clash is not None or keys:
             # A renamed file's uri and place were set with its name, above.
-            agent = _addressed_agent(served_as(file.item, entry.name, keys), file.uri)
+            agent = _addressed_agent(served_as(file.item, name, keys), file.uri)
             file = replace(file, item=agent, meta=keys)
         agents.append(file)
-        files.append(entry)
+        files.append(_agent_file(each))
 
     if not changed:
         if last is read:
@@ -1765,34 +1818,35 @@ def _enter(
         return replace(
             served,
             plugin=read,
+            prompts=served.read_prompts,
             agents=served.read_agents,
             rules=served.read_rules,
         )
     plugin = replace(
         read,
+        prompts=prompt_names,
         agents=tuple(file.item.name for file in agents),
         agent_files=tuple(files),
         rules=rule_uris,
         skipped=tuple(skipped),
     )
-    entered = tuple(agents)
-    kept = tuple(rules)
+    entered = replace(
+        served, prompts=tuple(prompts), agents=tuple(agents), rules=tuple(rules)
+    )
     if plugin == last:
-        if entered == served.agents and kept == served.rules:
+        if (entered.prompts, entered.agents, entered.rules) == (
+            served.prompts,
+            served.agents,
+            served.rules,
+        ):
             return served
         # Only the agents' keys differ: the Plugin a server holds stays the one served.
         plugin = last
-    return replace(served, plugin=plugin, agents=entered, rules=kept)
+    return replace(entered, plugin=plugin)
 
 
-def _skip_agent(
-    read: Plugin, last: Plugin, skipped: list[tuple[str, str]], path: str, reason: str
-) -> None:
-    """Adds the agent file at ``path`` to ``skipped``, warned of when the plugin as
-    last served did not skip it so."""
-    if (path, reason) not in last.skipped:
-        log.warning("plugin %s: agent file %s is skipped: %s", read.name, path, reason)
-    skipped.append((path, reason))
+def _agent_file(each: _Named) -> AgentFile:
+    return AgentFile(each.name, each.file.path, renamed=each.clash is not None)
 
 
 def _by_name(rules: Iterable[_File]) -> tuple[str, ...]:
@@ -1800,13 +1854,20 @@ def _by_name(rules: Iterable[_File]) -> tuple[str, ...]:
     return tuple(file.uri for file in sorted(rules, key=lambda f: f.item.name))
 
 
-def _skip_rule(
-    read: Plugin, last: Plugin, skipped: list[tuple[str, str]], path: str, reason: str
+def _skip_file(
+    read: Plugin,
+    last: Plugin,
+    skipped: list[tuple[str, str]],
+    said: str,
+    path: str,
+    reason: str,
 ) -> None:
-    """Adds the rule file at ``path`` to ``skipped``, warned of when the plugin as
-    last served did not skip it so."""
+    """Adds the file at ``path``, a ``said``, to ``skipped``, warned of when the plugin
+    as last served did not skip it so."""
     if (path, reason) not in last.skipped:
-        log.warning("plugin %s: rule %s is skipped: %s", read.name, path, reason)
+        # ``said`` is in the template, not an argument: a server's log filter tells
+        # the kinds apart by the record's template.
+        log.warning(f"plugin %s: {said} %s is skipped: %s", read.name, path, reason)
     skipped.append((path, reason))
 
 
@@ -1963,8 +2024,9 @@ class _Rewrite:
 
     def prompt(self, served: _Served, file: _File) -> tuple[Prompt, str | None] | None:
         """A command, rewritten, and its text when that changed (else None): the one
-        read when its text is unchanged, else read again under its name by the reader
-        it was read with (PLUG-62)."""
+        served when its text is unchanged, else read again, under the name it was read
+        with, by the reader it was read with (PLUG-62), and served under the name its
+        set gave it (PLUG-88)."""
         item = file.item
         what = f"prompt {item.name}"
         site = self._site(served, "command", file.path, file.uri)
@@ -1973,11 +2035,13 @@ class _Rewrite:
             return None
         if new == file.text:
             return item, None
-        prompt = _read_command(served.reader, new, file.path, item.name, served.plugin)
+        prompt = _read_command(
+            served.reader, new, file.path, file.read_name, served.plugin
+        )
         if isinstance(prompt, str):
             self._failed(served, None, file.path, what, prompt)
             return None
-        return _addressed_prompt(prompt, file.uri, new), new
+        return _served_prompt(prompt, item.name, file.uri, new), new
 
     def agent(self, served: _Served, file: _File) -> tuple[Agent, str | None] | None:
         """An agent, rewritten, and its text when that changed (else None): the one
@@ -2037,7 +2101,7 @@ class _Rewrite:
 
         Its site is the first plugin of ``files`` with a file in the folder, at the
         folder's path in it: the file's folder, less one segment for each folder
-        between the index's and the file where it was read. A renamed agent's address
+        between the index's and the file where it was read. A renamed file's address
         is its name's, at the namespace's top (PLUG-66), but its file stays where it
         was read, so the segments are counted from its place as read.
         """
@@ -2162,14 +2226,13 @@ class PluginSet:
     ``add`` reads and checks a plugin as ``add_plugin`` does and ``keep`` carries one
     the server serves now, unread. A clash is checked against the plugins in this set
     alone, so a set that leaves a plugin out may add another that serves the same
-    thing. A skill URI, a prompt name or a prompt's address served already refuses
-    the plugin, and so does a namespace nesting with a skill (PLUG-76) or a file at
-    a folder's address (PLUG-80); an agent
-    name is renamed or skipped instead, and an agent whose address is served
-    skipped, decided as the plugin enters the set (PLUG-64, PLUG-66), so each
-    returns the plugin as it entered. A refused plugin raises and leaves the set
-    unchanged. Nothing here is served until ``mcp.serve(set)``; the set is then a
-    snapshot, and adding to it afterwards changes nothing served.
+    thing. A skill URI served already refuses the plugin, and so does a namespace
+    nesting with a skill (PLUG-76) or a file at a folder's address (PLUG-80). A prompt
+    or an agent whose name is served is renamed or skipped instead, and one whose
+    address is served skipped, decided as the plugin enters the set (PLUG-64, PLUG-66,
+    PLUG-88), so each returns the plugin as it entered. A refused plugin raises and
+    leaves the set unchanged. Nothing here is served until ``mcp.serve(set)``; the set
+    is then a snapshot, and adding to it afterwards changes nothing served.
     """
 
     def __init__(self, plugins: Plugins) -> None:
@@ -2202,8 +2265,8 @@ class PluginSet:
 
     def keep(self, plugin: Plugin) -> Plugin:
         """Carries a plugin the server serves now into the set, without reading it
-        again, and returns it as it entered (PLUG-64). A plugin not served now is a
-        ``ValueError``; one that clashes with the set is a ``PluginError``."""
+        again, and returns it as it entered (PLUG-64, PLUG-88). A plugin not served now
+        is a ``ValueError``; one that clashes with the set is a ``PluginError``."""
         for served in self._plugins.current:
             if served.plugin is plugin:
                 break
@@ -2220,21 +2283,17 @@ class PluginSet:
 
     def _carry(self, served: _Served) -> _Served:
         """Adds ``served`` to the set as it enters it, and returns that: refused whole
-        when a skill, a prompt or a prompt's address of it is owned already, or when
-        its namespace and a skill of the set nest (PLUG-76), its agents named and
-        addressed by the set (PLUG-64, PLUG-66), and refused when a file and a folder
-        of it and the set, or of its own, share an address (PLUG-80)."""
-        for key in _owned(served):
-            if key.startswith(("agent:", "rule:")):
-                continue
-            owner = self._owners.get(key)
-            if owner is not None:
-                what = key if "://" in key else key.replace(":", " ", 1)
-                raise PluginError(f"{what} is already served by plugin {owner}")
+        when a skill of it is owned already, or when its namespace and a skill of the
+        set nest (PLUG-76), its prompts and agents named and addressed by the set
+        (PLUG-88, PLUG-64, PLUG-66), and refused when a file and a folder of it and the
+        set, or of its own, share an address (PLUG-80)."""
+        for uri in served.plugin.skills:
+            if (owner := self._owners.get(uri)) is not None:
+                raise PluginError(f"{uri} is already served by plugin {owner}")
         if (reason := _nested(served, self._served)) is not None:
             raise PluginError(reason)
         entered = _enter(served, self._owners, self._plugins._agent_meta)
-        # Its files as they enter: an agent the set skips or renames makes no folder.
+        # Its files as they enter: one the set skips or renames makes no folder.
         if (reason := _clash(entered, self._served)) is not None:
             raise PluginError(reason)
         self._owners.update(_owned(entered))
@@ -2894,18 +2953,20 @@ class Plugins:
             agent_files=tuple(AgentFile(f.item.name, f.path) for f in read.agents),
             rules=_by_name(read.rules),
         )
+        prompts = tuple(read.prompts)
         agents = tuple(read.agents)
         rules = tuple(read.rules)
         return _Served(
             plugin=plugin,
             catalogue=dict(read.catalogue),
             skill_dirs=dict(read.skill_dirs),
-            prompts=tuple(read.prompts),
+            prompts=prompts,
             agents=agents,
             by_name=dict(read.by_name),
             prefix=read.prefix,
             reader=reader,
             read=plugin,
+            read_prompts=prompts,
             read_agents=agents,
             rules=rules,
             read_rules=rules,
@@ -3018,9 +3079,10 @@ class Plugins:
                 log.warning("prompt %s is skipped: %s", path, prompt)
                 skip(path, prompt)
                 continue
-            # The name first, so a file both clash on is refused or skipped for it.
+            # The name first, so a file both clash on is skipped for it. Across plugins,
+            # the set names and addresses prompts (PLUG-88).
             claims = ((f"prompt:{prompt.name}", f"prompt {prompt.name}"), (uri, uri))
-            if self._claim(claims, plugin, seen, path, skip, owners):
+            if self._claim(claims, plugin, seen, path, skip, {}):
                 prompts.append(
                     _File(
                         path=skip.relative(path),
@@ -3031,6 +3093,7 @@ class Plugins:
                         stem=path.stem,
                         folders=tuple(folders_in),
                         place=place,
+                        read_name=prompt.name,
                     )
                 )
 

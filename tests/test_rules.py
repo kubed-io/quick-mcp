@@ -8,11 +8,11 @@ import os
 import pytest
 from fastmcp import Client
 from gateway_server import over_http
-from plugin_server import command_md, served, skill, write
+from plugin_server import agent_md, command_md, served, skill, write
 from skill_server import read_directory, read_json
 
 from kubed.mcp import QuickMCP
-from kubed.mcp.plugins import PluginError, View, read_plugin, to_mcp_form
+from kubed.mcp.plugins import View, read_plugin, to_mcp_form
 from kubed.mcp.rules import META_KEY, Rule, parse_rule, rule_meta
 
 pytestmark = pytest.mark.unit
@@ -327,18 +327,18 @@ def test_a_kept_plugin_serves_its_rule_once_the_owner_leaves(tmp_path, caplog):
     assert "is skipped" not in caplog.text  # the skip was warned at the first entry
 
 
-def test_rules_never_refuse_a_plugin_and_prompts_still_do(tmp_path):
-    alpha = write(
-        tmp_path / "alpha", {"rules/a.md": "A.\n", "commands/c.md": command_md()}
+def test_a_taken_rule_costs_its_plugin_nothing_else(tmp_path):
+    files = {"commands/c.md": command_md(), "agents/d.md": agent_md("d")}
+    alpha = write(tmp_path / "alpha", {"rules/a.md": "A.\n"})
+    beta = write(
+        tmp_path / "beta", {"rules/a.md": "B.\n", "rules/b.md": "B.\n", **files}
     )
-    beta = write(tmp_path / "beta", {"rules/a.md": "B.\n"})
-    gamma = write(
-        tmp_path / "gamma", {"rules/a.md": "G.\n", "commands/c.md": command_md()}
+    late = served((alpha, None), (beta, None)).plugins[1]
+    assert (late.rules, late.prompts, late.agents) == (
+        ("rule://t/b.md",),
+        ("c",),
+        ("d",),
     )
-    mcp = served((alpha, None))
-    assert mcp.add_plugin(beta).rules == ()
-    with pytest.raises(PluginError, match="prompt c is already served by plugin alpha"):
-        mcp.add_plugin(gamma)
 
 
 def test_plugin_rules_are_in_name_order_not_path_order(tmp_path):
