@@ -112,6 +112,94 @@ async def test_no_kept_archive_holds_the_bearer(tmp_path):
     assert (await fetch(mcp, "/plugins/kit/open.zip")).content == signed.content
 
 
+def telling(tmp_path) -> QuickMCP:
+    """``kit`` at a checked route, ``/checked``, and an opened one, ``/opened``, with a
+    rewriter that writes who asks into its skill, and no view, so no view key tells
+    one caller from another."""
+    mcp = QuickMCP("t", components=[TokenAuth()], environ={"AUTH_TOKEN": "s3cret"})
+    root = write(
+        tmp_path / "kit",
+        {
+            ".claude-plugin/plugin.json": json.dumps({"name": "kit"}),
+            "skills/s/SKILL.md": skill("s"),
+        },
+    )
+    mcp.add_plugin(root, namespace="kit")
+
+    def rewriter(site, text: str) -> str:
+        who = getattr(principal(), "subject", None)
+        sent = get_http_request().headers.get("authorization")
+        return f"{text}\nseen: {who} {sent}\n"
+
+    mcp.add_rewriter(rewriter)
+    mcp.serve_bundles("/checked")
+    mcp.serve_bundles("/opened", public=True)
+    return mcp
+
+
+SEEN_BY_ADMIN = "\nseen: admin Bearer s3cret\n"
+SEEN_BY_NOBODY = "\nseen: None None\n"
+
+
+def told(response) -> str:
+    return members(response)["skills/s/SKILL.md"].decode()
+
+
+async def read_signed_in(running) -> str:
+    async with running.client(headers=BEARER) as client:
+        [content] = await client.read_resource("skill://kit/s/SKILL.md")
+    return content.text
+
+
+async def test_an_opened_route_never_serves_a_checked_routes_build(tmp_path):
+    async with (
+        asgi_server(telling(tmp_path).server) as running,
+        running.http_client() as http,
+    ):
+        checked = await http.get("/checked/kit/kit.zip", headers=BEARER)
+        opened = await http.get("/opened/kit/kit.zip")
+
+    assert told(checked).endswith(SEEN_BY_ADMIN)
+    assert told(opened) == skill("s") + SEEN_BY_NOBODY
+
+
+async def test_an_opened_route_never_serves_a_build_made_over_mcp(tmp_path):
+    async with (
+        asgi_server(telling(tmp_path).server) as running,
+        running.http_client() as http,
+    ):
+        assert (await read_signed_in(running)).endswith(SEEN_BY_ADMIN)
+        opened = await http.get("/opened/kit/kit.zip")
+
+    assert told(opened) == skill("s") + SEEN_BY_NOBODY
+
+
+async def test_a_signed_in_request_never_gets_an_opened_routes_build(tmp_path):
+    async with (
+        asgi_server(telling(tmp_path).server) as running,
+        running.http_client() as http,
+    ):
+        opened = await http.get("/opened/kit/kit.zip")
+        checked = await http.get("/checked/kit/kit.zip", headers=BEARER)
+        over_mcp = await read_signed_in(running)
+
+    assert told(opened) == skill("s") + SEEN_BY_NOBODY
+    assert told(checked).endswith(SEEN_BY_ADMIN)
+    assert over_mcp.endswith(SEEN_BY_ADMIN)
+
+
+async def test_an_opened_routes_own_build_is_kept(tmp_path):
+    mcp = telling(tmp_path)
+    built = []
+    mcp.add_rewriter(lambda site, text: built.append(site.path) or text)
+
+    async with asgi_server(mcp.server) as running, running.http_client() as http:
+        for headers in (None, BEARER, None):
+            await http.get("/opened/kit/kit.zip", headers=headers)
+
+    assert built.count("skills/s/SKILL.md") == 1
+
+
 async def test_a_bad_bearer_on_an_opened_route_is_nobody(tmp_path):
     mcp, _ = server(tmp_path, public=True)
 
