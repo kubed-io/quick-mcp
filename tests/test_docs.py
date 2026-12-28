@@ -71,6 +71,18 @@ async def test_the_resource_tools_are_listed_with_a_plugin():
     assert "| `uri` | string | yes |" in text
 
 
+async def test_tools_page_shows_the_servers_words():
+    mcp = make()
+    mcp.add_plugin(DEMO)
+    mcp.describe_resource_tools(
+        read_resource="Read it.", list_resources=lambda d: "Listed."
+    )
+    text = await page("Tools.md", mcp)
+    read = text.split("## read_resource", 1)[1].split("\n## ", 1)[0]
+    listed = text.split("## list_resources", 1)[1].split("\n## ", 1)[0]
+    assert "Read it." in read and "Listed." in listed
+
+
 async def test_configuration_lists_every_item_at_any_depth():
     text = await page("Configuration.md")
     assert "| `server.port` | `PORT` | `--port` | integer | `8000` |" in text

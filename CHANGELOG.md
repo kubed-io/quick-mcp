@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - claude.ai (`claude-ai`) and Gemini on the web (`gemini-web`) are known clients and get the
   resource tools without asking, and Antigravity is known by its user agent too.
+- `mcp.describe_resource_tools` says what `list_resources` and `read_resource` are for in your
+  server.
 
 ## [0.18.2] - 2026-12-27
 

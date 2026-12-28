@@ -3,7 +3,8 @@ them, as tools (DLV-6).
 
 A server with a plugin serves both, over every resource it has. With
 ``X-MCP-Resources: off`` they are in ``tools/list``; with ``on`` they are left out of
-it, and stay callable by name.
+it, and stay callable by name. What each says it is for is kubed-mcp's words, or the
+server's own (DLV-25).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from fastmcp.exceptions import DisabledError, FastMCPError, NotFoundError, ToolError
@@ -25,7 +27,7 @@ from mcp.shared.exceptions import MCPError
 
 from . import skills
 from ._media import media_type
-from .delivery import BinaryPointer, _resolved
+from .delivery import BinaryPointer, Resolved, _resolved
 from .gateway import prefixed
 from .request import get_context
 
@@ -40,6 +42,18 @@ _IMAGES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 # A blob's media type when it declares none: FastMCP gives bytes this one.
 _UNDECLARED = "application/octet-stream"
 NOT_TEXT = "Not returned: binary content is not text."
+
+
+Words = str | Callable[[Resolved], str | None] | None
+
+
+@dataclass(frozen=True)
+class _Words:
+    """What a server says its resource tools are for, set by
+    ``describe_resource_tools`` (DLV-25): None keeps kubed-mcp's words."""
+
+    list_resources: Words = None
+    read_resource: Words = None
 
 
 def _read_only(title: str) -> ToolAnnotations:
@@ -60,9 +74,14 @@ class _ResourceTools(Provider):
     by name: FastMCP finds a tool to call by ``_get_tool``, never by its listing.
     """
 
-    def __init__(self, pointer: Callable[[], BinaryPointer | None]) -> None:
+    def __init__(
+        self,
+        pointer: Callable[[], BinaryPointer | None],
+        words: Callable[[], _Words],
+    ) -> None:
         super().__init__()
         self._pointer = pointer
+        self._words = words
         self._tools = {
             tool.name: tool
             for tool in (
@@ -88,7 +107,7 @@ class _ResourceTools(Provider):
 
     async def _list_tools(self) -> list[Tool]:
         if _resolved().resources == "off":
-            return list(self._tools.values())
+            return [self._described(tool) for tool in self._tools.values()]
         return []
 
     async def _get_tool(
@@ -97,7 +116,16 @@ class _ResourceTools(Provider):
         tool = self._tools.get(name)
         if tool is None or (version is not None and not version.matches(tool.version)):
             return None
-        return tool
+        return self._described(tool)
+
+    def _described(self, tool: Tool) -> Tool:
+        """``tool`` as given out for the current request: a copy whenever the server's
+        words change its description, so the registered tool is never written on
+        (DLV-25)."""
+        words = _spoken(tool.name, getattr(self._words(), tool.name))
+        if words is None or words == tool.description:
+            return tool
+        return tool.model_copy(update={"description": words})
 
     async def get_tasks(self) -> list:
         return []  # neither runs as a background task: see plugins._Prompts.get_tasks
@@ -188,6 +216,29 @@ def _contents(
             TextContent(type="text", text=json.dumps(described, ensure_ascii=False))
         )
     return out
+
+
+def _spoken(name: str, words: Words) -> str | None:
+    """The server's words for the tool ``name`` in this request, or None to keep
+    kubed-mcp's (DLV-25). An ``fn`` that raises, or returns anything but a string, is
+    logged at error: the listing still answers."""
+    if words is None or isinstance(words, str):
+        return words or None
+    try:
+        said = words(_resolved())
+    except Exception:
+        log.exception(
+            "describe_resource_tools failed for %s: kubed-mcp's words stay", name
+        )
+        return None
+    if said is None or isinstance(said, str):
+        return said or None
+    log.error(
+        "describe_resource_tools gave %s for %s, not a string: kubed-mcp's words stay",
+        type(said).__name__,
+        name,
+    )
+    return None
 
 
 def _pointed(pointer: BinaryPointer | None, uri: str) -> str | None:

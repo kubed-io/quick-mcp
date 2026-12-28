@@ -81,7 +81,7 @@ from ._rewrite import (
     run,
     to_mcp_form,
 )
-from ._tools import TOOL_NAMES, _ResourceTools
+from ._tools import TOOL_NAMES, _ResourceTools, _Words
 from .agents import (
     EXTENSION_ID,
     META_KEY,
@@ -2266,6 +2266,7 @@ class Plugins:
         self._rules: _Rules | None = None
         self._tools: _ResourceTools | None = None
         self._pointer: BinaryPointer | None = None
+        self._words = _Words()
         self._state = _State(0, ())
         self._view: Callable[[], View | Awaitable[View]] | None = None
         self._rewriters: tuple[Rewriter, ...] = ()
@@ -2373,7 +2374,7 @@ class Plugins:
         either name (``_check_first``, ``Libraries.add``)."""
         if self._tools is not None:
             return
-        self._tools = _ResourceTools(lambda: self._pointer)
+        self._tools = _ResourceTools(lambda: self._pointer, lambda: self._words)
         self._server.add_provider(self._tools)
         self._server.add_middleware(gateway._WriteThePrefix(self._server))
 
@@ -2410,6 +2411,11 @@ class Plugins:
         """Makes ``fn`` what ``read_resource`` asks where a binary's link is listed
         (DLV-6), in place of any earlier one."""
         self._pointer = fn
+
+    def set_tool_words(self, words: _Words) -> None:
+        """Makes ``words`` what the resource tools say they are for (DLV-25), in place
+        of any earlier ones."""
+        self._words = words
 
     def set_view(self, fn: Callable[[], View | Awaitable[View]]) -> None:
         """Makes ``fn`` the view, called once per request and awaited when it returns
