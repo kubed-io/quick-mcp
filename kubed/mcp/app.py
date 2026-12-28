@@ -861,9 +861,9 @@ class QuickMCP:
         ``(archive_path, served_uri)`` pairs: each holds what MCP serves the request at
         ``served_uri``. It is a plain function, run on the event loop, so it must not
         block, and it is called once per build and plugin, so the view's key decides
-        what it names and what that reads. A path an archive may not hold is left out
-        with a warning; an address that does not read, or a function that raises,
-        fails the plugin's archive (BND-6).
+        what it names and what that reads. A path an archive may not hold, and an
+        address the request is not served, are left out with a warning; a read that
+        fails, or a function that raises, fails the plugin's archive (BND-6).
         """
         from . import _bundles  # imported where it is used, as auth and openapi do
 

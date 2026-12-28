@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from fastmcp.exceptions import NotFoundError
+from fastmcp.exceptions import AuthorizationError, NotFoundError
 
 from .. import skills
 from .contents import ArchiveFailed
@@ -28,6 +28,7 @@ _RESERVED = ".claude-plugin"
 
 _SURROGATE = re.compile("[\\ud800-\\udfff]")  # no UTF-8 writes one
 _LONGEST = 65535  # bytes, what a zip holds of a name
+_SEGMENT = 255  # bytes, what most disks hold of one
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,7 @@ def _holds(path: str) -> bool:
         and all(part == part.rstrip(". ") for part in parts)
         and _SURROGATE.search(path) is None
         and len(path.encode()) <= _LONGEST
+        and all(len(part.encode()) <= _SEGMENT for part in parts)
     )
 
 
@@ -83,10 +85,12 @@ class Extras:
 
     async def read(self, plugin: Plugin, view: View) -> tuple[Extra, ...]:
         """The files ``fn`` names for ``plugin``, each read as the running request is
-        served it. A path an archive may not hold costs its file alone. What ``fn``
-        raises goes up, as does a pair that is not two strings, and an address that
-        does not read is an ``ArchiveFailed``: no archive is kept without it."""
-        found = []
+        served it. A path an archive may not hold, and an address the request is not
+        served, cost that file alone. What ``fn`` raises goes up, as does a pair that
+        is not two strings, and a read that fails is an ``ArchiveFailed``: no archive
+        is kept without the file."""
+        found: list[Extra] = []
+        left_out: list[tuple[str, str]] = []
         for pair in self._fn(plugin, view):
             if not (
                 isinstance(pair, (tuple, list))
@@ -96,28 +100,30 @@ class Extras:
                 raise TypeError(f"extra_files gave {pair!r}, not a pair of strings")
             path, uri = pair
             if not _holds(path):
-                _left_out(path, plugin, "an archive may not hold that path")
+                left_out.append((path, "an archive may not hold that path"))
                 continue
-            found.append(Extra(path, uri, await self._data(path, uri)))
+            try:
+                contents = (await self._server.read_resource(uri)).contents
+            # MCP answers a hidden address as a missing one, so no telling them apart.
+            except (NotFoundError, skills._Miss):
+                reason = "nothing is there for this request"
+            except AuthorizationError:
+                reason = "the request may not read it"
+            except Exception as exc:
+                raise ArchiveFailed(
+                    f"extra file {path!r} does not read: {uri}: reading it raised "
+                    f"{type(exc).__name__}"
+                ) from exc
+            else:
+                if len(contents) == 1:
+                    found.append(Extra(path, uri, contents[0].content))
+                    continue
+                reason = f"it holds {len(contents)} contents, not one"
+            left_out.append((path, f"{uri} does not read: {reason}"))
+        # Said only of an archive that is kept, so once for its build.
+        for path, reason in left_out:
+            _left_out(path, plugin, reason)
         return tuple(found)
-
-    async def _data(self, path: str, uri: str) -> str | bytes:
-        """What MCP serves at ``uri``, the extra file at ``path``."""
-        try:
-            contents = (await self._server.read_resource(uri)).contents
-        except Exception as exc:
-            missing = isinstance(exc, (NotFoundError, skills._Miss))
-            reason = (
-                "nothing is there to read" if missing else "reading it raised an error"
-            )
-            raise _unread(path, uri, reason) from exc
-        if len(contents) != 1:
-            raise _unread(path, uri, f"it holds {len(contents)} contents, not one")
-        return contents[0].content
-
-
-def _unread(path: str, uri: str, reason: str) -> ArchiveFailed:
-    return ArchiveFailed(f"extra file {path!r} does not read: {uri}: {reason}")
 
 
 def _folders(path: str) -> Iterator[str]:
