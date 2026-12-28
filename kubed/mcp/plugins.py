@@ -1195,6 +1195,11 @@ BUILDS = 64
 # A build key, made by Plugins._key alone.
 _Key = tuple[Hashable, ...]
 
+# Whether the running request is an opened bundle route's, whose caller is taken out of
+# it (BND-17), and what marks the view part of such a request's build key.
+_KNOWS_NOBODY: ContextVar[bool] = ContextVar("kubed_mcp_knows_nobody", default=False)
+_NOBODY = object()
+
 
 class _FileResource(TextResource):
     """A prompt's, agent's or rule's file whose row is its ``_meta`` alone, wherever
@@ -1419,6 +1424,11 @@ class _Build:
     # Each rule's entry (RUL-16) by its address, made from the text served.
     rules: Mapping[str, Mapping[str, Any]] = field(
         default_factory=lambda: MappingProxyType({})
+    )
+    # What other areas make once for this build, by a key of theirs: dropped with the
+    # build, so what they keep is bounded as builds are (PLUG-55, BND-16).
+    kept: dict[Hashable, Any] = field(
+        default_factory=dict, init=False, compare=False, repr=False
     )
 
 
@@ -2533,11 +2543,14 @@ class Plugins:
         keeps the one build it always had (GW-6). A prefixed key of a server with
         libraries holds the schemes it serves as a fourth part, so a library added
         later is written into the next build; with none the key is as it always was,
-        and a plain build is never touched."""
+        and a plain build is never touched. An opened bundle route's view part is
+        marked: a rewriter may read a caller the view's key does not tell, so a build
+        made for one is never that route's, nor the other way round (BND-17)."""
+        seen = (_NOBODY, view.key) if _KNOWS_NOBODY.get() else view.key
         schemes = gateway._schemes_of(self._server)
         if prefix is None or schemes == gateway.SCHEMES:
-            return (state.generation, view.key, prefix)
-        return (state.generation, view.key, prefix, schemes)
+            return (state.generation, seen, prefix)
+        return (state.generation, seen, prefix, schemes)
 
     @staticmethod
     def _schemes_in(key: _Key) -> tuple[str, ...]:

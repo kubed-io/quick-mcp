@@ -838,6 +838,43 @@ class QuickMCP:
         """
         return self._plugins.add(address, namespace, manifest)
 
+    def serve_bundles(
+        self,
+        path: str = "/plugins",
+        *,
+        owner: Mapping[str, str] | None = None,
+        extra_files: Callable[[Plugin, View], Iterable[tuple[str, str]]] | None = None,
+        public: bool = False,
+    ) -> None:
+        """Serves each plugin a request is served as an archive Claude Code installs,
+        at ``GET <path>/<library>/<plugin>.zip``, and each library of them as a
+        marketplace, at ``GET <path>/<library>/.claude-plugin/marketplace.json``
+        (BND-2).
+
+        ``owner`` is the ``owner`` of every marketplace, in place of
+        ``{"name": <the server's name>}``; one with no ``name`` is a ``ValueError``.
+        ``path`` starts with ``/``, else it is a ``ValueError``; one trailing ``/`` is
+        dropped. The routes are checked as any ``route`` is unless ``public`` is True
+        (BND-17).
+
+        ``extra_files(plugin, view)`` names files to add to a plugin's archive, as
+        ``(archive_path, served_uri)`` pairs: each holds what MCP serves the request at
+        ``served_uri``. It is a plain function, run on the event loop, so it must not
+        block, and it is called once per build and plugin, so the view's key decides
+        what it names and what that reads. A path an archive may not hold, and an
+        address the request is not served, are left out with a warning; a read that
+        fails, or a function that raises, fails the plugin's archive (BND-6).
+        """
+        from . import _bundles  # imported where it is used, as auth and openapi do
+
+        if not path.startswith("/"):
+            raise ValueError(f"serve_bundles: path '{path}' does not start with '/'")
+        if owner is not None and not owner.get("name"):
+            # Claude Code refuses a marketplace without one, for everyone.
+            raise ValueError("serve_bundles: owner has no 'name'")
+        owner = None if owner is None else dict(owner)
+        _bundles.serve(self, path.removesuffix("/"), public, owner, extra_files)
+
     def add_library(self, library: Library) -> Library:
         """Adds ``library``, an instance of a ``Library`` subclass, and returns it.
 
