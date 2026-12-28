@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-28
+
 ### Fixed
 
 - Reading a folder's own address no longer adds a metrics series per skill: it is labelled as its
