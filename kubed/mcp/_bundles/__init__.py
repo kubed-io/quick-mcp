@@ -78,6 +78,10 @@ def serve(
 
     async def bundle_marketplace(sent: Request) -> Response:
         """A library's marketplace, as the request is served it."""
+        try:
+            at = address.of(sent, path)
+        except address.BadAddress as exc:
+            return _bad_request(str(exc))
 
         async def answer(request: Request) -> Response:
             found = await pin()
@@ -85,7 +89,6 @@ def serve(
             bundles = routes(found.build).of(library)
             if not bundles:
                 return _not_found()
-            at = address.of(request, path)
             entries = []
             # One after another: what is made is kept for a client that gave up.
             for plugin in bundles:
@@ -118,7 +121,11 @@ def serve(
         f"{path}/{{library}}/.claude-plugin/marketplace.json",
         bundle_marketplace,
         response={"type": "object"},
-        errors={404: "No such library.", 500: "The marketplace could not be built."},
+        errors={
+            400: "A header the address is built from is malformed.",
+            404: "No such library.",
+            500: "The marketplace could not be built.",
+        },
         public=public,
     )
 
@@ -137,6 +144,11 @@ async def _made(
         return await kept.archive(pin.build, forms.pick(request), library, found)
     except Exception:  # noqa: BLE001 - logged once, where the archive was made
         return None
+
+
+def _bad_request(detail: str) -> JSONResponse:
+    body = Error(error="bad_request", detail=detail)
+    return JSONResponse(body.model_dump(), status_code=400)
 
 
 def _not_found() -> JSONResponse:

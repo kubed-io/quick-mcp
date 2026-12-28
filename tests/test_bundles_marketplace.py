@@ -181,6 +181,7 @@ async def test_a_new_set_makes_the_old_digest_wrong(tmp_path):
         archive = await http.get(ZIP)
 
     [listed] = before.json()["plugins"]
+    assert archive.status_code == 200
     assert listed["source"]["sha256"] != sha256(archive)
 
 
@@ -213,4 +214,4 @@ async def test_the_marketplace_is_described(tmp_path):
     path = "/plugins/{library}/.claude-plugin/marketplace.json"
     answers = found.json()["paths"][path]["get"]["responses"]
     assert "application/json" in answers["200"]["content"]
-    assert {"404", "500"} <= set(answers)
+    assert {"400", "404", "500"} <= set(answers)
