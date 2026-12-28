@@ -1,0 +1,94 @@
+"""An archive names its own files by path, where MCP named them by address (BND-9,
+BND-10)."""
+
+from __future__ import annotations
+
+from bundle_server import fetch, kit_server, members
+from plugin_server import agent_md, skill, write
+
+PREFIX = {"X-MCP-Resource-Prefix": "kb+"}
+# Every link here is to a file of the archive.
+LINKED = {
+    "skills/a/SKILL.md": skill("a")
+    + "Own: skill://kit/a/references/x.md\nSibling: skill://kit/b/SKILL.md\n",
+    "skills/a/references/x.md": "Back to skill://kit/b/SKILL.md\n",
+    "skills/b/SKILL.md": skill("b"),
+    "commands/go.md": "---\ndescription: Go.\n---\nRead skill://kit/a/SKILL.md\n",
+    "agents/check.md": agent_md("check") + "Read skill://kit/a/SKILL.md\n",
+}
+
+
+async def archive(tmp_path, files=LINKED, headers=None) -> dict[str, str]:
+    r = await fetch(kit_server(tmp_path, files), "/plugins/kit/kit.zip", headers)
+    return {path: data.decode() for path, data in members(r).items()}
+
+
+async def test_a_skill_links_its_own_files_and_its_siblings(tmp_path):
+    shipped = await archive(tmp_path)
+
+    assert shipped["skills/a/SKILL.md"].endswith(
+        "Own: references/x.md\nSibling: ../b/SKILL.md\n"
+    )
+    assert shipped["skills/a/references/x.md"] == "Back to ../b/SKILL.md\n"
+
+
+async def test_a_command_or_agent_links_from_the_root(tmp_path):
+    shipped = await archive(tmp_path)
+
+    for path in ("commands/go.md", "agents/check.md"):
+        assert shipped[path].endswith("Read ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md\n")
+
+
+async def test_the_gateway_form_is_translated(tmp_path):
+    plain = await archive(tmp_path / "plain")
+    prefixed = await archive(tmp_path / "prefixed", headers=PREFIX)
+
+    assert prefixed == plain
+
+
+async def test_the_same_prefix_gives_the_same_bytes(tmp_path):
+    mcp = kit_server(tmp_path, LINKED)
+
+    first = await fetch(mcp, "/plugins/kit/kit.zip", PREFIX)
+    second = await fetch(mcp, "/plugins/kit/kit.zip", PREFIX)
+
+    assert first.content == second.content
+
+
+async def test_what_is_not_in_the_archive_stays(tmp_path):
+    kept = (
+        "prompt://kit/go.md agent://kit/check.md skill://other/z/SKILL.md "
+        "skill://kit/a ${CLAUDE_PLUGIN_ROOT}/skills/a/SKILL.md\n"
+    )
+    mcp = kit_server(tmp_path, {**LINKED, "skills/b/SKILL.md": skill("b") + kept})
+    other = write(tmp_path / "other", {"skills/z/SKILL.md": skill("z")})
+    mcp.add_plugin(other, namespace="other")
+
+    shipped = members(await fetch(mcp, "/plugins/kit/kit.zip"))
+
+    assert shipped["skills/b/SKILL.md"].decode().endswith(kept)
+
+
+async def test_a_link_is_matched_whole(tmp_path):
+    body = (
+        "skill://kit/a/SKILL.mdx\nskill://kit/a/references/x.md#part\n"
+        "Then skill://kit/b/SKILL.md.\n"
+    )
+    shipped = await archive(
+        tmp_path, {**LINKED, "skills/a/SKILL.md": skill("a") + body}
+    )
+
+    assert shipped["skills/a/SKILL.md"].endswith(
+        "skill://kit/a/SKILL.mdx\nreferences/x.md#part\nThen ../b/SKILL.md.\n"
+    )
+
+
+async def test_a_binary_file_goes_in_as_served(tmp_path):
+    png = b"\x89PNG\r\n\x1a\nskill://kit/a/SKILL.md"
+    (tmp_path / "kit/skills/a/assets").mkdir(parents=True)
+    (tmp_path / "kit/skills/a/assets/logo.png").write_bytes(png)
+    mcp = kit_server(tmp_path, LINKED)
+
+    shipped = members(await fetch(mcp, "/plugins/kit/kit.zip"))
+
+    assert shipped["skills/a/assets/logo.png"] == png
